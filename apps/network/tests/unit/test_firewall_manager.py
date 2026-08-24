@@ -615,6 +615,81 @@ SAMPLE_LEGACY_ZONES_RESPONSE = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# get_legacy_firewall_rules — legacy v1 REST support
+# ---------------------------------------------------------------------------
+
+
+class TestGetLegacyFirewallRules:
+    """Cover retrieval and caching of legacy firewall rules."""
+
+    @pytest.mark.asyncio
+    async def test_fetches_rules_and_updates_cache(
+        self,
+        firewall_manager,
+        mock_connection,
+    ):
+        """Rules are fetched from /rest/firewallrule and cached for the site."""
+        expected_rules = [
+            {
+                "_id": "rule-001",
+                "name": "Allow established traffic",
+                "ruleset": "LAN_IN",
+                "rule_index": 2000,
+                "action": "accept",
+                "enabled": True,
+            },
+            {
+                "_id": "rule-002",
+                "name": "Block guest access",
+                "ruleset": "GUEST_IN",
+                "rule_index": 2010,
+                "action": "drop",
+                "enabled": True,
+            },
+        ]
+        mock_connection.request = AsyncMock(return_value=expected_rules)
+
+        result = await firewall_manager.get_legacy_firewall_rules()
+
+        assert result == expected_rules
+        mock_connection.ensure_connected.assert_awaited_once()
+        mock_connection.request.assert_awaited_once()
+
+        api_request = mock_connection.request.call_args.args[0]
+        assert api_request.method == "get"
+        assert api_request.path == "/rest/firewallrule"
+
+        mock_connection._update_cache.assert_called_once_with(
+            "legacy_firewall_rules_default",
+            expected_rules,
+        )
+
+    @pytest.mark.asyncio
+    async def test_returns_cached_rules_without_controller_request(
+        self,
+        firewall_manager,
+        mock_connection,
+    ):
+        """A cached result bypasses connection and controller requests."""
+        cached_rules = [
+            {
+                "_id": "rule-cached",
+                "name": "Cached legacy rule",
+                "ruleset": "LAN_LOCAL",
+                "action": "accept",
+            }
+        ]
+        mock_connection.get_cached.return_value = cached_rules
+
+        result = await firewall_manager.get_legacy_firewall_rules()
+
+        assert result == cached_rules
+        mock_connection.ensure_connected.assert_not_awaited()
+        mock_connection.request.assert_not_awaited()
+        mock_connection._update_cache.assert_not_called()
+
+
 class TestGetFirewallZones:
     """Cover primary, fallback, and both-fail branches of get_firewall_zones."""
 
@@ -679,11 +754,11 @@ class TestGetFirewallZones:
 
 
 # ---------------------------------------------------------------------------
-# create_port_forward — V1 POST response shape handling (issue #207)
+# create_port_forward — V1 POST response shape handling
 #
 # UDM-SE 8.4.x returns a bare list `[{...}]` from POST /rest/portforward
 # while older firmware returns the wrapped shape `{"data": [{...}]}`. The
-# manager must extract the created rule from both shapes — see #207.
+# manager must extract the created rule from both shapes.
 # ---------------------------------------------------------------------------
 
 
@@ -692,12 +767,12 @@ SAMPLE_CREATED_PORT_FORWARD = {
     "name": "test",
     "dst_port": "80",
     "fwd_port": "80",
-    "fwd_ip": "10.0.0.1",
+    "fwd": "10.0.0.1",
 }
 
 
 class TestCreatePortForwardResponseShapes:
-    """Issue #207 — create_port_forward must accept both wrapped and bare-list responses."""
+    """create_port_forward must accept both wrapped and bare-list responses."""
 
     @pytest.mark.asyncio
     async def test_create_port_forward_handles_wrapped_response_shape(self, firewall_manager, mock_connection):
@@ -705,7 +780,7 @@ class TestCreatePortForwardResponseShapes:
         mock_connection.request = AsyncMock(return_value={"data": [copy.deepcopy(SAMPLE_CREATED_PORT_FORWARD)]})
 
         result = await firewall_manager.create_port_forward(
-            {"name": "test", "dst_port": "80", "fwd_port": "80", "fwd_ip": "10.0.0.1"}
+            {"name": "test", "dst_port": "80", "fwd_port": "80", "fwd": "10.0.0.1"}
         )
 
         assert result is not None
@@ -714,16 +789,101 @@ class TestCreatePortForwardResponseShapes:
 
     @pytest.mark.asyncio
     async def test_create_port_forward_handles_bare_list_response_shape(self, firewall_manager, mock_connection):
-        """UDM-SE 8.4.x returns [{...}] — manager must extract the rule (regression test for #207)."""
+        """UDM-SE 8.4.x returns [{...}] and the manager extracts the rule."""
         mock_connection.request = AsyncMock(return_value=[copy.deepcopy(SAMPLE_CREATED_PORT_FORWARD)])
 
         result = await firewall_manager.create_port_forward(
-            {"name": "test", "dst_port": "80", "fwd_port": "80", "fwd_ip": "10.0.0.1"}
+            {"name": "test", "dst_port": "80", "fwd_port": "80", "fwd": "10.0.0.1"}
         )
 
         assert result is not None
         assert result["_id"] == "abc123"
         assert result["name"] == "test"
+
+    @pytest.mark.asyncio
+    async def test_requires_controller_forward_field(self, firewall_manager, mock_connection):
+        result = await firewall_manager.create_port_forward(
+            {"name": "test", "dst_port": "80", "fwd_port": "80", "fwd_ip": "10.0.0.1"}
+        )
+
+        assert result is None
+        mock_connection.request.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# update_port_forward — full-object merge and persistence verification
+# ---------------------------------------------------------------------------
+
+
+class TestUpdatePortForward:
+    @pytest.mark.asyncio
+    async def test_preserves_unmentioned_fields_and_verifies_persistence(self, firewall_manager, mock_connection):
+        before_raw = {
+            "_id": "pf_001",
+            "name": "Web Server",
+            "enabled": True,
+            "fwd": "192.168.1.10",
+            "fwd_port": "443",
+        }
+        after_raw = {**before_raw, "fwd": "192.168.1.20"}
+        before = MagicMock(raw=copy.deepcopy(before_raw))
+        after = MagicMock(raw=after_raw)
+        events = []
+
+        async def get_rule(_rule_id):
+            events.append("lookup")
+            return before if len(events) == 1 else after
+
+        mock_connection._invalidate_cache.side_effect = lambda _key: events.append("invalidate")
+
+        with patch.object(
+            firewall_manager,
+            "get_port_forward_by_id",
+            new=AsyncMock(side_effect=get_rule),
+        ):
+            result = await firewall_manager.update_port_forward("pf_001", {"fwd": "192.168.1.20"})
+
+        assert result is True
+        request = mock_connection.request.call_args[0][0]
+        assert request.path == "/rest/portforward/pf_001"
+        assert request.data["fwd"] == "192.168.1.20"
+        assert request.data["fwd_port"] == "443"
+        assert before.raw == before_raw
+        assert events == ["lookup", "invalidate", "lookup"]
+        mock_connection._invalidate_cache.assert_called_once_with("port_forwards_default")
+
+    @pytest.mark.asyncio
+    async def test_raises_when_controller_does_not_persist_update(self, firewall_manager):
+        from unifi_core.exceptions import UniFiOperationError
+
+        before_raw = {"_id": "pf_001", "name": "Web Server", "fwd": "192.168.1.10"}
+        before = MagicMock(raw=copy.deepcopy(before_raw))
+        unchanged = MagicMock(raw=copy.deepcopy(before_raw))
+
+        with patch.object(
+            firewall_manager,
+            "get_port_forward_by_id",
+            new_callable=AsyncMock,
+            side_effect=[before, unchanged],
+        ):
+            with pytest.raises(UniFiOperationError, match="did not persist field.*fwd"):
+                await firewall_manager.update_port_forward("pf_001", {"fwd": "192.168.1.20"})
+
+    @pytest.mark.asyncio
+    async def test_raises_when_refetched_rule_is_malformed(self, firewall_manager):
+        from unifi_core.exceptions import UniFiOperationError
+
+        before = MagicMock(raw={"_id": "pf_001", "fwd": "192.168.1.10"})
+        malformed = MagicMock(raw=None)
+
+        with patch.object(
+            firewall_manager,
+            "get_port_forward_by_id",
+            new_callable=AsyncMock,
+            side_effect=[before, malformed],
+        ):
+            with pytest.raises(UniFiOperationError, match="Could not verify port forward"):
+                await firewall_manager.update_port_forward("pf_001", {"fwd": "192.168.1.20"})
 
 
 # ---------------------------------------------------------------------------

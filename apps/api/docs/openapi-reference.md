@@ -300,6 +300,9 @@ Fetch a user by listing then filtering — no native get_user method.
 ### `GET /v1/sites/{site_id}/visitors` — List Visitors
 
 
+List UniFi Access Developer API visitors. Returned UUIDs are scoped to the Access Developer API visitor family and must not be passed to other Access user or credential operations.
+
+
 **Parameters:**
 
 - `site_id` (path) (required)
@@ -311,6 +314,9 @@ Fetch a user by listing then filtering — no native get_user method.
 **Returns:** `object`
 
 ### `GET /v1/sites/{site_id}/visitors/{visitor_id}` — Get Visitor
+
+
+Get a UniFi Access Developer API visitor by a UUID returned from the visitor family. Do not pass IDs from other Access user or credential operations.
 
 
 **Parameters:**
@@ -548,6 +554,19 @@ Fetch a user by listing then filtering — no native get_user method.
 
 
 **Returns:** `Detail_FirewallGroupModel_`
+
+### `GET /v1/sites/{site_id}/firewall/legacy-rules` — List Legacy Firewall Rules
+
+
+**Parameters:**
+
+- `site_id` (path) (required)
+- `limit` (query)
+- `cursor` (query)
+- `controller` (query)
+
+
+**Returns:** `Page_LegacyFirewallRuleModel_`
 
 ### `GET /v1/sites/{site_id}/firewall/policy-ordering` — Get firewall policy ordering for a zone pair (integration API)
 
@@ -1959,7 +1978,10 @@ No native ``protect_get_sensor`` tool exists — filter from LIST.
 
 ## untagged
 
-### `POST /v1/actions/{tool_name}` — Post Action
+### `POST /v1/actions/{tool_name}` — Preview or execute a catalog action
+
+
+Read actions execute immediately. Mutations with `confirm=false` validate the request and return a non-mutating preview with `requires_confirmation=true`; no mutation manager is invoked. Send the same request with `confirm=true` to execute it. Capability and argument checks apply to both paths.
 
 
 **Parameters:**

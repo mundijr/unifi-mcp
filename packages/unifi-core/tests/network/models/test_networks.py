@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from unifi_core.network.models.networks import (
     MUTABLE_FIELDS,
     READ_ONLY_FIELDS,
@@ -9,6 +10,8 @@ from unifi_core.network.models.networks import (
     from_controller,
     to_controller_create,
     to_controller_update,
+    validate_create,
+    validate_update,
 )
 
 
@@ -220,6 +223,93 @@ class TestFromController:
         assert n.wan_ipv6_dns2 == ""
 
 
+class TestStrictValidation:
+    def test_update_rejects_mixed_read_only_field(self) -> None:
+        with pytest.raises(ValueError, match="mdns_enabled"):
+            validate_update({"enabled": False, "mdns_enabled": False})
+
+    def test_update_rejects_unknown_and_malformed_values(self) -> None:
+        with pytest.raises(ValueError, match="Unknown network field"):
+            validate_update({"enabled": False, "unknown": True})
+        with pytest.raises(ValueError, match="integer between 1 and 4094"):
+            validate_update({"vlan": "bad"})
+        with pytest.raises(ValueError, match="valid IPv4 or IPv6 CIDR"):
+            validate_update({"ip_subnet": "bad"})
+
+    @pytest.mark.parametrize("value", [True, False, 1.5, 99.9])
+    def test_update_rejects_lossy_wan_load_balance_weight(self, value: object) -> None:
+        with pytest.raises(ValueError, match="must be an integer"):
+            validate_update({"wan_load_balance_weight": value})
+
+    @pytest.mark.parametrize("value", [-1, 101, 500])
+    def test_update_rejects_out_of_range_wan_load_balance_weight(self, value: int) -> None:
+        with pytest.raises(ValueError, match="between 0 and 100"):
+            validate_update({"wan_load_balance_weight": value})
+
+    @pytest.mark.parametrize("value", [-1, 150])
+    def test_read_path_tolerates_out_of_range_wan_load_balance_weight(self, value: int) -> None:
+        # The shared model also parses controller reads; a legacy out-of-range
+        # weight on one row must not break whole-site listings.
+        n = from_controller({"_id": "n1", "name": "WAN", "wan_load_balance_weight": value})
+        assert n.wan_load_balance_weight == value
+
+    def test_update_accepts_real_controller_fields_missing_from_early_allowlist(self) -> None:
+        # Real networkconf fields that REST callers wrote successfully before
+        # strict validation; the allowlist must keep a write path for them.
+        assert validate_update({"ipv6_ra_enabled": False}) == {"ipv6_ra_enabled": False}
+        assert validate_update({"auto_scale_enabled": True}) == {"auto_scale_enabled": True}
+
+    def test_update_normalizes_string_vlan_to_controller_int(self) -> None:
+        # Callers may send vlan as a string (the documented tool format); the
+        # payload is normalized to the controller-native int so exact
+        # verification does not misread the echoed int as a coercion.
+        assert validate_update({"vlan": "100"}) == {"vlan": 100}
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("wan_vlan_enabled", "yes"),
+            ("wan_smartq_enabled", "false"),
+            ("wan_failover_priority", 1.0),
+            ("vlan", True),
+        ],
+    )
+    def test_update_rejects_type_coercion(self, field: str, value: object) -> None:
+        with pytest.raises(ValueError):
+            validate_update({field: value})
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("wan_type", "automatic"),
+            ("wan_networkgroup", "LAN"),
+            ("wan_load_balance_type", "round-robin"),
+            ("wan_type_v6", "automatic"),
+            ("ipv6_wan_delegation_type", "dhcpv6"),
+            ("ipv6_interface_type", "automatic"),
+            ("ipv6_ra_priority", "urgent"),
+            ("ipv6_client_address_assignment", "automatic"),
+        ],
+    )
+    def test_update_rejects_unknown_enum_values(self, field: str, value: str) -> None:
+        with pytest.raises(ValueError, match=f"Invalid '{field}'"):
+            validate_update({field: value})
+
+    @pytest.mark.parametrize("value", ["none", "pd", "single_network", "static"])
+    def test_update_accepts_ipv6_wan_delegation_types(self, value: str) -> None:
+        assert validate_update({"ipv6_wan_delegation_type": value}) == {"ipv6_wan_delegation_type": value}
+
+    def test_create_enforces_cross_field_requirements_and_preserves_integer_vlan(self) -> None:
+        assert validate_create({"name": "Lab", "purpose": "vlan-only", "vlan": 4092}) == {
+            "name": "Lab",
+            "purpose": "vlan-only",
+            "vlan": 4092,
+            "enabled": True,
+        }
+        with pytest.raises(ValueError, match="dhcpd_start"):
+            validate_create({"name": "LAN", "purpose": "corporate", "ip_subnet": "10.0.0.1/24"})
+
+
 class TestToControllerCreate:
     def test_full_model(self) -> None:
         model = Network(
@@ -330,3 +420,91 @@ class TestToControllerUpdate:
         assert result["wan_dhcpv6_pd_size_auto"] is False
         assert result["wan_ipv6_dns1"] == "2001:4860:4860::8888"
         assert "wan_ipv6_dns2" not in result  # None is dropped (v is not None filter)
+
+
+class TestLanIpv6Fields:
+    """Per-LAN IPv6 settings.
+
+    The model previously carried only WAN-scoped IPv6 fields, so every
+    LAN-side key was rejected as unknown even though get_network_details
+    returns all of them — dual-stack LAN work was unreachable through the tool.
+    """
+
+    LAN_IPV6_FIELDS = (
+        "ipv6_interface_type",
+        "ipv6_aliases",
+        "ipv6_ra_priority",
+        "ipv6_ra_preferred_lifetime",
+        "ipv6_client_address_assignment",
+        "ipv6_pd_interface",
+        "ipv6_pd_prefixid",
+        "ipv6_pd_auto_prefixid_enabled",
+        "ipv6_pd_start",
+        "ipv6_pd_stop",
+        "dhcpdv6_enabled",
+        "dhcpdv6_allow_slaac",
+        "dhcpdv6_dns_auto",
+        "dhcpdv6_leasetime",
+        "dhcpdv6_start",
+        "dhcpdv6_stop",
+    )
+
+    def test_lan_ipv6_fields_are_mutable(self) -> None:
+        for field in self.LAN_IPV6_FIELDS:
+            assert field in MUTABLE_FIELDS, f"Expected {field!r} in MUTABLE_FIELDS"
+
+    def test_from_controller_reads_lan_ipv6_fields(self) -> None:
+        network = from_controller(
+            {
+                "_id": "net-v6",
+                "ipv6_interface_type": "pd",
+                "ipv6_aliases": ["fd00:0:0:50::1/64"],
+                "ipv6_ra_priority": "high",
+                "ipv6_ra_preferred_lifetime": 14400,
+                "ipv6_client_address_assignment": "slaac",
+                "ipv6_pd_interface": "wan",
+                "ipv6_pd_auto_prefixid_enabled": True,
+                "ipv6_pd_start": "::2",
+                "ipv6_pd_stop": "::7d1",
+                "dhcpdv6_allow_slaac": True,
+                "dhcpdv6_dns_auto": True,
+                "dhcpdv6_leasetime": 86400,
+                "dhcpdv6_start": "::2",
+                "dhcpdv6_stop": "::7d1",
+            }
+        )
+        assert network.ipv6_interface_type == "pd"
+        assert network.ipv6_aliases == ["fd00:0:0:50::1/64"]
+        assert network.ipv6_ra_priority == "high"
+        assert network.ipv6_ra_preferred_lifetime == 14400
+        assert network.ipv6_client_address_assignment == "slaac"
+        assert network.ipv6_pd_interface == "wan"
+        assert network.ipv6_pd_auto_prefixid_enabled is True
+        assert network.ipv6_pd_start == "::2"
+        assert network.ipv6_pd_stop == "::7d1"
+        assert network.dhcpdv6_allow_slaac is True
+        assert network.dhcpdv6_dns_auto is True
+        assert network.dhcpdv6_leasetime == 86400
+        assert network.dhcpdv6_start == "::2"
+        assert network.dhcpdv6_stop == "::7d1"
+
+    def test_ipv6_aliases_survives_update_filter(self) -> None:
+        """The reproducer from the bug report: a single ipv6_aliases write."""
+        assert to_controller_update({"ipv6_aliases": ["fd00:0:0:50::1/64"]}) == {"ipv6_aliases": ["fd00:0:0:50::1/64"]}
+
+    def test_validate_update_accepts_ipv6_aliases(self) -> None:
+        """The public validator no longer rejects it as an unknown field."""
+        assert validate_update({"ipv6_aliases": ["fd00:0:0:50::1/64"]}) == {"ipv6_aliases": ["fd00:0:0:50::1/64"]}
+
+    def test_lan_ipv6_bool_false_preserved(self) -> None:
+        result = to_controller_update({"ipv6_pd_auto_prefixid_enabled": False, "dhcpdv6_enabled": False})
+        assert result["ipv6_pd_auto_prefixid_enabled"] is False
+        assert result["dhcpdv6_enabled"] is False
+
+    def test_numeric_prefixid_is_coerced_to_string(self) -> None:
+        """`vlan` is coerced the same way; without it one numeric value fails
+        model validation for the whole site listing."""
+        assert from_controller({"_id": "n", "ipv6_pd_prefixid": 50}).ipv6_pd_prefixid == "50"
+
+    def test_absent_prefixid_stays_none(self) -> None:
+        assert from_controller({"_id": "n"}).ipv6_pd_prefixid is None

@@ -24,8 +24,8 @@ COPY apps/network/pyproject.toml apps/network/pyproject.toml
 COPY apps/protect/pyproject.toml apps/protect/pyproject.toml
 COPY apps/access/pyproject.toml apps/access/pyproject.toml
 
-# Copy api source and its workspace dependency (unifi-core).
-# unifi-core source is REQUIRED — without it, hatch-vcs fails with
+# Copy API source and its only internal runtime dependency (unifi-core).
+# Their source is REQUIRED — without it, hatch-vcs fails with
 # FileNotFoundError writing _version.py.
 COPY apps/api/src apps/api/src
 COPY apps/api/alembic.ini apps/api/alembic.ini

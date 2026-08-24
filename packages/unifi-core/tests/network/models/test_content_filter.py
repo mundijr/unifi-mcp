@@ -137,13 +137,47 @@ class TestToControllerUpdate:
         # Since enabled=False is a valid update value:
         assert "enabled" not in result or result.get("enabled") is False
 
-    def test_passes_schedule_mode(self) -> None:
+    def test_nests_schedule_mode_under_schedule(self) -> None:
+        """The controller stores the mode nested; a flat schedule_mode is rejected with a 400."""
         result = to_controller_update({"schedule_mode": "ALWAYS"})
-        assert result["schedule_mode"] == "ALWAYS"
+        assert result["schedule"] == {"mode": "ALWAYS"}
+        assert "schedule_mode" not in result
 
-    def test_passes_blocked_categories(self) -> None:
+    def test_nests_every_accepted_schedule_mode(self) -> None:
+        for mode in ("ALWAYS", "CUSTOM", "EVERY_DAY", "EVERY_WEEK", "ONE_TIME_ONLY"):
+            result = to_controller_update({"schedule_mode": mode})
+            assert result["schedule"] == {"mode": mode}
+
+    def test_schedule_mode_nests_alongside_other_fields(self) -> None:
+        result = to_controller_update({"name": "Kids", "schedule_mode": "EVERY_DAY", "blocked_categories": ["ADULT"]})
+        assert result == {"name": "Kids", "schedule": {"mode": "EVERY_DAY"}, "categories": ["ADULT"]}
+
+    def test_schedule_mode_round_trips_from_controller(self) -> None:
+        """A value read off the controller must be writable back unchanged."""
+        raw = {"_id": "cf-rt", "schedule": {"mode": "EVERY_WEEK", "repeat_on_days": ["mon"], "time_all_day": False}}
+        model = from_controller(raw)
+        assert model.schedule_mode == "EVERY_WEEK"
+        result = to_controller_update({"schedule_mode": model.schedule_mode})
+        assert result["schedule"] == {"mode": "EVERY_WEEK"}
+
+    def test_maps_blocked_categories_to_categories(self) -> None:
+        """The controller rejects the public alias outright, so it must be renamed."""
         result = to_controller_update({"blocked_categories": ["ADULT", "GAMBLING"]})
-        assert result["blocked_categories"] == ["ADULT", "GAMBLING"]
+        assert result["categories"] == ["ADULT", "GAMBLING"]
+        assert "blocked_categories" not in result
+
+    def test_accepts_categories_as_inbound_alias(self) -> None:
+        """A raw controller dict round-tripped through the helper keeps its categories."""
+        result = to_controller_update({"categories": ["MALWARE"]})
+        assert result["categories"] == ["MALWARE"]
+
+    def test_blocked_categories_wins_over_categories(self) -> None:
+        result = to_controller_update({"blocked_categories": ["ADULT"], "categories": ["MALWARE"]})
+        assert result["categories"] == ["ADULT"]
+
+    def test_empty_blocked_categories_preserved(self) -> None:
+        result = to_controller_update({"blocked_categories": []})
+        assert result["categories"] == []
 
     def test_empty_list_preserved(self) -> None:
         result = to_controller_update({"client_macs": []})

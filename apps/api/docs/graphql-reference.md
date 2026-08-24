@@ -129,10 +129,14 @@ type AccessQuery {
   """List Access schedules (weekly access windows)."""
   schedules(controller: ID!, limit: Int! = 50, cursor: String = null): SchedulePage!
 
-  """List Access visitors (time-bounded guest passes)."""
+  """
+  List Access Developer API visitors. Returned UUIDs are scoped to the visitor family and must not be passed to other Access user or credential operations.
+  """
   visitors(controller: ID!, limit: Int! = 50, cursor: String = null): VisitorPage!
 
-  """Look up a single Access visitor by id."""
+  """
+  Look up one Access Developer API visitor using a UUID returned by the visitor family; IDs from other Access user or credential operations are not accepted.
+  """
   visitor(controller: ID!, id: ID!): Visitor
 
   """List Access events (paginated, most recent first)."""
@@ -919,6 +923,45 @@ type KnownLicensePlatePage {
   nextCursor: String
 }
 
+"""
+A rule from the legacy (pre-zone-based) firewall engine, read from V1 /rest/firewallrule. Distinct from FirewallRule, which models the V2 zone-based engine: actions are lowercase (accept/drop/reject), rules belong to a ruleset rather than a zone pair, and source/destination are flat fields rather than nested objects. Read-only.
+"""
+type LegacyFirewallRule {
+  id: ID
+  name: String
+  ruleset: String
+  ruleIndex: Int
+  action: String
+  enabled: Boolean
+  protocol: String
+  protocolV6: String
+  protocolMatchExcepted: Boolean
+  srcAddress: String
+  srcAddressIpv6: String
+  srcPort: String
+  srcMacAddress: String
+  srcFirewallgroupIds: [String!]!
+  srcNetworkconfId: String
+  srcNetworkconfType: String
+  dstAddress: String
+  dstAddressIpv6: String
+  dstPort: String
+  dstFirewallgroupIds: [String!]!
+  dstNetworkconfId: String
+  dstNetworkconfType: String
+  stateNew: Boolean
+  stateEstablished: Boolean
+  stateRelated: Boolean
+  stateInvalid: Boolean
+  icmpTypename: String
+  icmpv6Typename: String
+  ipsec: String
+  logging: Boolean
+  settingPreference: String
+  noEdit: Boolean
+  noDelete: Boolean
+}
+
 """A UniFi Protect light (PIR-triggered floodlight)."""
 type Light {
   id: ID
@@ -1014,9 +1057,14 @@ type Network {
   dhcpRelayEnabled: Boolean
   dhcpdIp1: String
   dhcpguardEnabled: Boolean
+  autoScaleEnabled: Boolean
   igmpSnooping: Boolean
   igmpQuerierSwitches: JSON
   igmpFloodUnknownMulticast: Boolean
+
+  """
+  Whether mDNS is enabled for this network. Read-only and not authoritative: mDNS is configured site-wide on current UniFi Network versions, and this key only mirrors that site-wide scope — the mirror can go stale for hours, so treat the site-level setting as the source of truth (this server does not expose it). The controller accepts this field on the per-network write path but silently ignores it; unifi_update_network rejects it as read-only.
+  """
   mdnsEnabled: Boolean
   networkIsolationEnabled: Boolean
   internetAccessEnabled: Boolean
@@ -1042,6 +1090,23 @@ type Network {
   wanIpv6DnsPreference: String
   wanIpv6Dns1: String
   wanIpv6Dns2: String
+  ipv6InterfaceType: String
+  ipv6Aliases: [String!]
+  ipv6RaEnabled: Boolean
+  ipv6RaPriority: String
+  ipv6RaPreferredLifetime: Int
+  ipv6ClientAddressAssignment: String
+  ipv6PdInterface: String
+  ipv6PdPrefixid: String
+  ipv6PdAutoPrefixidEnabled: Boolean
+  ipv6PdStart: String
+  ipv6PdStop: String
+  dhcpdv6Enabled: Boolean
+  dhcpdv6AllowSlaac: Boolean
+  dhcpdv6DnsAuto: Boolean
+  dhcpdv6Leasetime: Int
+  dhcpdv6Start: String
+  dhcpdv6Stop: String
 
   """Clients on this network."""
   clients: [Client!]!
@@ -1084,7 +1149,7 @@ type NetworkQuery {
   """Look up a single device by MAC address."""
   device(controller: ID!, mac: ID!, site: String! = "default"): Device
 
-  """Get the radio configuration for a UniFi access point."""
+  """Get the radio configuration for a UniFi device with radios."""
   deviceRadio(controller: ID!, mac: ID!, site: String! = "default"): DeviceRadio
 
   """Get LLDP neighbors reported by a switch."""
@@ -1181,6 +1246,11 @@ type NetworkQuery {
 
   """List firewall zones (typically a small flat list — no pagination)."""
   firewallZones(controller: ID!, site: String! = "default"): [FirewallZone!]!
+
+  """
+  List legacy (pre-zone-based) firewall rules. Sites still running the legacy engine return no zone-based policies or zones, so an empty firewallPolicies result does not mean no firewall rules are configured — check here as well.
+  """
+  legacyFirewallRules(controller: ID!, site: String! = "default"): [LegacyFirewallRule!]!
 
   """
   Get user-defined firewall policy ordering for a source/destination zone pair. Returns policy IDs from the UniFi integration API (UUIDs); these IDs are scoped to the ordering tool family and do NOT correspond to the policy IDs returned by firewallPolicies or other controller-API firewall queries. Requires a UniFi API key (UNIFI_API_KEY).
@@ -1441,12 +1511,17 @@ type PortProfile {
   id: ID
   name: String
   forward: String
+  taggedVlanMgmt: String
   nativeNetworkconfId: String
   taggedNetworkconfIds: [String!]!
+  excludedNetworkconfIds: [String!]
   voiceNetworkconfId: String
   poeMode: String
   isolation: Boolean
   stpPortMode: Boolean
+  stpEdgeState: String
+  stpBpduGuardEnabled: Boolean
+  stpUplink: Boolean
   dot1xCtrl: String
 }
 
@@ -1638,12 +1713,12 @@ type Query {
   access: AccessQuery!
 }
 
-"""Radio configuration entry on a UniFi access point."""
+"""Radio configuration entry on a UniFi device with radios."""
 type RadioEntry {
   name: String
   radio: String
   channel: Int
-  ht: Int
+  ht: String
   txPower: Int
   txPowerMode: String
   currentChannel: Int
@@ -1788,6 +1863,8 @@ type Snapshot {
   contentType: String
   capturedAt: String
   url: String
+  snapshotUrl: String
+  imageBase64: String
 }
 
 """Controller SNMP settings."""
@@ -2002,10 +2079,14 @@ type ViewerList {
   count: Int
 }
 
-"""A UniFi Access visitor (time-bounded guest pass)."""
+"""
+A time-bounded UniFi Access Developer API visitor pass. Its UUID is scoped to the Access Developer API visitor family and must not be passed to other Access user or credential operations.
+"""
 type Visitor {
   id: ID
   name: String
+  firstName: String
+  lastName: String
   hostUserId: String
   validFrom: String
   validUntil: String
@@ -2013,6 +2094,10 @@ type Visitor {
   credentialCount: Int
   email: String
   phone: String
+  company: String
+  visitReason: String
+  remarks: String
+  accessPolicyIds: [String!]
 }
 
 """Paginated page of UniFi Access visitors."""
@@ -2074,6 +2159,7 @@ type VpnServerPage {
 type Wlan {
   id: ID
   name: String
+  settingPreference: String
   enabled: Boolean!
   security: String
   networkId: String
@@ -2101,6 +2187,7 @@ type Wlan {
   dtimMode: String
   dtimNa: Int
   dtimNg: Int
+  minrateSettingPreference: String
   minrateNgEnabled: Boolean
   minrateNgDataRateKbps: Int
   minrateNaEnabled: Boolean
@@ -2151,8 +2238,8 @@ Read-only access to UniFi Access resources.
 - `schedules: SchedulePage!`  — List Access schedules (weekly access windows).
 - `systemInfo: AccessSystemInfo`  — Get the Access application info (name + version + host).
 - `users: UserPage!`  — List Access users (employees / cardholders, paginated).
-- `visitor: Visitor`  — Look up a single Access visitor by id.
-- `visitors: VisitorPage!`  — List Access visitors (time-bounded guest passes).
+- `visitor: Visitor`  — Look up one Access Developer API visitor using a UUID returned by the visitor family; IDs from other Access user or credential operations are not accepted.
+- `visitors: VisitorPage!`  — List Access Developer API visitors. Returned UUIDs are scoped to the visitor family and must not be passed to other Access user or credential operations.
 
 
 ### `query.health`
@@ -2201,7 +2288,7 @@ Read-only access to UniFi Network resources.
 - `contentFilters: ContentFilterPage!`  — List content filters on the given controller/site (paginated).
 - `dashboardStats: [StatPoint!]!`  — Site dashboard timeseries (all-points).
 - `device: Device`  — Look up a single device by MAC address.
-- `deviceRadio: DeviceRadio`  — Get the radio configuration for a UniFi access point.
+- `deviceRadio: DeviceRadio`  — Get the radio configuration for a UniFi device with radios.
 - `deviceStats: [StatPoint!]!`  — Per-device stats timeseries (by MAC).
 - `devices: DevicePage!`  — List devices on the given controller/site (paginated).
 - `dnsRecord: DnsRecord`  — Look up a single DNS record by id.
@@ -2222,6 +2309,7 @@ Read-only access to UniFi Network resources.
 - `gatewaySettings: GatewaySettings`  — Get gateway (USG) security / NAT / connection-tracking settings.
 - `gatewayStats: [StatPoint!]!`  — Gateway stats timeseries.
 - `ipsEvents: EventLogPage!`  — List recent IPS/IDS events (paginated).
+- `legacyFirewallRules: [LegacyFirewallRule!]!`  — List legacy (pre-zone-based) firewall rules. Sites still running the legacy engine return no zone-based policies or zones, so an empty firewallPolicies result does not mean no firewall rules are configured — check here as well.
 - `lldpNeighbors: LldpNeighbors`  — Get LLDP neighbors reported by a switch.
 - `networkDetail: Network`  — Look up a single LAN/VLAN network by id. (Named ``networkDetail`` because ``network`` is reserved for the namespace.)
 - `networkHealth: [NetworkHealth!]!`  — Get the controller's network-health subsystems list.

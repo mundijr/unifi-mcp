@@ -10,6 +10,7 @@ from aiounifi.models.dpi_restriction_group import (
 
 from unifi_core.network.managers.client_manager import ClientManager  # Needed for get_top_clients
 from unifi_core.network.managers.connection_manager import ConnectionManager
+from unifi_core.network.managers.device_manager import DeviceManager
 
 logger = logging.getLogger("unifi-network-mcp")
 
@@ -144,6 +145,22 @@ class StatsManager:
             logger.error("Error getting stats for client %s: %s", client_mac, e)
             raise
 
+    async def get_client_stats_for_identifier(
+        self,
+        client_id: str,
+        duration_hours: int = 1,
+        granularity: str = "hourly",
+    ) -> List[Dict[str, Any]]:
+        """Resolve a public MAC-or-id client identifier before fetching stats."""
+        client = await self._client_manager.get_client_details(client_id)
+        raw = client.raw if hasattr(client, "raw") else client
+        client_mac = raw.get("mac", client_id)
+        return await self.get_client_stats(
+            client_mac,
+            duration_hours=duration_hours,
+            granularity=granularity,
+        )
+
     async def get_device_stats(
         self,
         device_mac: str,
@@ -222,6 +239,25 @@ class StatsManager:
         except Exception as e:
             logger.error("Error getting stats for device %s: %s", device_mac, e)
             raise
+
+    async def get_device_stats_for_identifier(
+        self,
+        device_id: str,
+        duration_hours: int = 1,
+        granularity: str = "hourly",
+    ) -> List[Dict[str, Any]]:
+        """Resolve a public MAC-or-id device identifier and select its report family."""
+        device = await DeviceManager(self._connection).get_device_details(device_id)
+        raw = device.raw if hasattr(device, "raw") else device
+        device_mac = raw.get("mac", device_id)
+        device_type = raw.get("type", "unknown")
+        report_type = {"uap": "ap", "ugw": "gw", "udm": "gw"}.get(device_type, "dev")
+        return await self.get_device_stats(
+            device_mac,
+            duration_hours=duration_hours,
+            granularity=granularity,
+            device_type=report_type,
+        )
 
     async def get_top_clients(self, duration_hours: int = 24, limit: int = 10) -> List[Dict[str, Any]]:
         """Get top clients by usage.
@@ -314,7 +350,17 @@ class StatsManager:
             alerts = await self._get_alerts_v2()
         except Exception as v2_error:
             logger.debug("V2 alert lookup failed, falling back to legacy alarms: %s", v2_error)
-            alerts = await self._get_alerts_legacy(include_archived)
+            try:
+                alerts = await self._get_alerts_legacy(include_archived)
+            except Exception as legacy_error:
+                # Report both. Current controllers have removed /stat/alarm, so the
+                # legacy error is usually a 404 that says nothing about the real
+                # problem — which is whatever made the v2 lookup fail.
+                raise RuntimeError(
+                    f"/stat/alarm failed ({legacy_error}) after the v2 system-log lookup failed "
+                    f"({v2_error}). On current UniFi Network versions the legacy endpoint no longer "
+                    "exists, so the v2 failure is the one to act on."
+                ) from legacy_error
 
         if not include_archived:
             alerts = [a for a in alerts if not a.get("archived", False)]
@@ -515,6 +561,22 @@ class StatsManager:
             except Exception as legacy_error:
                 logger.debug("Legacy IPS endpoint failed, falling back to v2 security logs: %s", legacy_error)
                 response = await self._get_security_events_v2(start_time, end_time, limit)
+            else:
+                # A controller that has moved IPS events to the v2 system log answers
+                # this endpoint 200 with an empty list rather than failing, so the
+                # fallback above never fires on the versions it exists for.
+                if not isinstance(response, list) or not response:
+                    logger.debug("Legacy IPS endpoint returned no events, trying v2 security logs")
+                    try:
+                        response = await self._get_security_events_v2(start_time, end_time, limit)
+                    except Exception as v2_error:
+                        # Deliberately not raising, unlike the branch above: legacy did
+                        # answer here, and a controller old enough to have no v2 endpoint
+                        # answers exactly this way. Returning early leaves the result
+                        # uncached, so a transient v2 outage is retried on the next call
+                        # rather than held as "no threats" for the whole TTL.
+                        logger.debug("v2 security log fallback failed: %s", v2_error)
+                        return []
             result = response if isinstance(response, list) else []
             self._connection._update_cache(cache_key, result, timeout=300)
             return result

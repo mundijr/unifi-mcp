@@ -82,7 +82,7 @@ class _FakeAccessCM:
 
 def _stub_connection(app, cid: str) -> _FakeAccessCM:
     fake = _FakeAccessCM()
-    app.state.manager_factory._connection_cache[(cid, "access")] = fake
+    app.state.manager_factory._connection_cache[(cid, "access", None)] = fake
     return fake
 
 
@@ -505,7 +505,7 @@ async def test_list_visitors_happy_path(tmp_path, monkeypatch) -> None:
     app, key, cid = await _bootstrap(tmp_path)
     _stub_connection(app, cid)
 
-    visitors = [{"id": f"vis-{i}", "name": f"Visitor {i}", "status": "active"} for i in range(3)]
+    visitors = [{"id": f"vis-{i}", "first_name": "Visitor", "last_name": str(i), "status": 6} for i in range(3)]
 
     async def fake_list(self):
         return visitors
@@ -522,7 +522,54 @@ async def test_list_visitors_happy_path(tmp_path, monkeypatch) -> None:
     assert r.status_code == 200, r.text
     body = r.json()
     assert len(body["items"]) == 3
+    assert {item["name"] for item in body["items"]} == {"Visitor 0", "Visitor 1", "Visitor 2"}
+    assert {item["status"] for item in body["items"]} == {"active"}
     assert body["render_hint"]["kind"] == "list"
+
+
+@pytest.mark.asyncio
+async def test_list_visitors_server_cursor_round_trips_iso_timestamp(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    app, key, cid = await _bootstrap(tmp_path)
+    _stub_connection(app, cid)
+
+    visitors = [
+        {
+            "id": f"vis-{i}",
+            "first_name": "Visitor",
+            "last_name": str(i),
+            "status": 6,
+            "created_at": f"2026-08-18T12:00:0{i}Z",
+        }
+        for i in range(4)
+    ]
+
+    async def fake_list(self):
+        return visitors
+
+    from unifi_core.access.managers.visitor_manager import VisitorManager
+
+    monkeypatch.setattr(VisitorManager, "list_visitors", fake_list)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        first = await c.get(
+            f"/v1/sites/default/visitors?controller={cid}",
+            params={"limit": 2},
+            headers={"Authorization": f"Bearer {key}"},
+        )
+        assert first.status_code == 200, first.text
+        first_body = first.json()
+        second = await c.get(
+            f"/v1/sites/default/visitors?controller={cid}",
+            params={"limit": 2, "cursor": first_body["next_cursor"]},
+            headers={"Authorization": f"Bearer {key}"},
+        )
+
+    assert second.status_code == 200, second.text
+    second_body = second.json()
+    assert [item["id"] for item in first_body["items"]] == ["vis-3", "vis-2"]
+    assert [item["id"] for item in second_body["items"]] == ["vis-1", "vis-0"]
+    assert second_body["next_cursor"] is None
 
 
 @pytest.mark.asyncio

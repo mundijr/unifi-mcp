@@ -151,20 +151,23 @@
         "properties": {
           "args": {
             "additionalProperties": true,
-            "default": {},
+            "description": "Arguments from the catalog entry's input schema.",
             "title": "Args",
             "type": "object"
           },
           "confirm": {
             "default": false,
+            "description": "For mutations, false validates and returns a non-mutating preview; true executes the action. Read actions execute regardless of this value.",
             "title": "Confirm",
             "type": "boolean"
           },
           "controller": {
+            "description": "Registered controller identifier.",
             "title": "Controller",
             "type": "string"
           },
           "site": {
+            "description": "Controller site to use for this action.",
             "title": "Site",
             "type": "string"
           }
@@ -3672,9 +3675,382 @@
         "title": "KnownLicensePlateModel",
         "type": "object"
       },
+      "LegacyFirewallRuleModel": {
+        "additionalProperties": true,
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          },
+          "dst_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dst Address"
+          },
+          "dst_address_ipv6": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dst Address Ipv6"
+          },
+          "dst_firewallgroup_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Dst Firewallgroup Ids",
+            "type": "array"
+          },
+          "dst_networkconf_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dst Networkconf Id"
+          },
+          "dst_networkconf_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dst Networkconf Type"
+          },
+          "dst_port": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dst Port"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "icmp_typename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Icmp Typename"
+          },
+          "icmpv6_typename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Icmpv6 Typename"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "ipsec": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ipsec"
+          },
+          "logging": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Logging"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "no_delete": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Delete"
+          },
+          "no_edit": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Edit"
+          },
+          "protocol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Protocol"
+          },
+          "protocol_match_excepted": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Protocol Match Excepted"
+          },
+          "protocol_v6": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Protocol V6"
+          },
+          "rule_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule Index"
+          },
+          "ruleset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ruleset"
+          },
+          "setting_preference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Setting Preference"
+          },
+          "src_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Src Address"
+          },
+          "src_address_ipv6": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Src Address Ipv6"
+          },
+          "src_firewallgroup_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Src Firewallgroup Ids",
+            "type": "array"
+          },
+          "src_mac_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Src Mac Address"
+          },
+          "src_networkconf_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Src Networkconf Id"
+          },
+          "src_networkconf_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Src Networkconf Type"
+          },
+          "src_port": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Src Port"
+          },
+          "state_established": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State Established"
+          },
+          "state_invalid": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State Invalid"
+          },
+          "state_new": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State New"
+          },
+          "state_related": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State Related"
+          }
+        },
+        "title": "LegacyFirewallRuleModel",
+        "type": "object"
+      },
       "NetworkModel": {
         "additionalProperties": true,
         "properties": {
+          "auto_scale_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Scale Enabled"
+          },
           "dhcp_relay_enabled": {
             "anyOf": [
               {
@@ -3928,6 +4304,72 @@
             ],
             "title": "Dhcpd Wins Enabled"
           },
+          "dhcpdv6_allow_slaac": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dhcpdv6 Allow Slaac"
+          },
+          "dhcpdv6_dns_auto": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dhcpdv6 Dns Auto"
+          },
+          "dhcpdv6_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dhcpdv6 Enabled"
+          },
+          "dhcpdv6_leasetime": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dhcpdv6 Leasetime"
+          },
+          "dhcpdv6_start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dhcpdv6 Start"
+          },
+          "dhcpdv6_stop": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dhcpdv6 Stop"
+          },
           "dhcpguard_enabled": {
             "anyOf": [
               {
@@ -4038,6 +4480,31 @@
             ],
             "title": "Ip Subnet"
           },
+          "ipv6_aliases": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ipv6 Aliases"
+          },
+          "ipv6_client_address_assignment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ipv6 Client Address Assignment"
+          },
           "ipv6_enabled": {
             "anyOf": [
               {
@@ -4048,6 +4515,105 @@
               }
             ],
             "title": "Ipv6 Enabled"
+          },
+          "ipv6_interface_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ipv6 Interface Type"
+          },
+          "ipv6_pd_auto_prefixid_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ipv6 Pd Auto Prefixid Enabled"
+          },
+          "ipv6_pd_interface": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ipv6 Pd Interface"
+          },
+          "ipv6_pd_prefixid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ipv6 Pd Prefixid"
+          },
+          "ipv6_pd_start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ipv6 Pd Start"
+          },
+          "ipv6_pd_stop": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ipv6 Pd Stop"
+          },
+          "ipv6_ra_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ipv6 Ra Enabled"
+          },
+          "ipv6_ra_preferred_lifetime": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ipv6 Ra Preferred Lifetime"
+          },
+          "ipv6_ra_priority": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ipv6 Ra Priority"
           },
           "ipv6_setting_preference": {
             "anyOf": [
@@ -4091,6 +4657,7 @@
                 "type": "null"
               }
             ],
+            "description": "Whether mDNS is enabled for this network. Read-only and not authoritative: mDNS is configured site-wide on current UniFi Network versions, and this key only mirrors that site-wide scope \u2014 the mirror can go stale for hours, so treat the site-level setting as the source of truth (this server does not expose it). The controller accepts this field on the per-network write path but silently ignores it; unifi_update_network rejects it as read-only.",
             "title": "Mdns Enabled"
           },
           "name": {
@@ -5339,6 +5906,46 @@
         "title": "Page[KnownLicensePlateModel]",
         "type": "object"
       },
+      "Page_LegacyFirewallRuleModel_": {
+        "additionalProperties": true,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LegacyFirewallRuleModel"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "render_hint": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Render Hint"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Page[LegacyFirewallRuleModel]",
+        "type": "object"
+      },
       "Page_NetworkModel_": {
         "additionalProperties": true,
         "properties": {
@@ -6085,6 +6692,20 @@
             ],
             "title": "Dot1X Ctrl"
           },
+          "excluded_networkconf_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excluded Networkconf Ids"
+          },
           "forward": {
             "anyOf": [
               {
@@ -6151,6 +6772,28 @@
             ],
             "title": "Poe Mode"
           },
+          "stp_bpdu_guard_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stp Bpdu Guard Enabled"
+          },
+          "stp_edge_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stp Edge State"
+          },
           "stp_port_mode": {
             "anyOf": [
               {
@@ -6162,12 +6805,34 @@
             ],
             "title": "Stp Port Mode"
           },
+          "stp_uplink": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stp Uplink"
+          },
           "tagged_networkconf_ids": {
             "items": {
               "type": "string"
             },
             "title": "Tagged Networkconf Ids",
             "type": "array"
+          },
+          "tagged_vlan_mgmt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tagged Vlan Mgmt"
           },
           "voice_networkconf_id": {
             "anyOf": [
@@ -7807,6 +8472,17 @@
             ],
             "title": "Minrate Ng Enabled"
           },
+          "minrate_setting_preference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minrate Setting Preference"
+          },
           "multicast_enhance_enabled": {
             "anyOf": [
               {
@@ -7939,6 +8615,17 @@
             ],
             "title": "Security"
           },
+          "setting_preference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Setting Preference"
+          },
           "uapsd_enabled": {
             "anyOf": [
               {
@@ -8037,6 +8724,7 @@
   "paths": {
     "/v1/actions/{tool_name}": {
       "post": {
+        "description": "Read actions execute immediately. Mutations with `confirm=false` validate the request and return a non-mutating preview with `requires_confirmation=true`; no mutation manager is invoked. Send the same request with `confirm=true` to execute it. Capability and argument checks apply to both paths.",
         "operationId": "post_action_v1_actions__tool_name__post",
         "parameters": [
           {
@@ -8083,7 +8771,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Post Action"
+        "summary": "Preview or execute a catalog action"
       }
     },
     "/v1/audit": {
@@ -13763,6 +14451,94 @@
           }
         },
         "summary": "Get Firewall Group Details",
+        "tags": [
+          "network/firewall"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/firewall/legacy-rules": {
+      "get": {
+        "operationId": "list_legacy_firewall_rules_v1_sites__site_id__firewall_legacy_rules_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_LegacyFirewallRuleModel_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Legacy Firewall Rules",
         "tags": [
           "network/firewall"
         ]
@@ -19668,6 +20444,7 @@
     },
     "/v1/sites/{site_id}/visitors": {
       "get": {
+        "description": "List UniFi Access Developer API visitors. Returned UUIDs are scoped to the Access Developer API visitor family and must not be passed to other Access user or credential operations.",
         "operationId": "list_visitors_v1_sites__site_id__visitors_get",
         "parameters": [
           {
@@ -19758,6 +20535,7 @@
     },
     "/v1/sites/{site_id}/visitors/{visitor_id}": {
       "get": {
+        "description": "Get a UniFi Access Developer API visitor by a UUID returned from the visitor family. Do not pass IDs from other Access user or credential operations.",
         "operationId": "get_visitor_v1_sites__site_id__visitors__visitor_id__get",
         "parameters": [
           {

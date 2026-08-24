@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -24,7 +24,12 @@ def _cfg(tmp_path: Path, *, redact_sensitive_fields: bool = True) -> ApiConfig:
     )
 
 
-async def _bootstrap(tmp_path: Path, *, redact_sensitive_fields: bool = True):
+async def _bootstrap(
+    tmp_path: Path,
+    *,
+    redact_sensitive_fields: bool = True,
+    product_kinds: str = "network",
+):
     config = _cfg(tmp_path, redact_sensitive_fields=redact_sensitive_fields)
     app = create_app(config)
     async with app.state.engine.begin() as conn:
@@ -50,7 +55,7 @@ async def _bootstrap(tmp_path: Path, *, redact_sensitive_fields: bool = True):
                 id=cid,
                 name="N",
                 base_url="https://x",
-                product_kinds="network",
+                product_kinds=product_kinds,
                 credentials_blob=creds,
                 verify_tls=False,
                 is_default=True,
@@ -67,6 +72,145 @@ class _FakeClient:
 
     def __init__(self, raw: dict) -> None:
         self.raw = raw
+
+
+@pytest.mark.asyncio
+async def test_action_endpoint_enforces_confirmation_before_manager_interaction(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    app, key, cid = await _bootstrap(tmp_path, product_kinds="access")
+
+    manager = MagicMock()
+    manager.list_doors = AsyncMock(return_value=[])
+    manager.apply_unlock_door = AsyncMock(return_value=True)
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=manager)
+    app.state.manager_factory = factory
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        read_response = await client.post(
+            "/v1/actions/access_list_doors",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"site": "default", "controller": cid, "args": {}, "confirm": False},
+        )
+        assert read_response.status_code == 200
+        assert read_response.json()["success"] is True
+        manager.list_doors.assert_awaited_once_with()
+
+        factory.get_domain_manager.reset_mock()
+        unconfirmed_response = await client.post(
+            "/v1/actions/access_unlock_door",
+            headers={"Authorization": f"Bearer {key}"},
+            json={
+                "site": "default",
+                "controller": cid,
+                "args": {"door_id": "door-1", "duration": 2},
+                "confirm": False,
+            },
+        )
+        assert unconfirmed_response.status_code == 200
+        preview = unconfirmed_response.json()
+        assert preview["success"] is True
+        assert preview["requires_confirmation"] is True
+        assert preview["tool"] == "access_unlock_door"
+        assert preview["product"] == "access"
+        assert preview["action"] == "update"
+        assert preview["resource_id"] == "door-1"
+        assert preview["preview"]["proposed"] == {"door_id": "door-1", "duration": 2}
+        factory.get_domain_manager.assert_not_awaited()
+        manager.apply_unlock_door.assert_not_awaited()
+
+        confirmed_response = await client.post(
+            "/v1/actions/access_unlock_door",
+            headers={"Authorization": f"Bearer {key}"},
+            json={
+                "site": "default",
+                "controller": cid,
+                "args": {"door_id": "door-1", "duration": 2},
+                "confirm": True,
+            },
+        )
+        assert confirmed_response.status_code == 200
+        assert confirmed_response.json()["success"] is True
+        manager.apply_unlock_door.assert_awaited_once_with(door_id="door-1", duration=2)
+
+
+@pytest.mark.parametrize(
+    ("product", "tool_name", "args", "manager_method"),
+    [
+        ("network", "unifi_reboot_device", {"mac_address": "aa:bb:cc:dd:ee:ff"}, "reboot_device"),
+        ("protect", "protect_reboot_camera", {"camera_id": "camera-1"}, "apply_reboot_camera"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_action_endpoint_previews_network_and_protect_without_manager_interaction(
+    tmp_path,
+    monkeypatch,
+    product,
+    tool_name,
+    args,
+    manager_method,
+) -> None:
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    app, key, cid = await _bootstrap(tmp_path, product_kinds=product)
+    manager = MagicMock()
+    setattr(manager, manager_method, AsyncMock(return_value=True))
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=manager)
+    app.state.manager_factory = factory
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            f"/v1/actions/{tool_name}",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"site": "default", "controller": cid, "args": args, "confirm": False},
+        )
+
+    assert response.status_code == 200
+    preview = response.json()
+    assert preview["success"] is True
+    assert preview["requires_confirmation"] is True
+    assert preview["tool"] == tool_name
+    assert preview["product"] == product
+    assert preview["preview"]["proposed"] == args
+    if product == "network":
+        assert preview["resource_id"] == args["mac_address"]
+    factory.get_domain_manager.assert_not_awaited()
+    getattr(manager, manager_method).assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_action_endpoint_redacts_sensitive_preview_fields(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    app, key, cid = await _bootstrap(tmp_path)
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock()
+    app.state.manager_factory = factory
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/v1/actions/unifi_create_wlan",
+            headers={"Authorization": f"Bearer {key}"},
+            json={
+                "site": "default",
+                "controller": cid,
+                "args": {
+                    "wlan_data": {
+                        "name": "Preview only",
+                        "security": "wpa2-psk",
+                        "x_passphrase": "do-not-return-this",
+                    }
+                },
+                "confirm": False,
+            },
+        )
+
+    assert response.status_code == 200
+    preview = response.json()
+    assert preview["success"] is True
+    assert preview["requires_confirmation"] is True
+    assert preview["preview"]["will_create"]["wlan_data"]["x_passphrase"] == "***REDACTED***"
+    assert "do-not-return-this" not in response.text
+    factory.get_domain_manager.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -120,6 +264,98 @@ async def test_action_endpoint_dispatches_and_audits(tmp_path, monkeypatch) -> N
         action_rows = [r for r in rows if r.target == "unifi_list_clients"]
         assert len(action_rows) == 1
         assert action_rows[0].outcome == "success"
+
+
+@pytest.mark.asyncio
+async def test_action_endpoint_preserves_shared_read_view_metadata(tmp_path, monkeypatch) -> None:
+    """Shared read views keep the typed action envelope and expose their metadata."""
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    app, key, cid = await _bootstrap(tmp_path)
+
+    from unifi_api.services import actions as actions_svc
+    from unifi_api.services.action_results import ShapedReadResult
+
+    shaped = ShapedReadResult(
+        payload={
+            "success": True,
+            "site": "default",
+            "filter_type": "wired",
+            "fields": "mac,connection_type",
+            "total_count": 2,
+            "returned_count": 1,
+            "limit": 1,
+            "clients": [{"mac": "aa:bb", "connection_type": "Wired"}],
+        },
+        data_key="clients",
+        render_hint={
+            "primary_key": "mac",
+            "display_columns": ["name", "connection_type"],
+            "sort_default": "name:asc",
+        },
+    )
+    monkeypatch.setattr(actions_svc, "dispatch_action", AsyncMock(return_value=shaped))
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        response = await c.post(
+            "/v1/actions/unifi_list_clients",
+            headers={"Authorization": f"Bearer {key}"},
+            json={
+                "site": "default",
+                "controller": cid,
+                "args": {"filter_type": "wired", "limit": 1, "fields": "mac,connection_type"},
+                "confirm": False,
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["success"] is True
+    assert body["data"] == [{"mac": "aa:bb", "connection_type": "Wired"}]
+    assert body["render_hint"] == {
+        "kind": "list",
+        "primary_key": "mac",
+        "display_columns": ["connection_type"],
+    }
+    assert body["meta"] == {
+        "site": "default",
+        "filter_type": "wired",
+        "fields": "mac,connection_type",
+        "total_count": 2,
+        "returned_count": 1,
+        "limit": 1,
+    }
+
+
+@pytest.mark.asyncio
+async def test_action_endpoint_rejects_malformed_shared_read_shape(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    app, key, cid = await _bootstrap(tmp_path)
+
+    from unifi_api.services import actions as actions_svc
+    from unifi_api.services.action_results import ShapedReadResult
+
+    monkeypatch.setattr(
+        actions_svc,
+        "dispatch_action",
+        AsyncMock(
+            return_value=ShapedReadResult(
+                payload={"success": True, "clients": {"mac": "aa:bb"}},
+                data_key="clients",
+                render_hint={"primary_key": "mac"},
+            )
+        ),
+    )
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        response = await c.post(
+            "/v1/actions/unifi_list_clients",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"site": "default", "controller": cid, "args": {}, "confirm": False},
+        )
+
+    assert response.status_code == 500
+    assert response.json()["detail"]["kind"] == "serializer_contract_error"
+    assert "shared read view returned dict" in response.json()["detail"]["detail"]
 
 
 @pytest.mark.asyncio

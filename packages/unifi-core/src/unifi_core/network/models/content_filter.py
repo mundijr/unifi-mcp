@@ -7,13 +7,18 @@ Mirrors the Strawberry type in
 
 Factory helpers:
 - ``from_controller``      — normalise the raw manager dict → ContentFilter
-- ``to_controller_update`` — filter a partial dict to mutable keys only
+- ``to_controller_update`` — filter a partial dict to mutable keys only and map
+  model field names onto the controller dialect (``blocked_categories`` →
+  ``categories``)
 
 ``MUTABLE_FIELDS`` drives the cross-layer symmetry test.
 
-NOTE: ``schedule_mode`` is included in the mutable set regardless of whether
-it appears in the JSON Schema dict — it was silently dropped by the old
-schema-based path and must be passed through to the controller.
+NOTE: ``schedule_mode`` is included in the mutable set regardless of whether it
+appears in the JSON Schema dict. The controller has no flat ``schedule_mode``
+field — it stores the value as ``schedule.mode`` and rejects unrecognised keys
+outright — so ``to_controller_update`` nests it. The manager deep-merges onto the
+fetched profile, which preserves the ``schedule`` siblings the controller returns
+(``repeat_on_days``, ``time_all_day``).
 """
 
 from __future__ import annotations
@@ -69,7 +74,11 @@ class ContentFilter(BaseModel):
     )
     schedule_mode: Optional[str] = Field(
         default=None,
-        description="Schedule mode for the filter (e.g. ALWAYS)",
+        description=(
+            "When the filter is in force. One of ALWAYS, EVERY_DAY, EVERY_WEEK, CUSTOM, "
+            "ONE_TIME_ONLY. Sent to the controller as schedule.mode; the day/time detail "
+            "of a non-ALWAYS schedule is not settable through this field."
+        ),
     )
 
 
@@ -148,5 +157,19 @@ def to_controller_update(fields: Dict[str, Any]) -> Dict[str, Any]:
 
     Read-only fields and unrecognised keys are dropped.
     ``None`` values are dropped; boolean ``False`` is preserved.
+    Maps model field names to controller API field names.
+    Accepts ``categories`` as an alias for ``blocked_categories`` so callers can
+    pass either the controller field name or the model field name.
     """
-    return {k: v for k, v in fields.items() if k in MUTABLE_FIELDS and v is not None}
+    if "categories" in fields and "blocked_categories" not in fields:
+        fields = {**fields, "blocked_categories": fields["categories"]}
+        fields = {k: v for k, v in fields.items() if k != "categories"}
+    result = {k: v for k, v in fields.items() if k in MUTABLE_FIELDS and v is not None}
+    # Map blocked_categories → categories
+    if "blocked_categories" in result:
+        result["categories"] = result.pop("blocked_categories")
+    # Nest schedule_mode → schedule.mode. The manager deep-merges onto the fetched
+    # profile, so sibling keys (repeat_on_days, time_all_day) are preserved.
+    if "schedule_mode" in result:
+        result["schedule"] = {"mode": result.pop("schedule_mode")}
+    return result

@@ -55,6 +55,7 @@ from unifi_api.graphql.types.network.firewall import (
     FirewallPolicyOrdering,
     FirewallRule,
     FirewallZone,
+    LegacyFirewallRule,
 )
 from unifi_api.graphql.types.network.gateway_settings import GatewaySettings
 from unifi_api.graphql.types.network.network import Network
@@ -114,14 +115,8 @@ async def _fetch_clients(ctx: GraphQLContext, controller: str, site: str) -> lis
                 controller,
                 "network",
                 "client_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_clients())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -137,14 +132,8 @@ async def _fetch_devices(ctx: GraphQLContext, controller: str, site: str) -> lis
                 controller,
                 "network",
                 "device_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_devices())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -160,14 +149,8 @@ async def _fetch_networks(ctx: GraphQLContext, controller: str, site: str) -> li
                 controller,
                 "network",
                 "network_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_networks())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -187,14 +170,8 @@ async def _fetch_blocked_clients(
                 controller,
                 "network",
                 "client_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_blocked_clients())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -215,14 +192,8 @@ async def _fetch_client_by_ip(
                 controller,
                 "network",
                 "client_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return await mgr.get_client_by_ip(ip)
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -243,14 +214,8 @@ async def _fetch_device_radio(
                 controller,
                 "network",
                 "device_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return await mgr.get_device_radio(mac)
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -271,14 +236,8 @@ async def _fetch_lldp_neighbors(
                 controller,
                 "network",
                 "switch_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return await mgr.get_lldp_neighbors(device_mac)
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -299,14 +258,8 @@ async def _fetch_pdu_outlets(
                 controller,
                 "network",
                 "device_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return await mgr.get_pdu_outlets(mac)
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -327,14 +280,8 @@ async def _fetch_rogue_aps(
                 controller,
                 "network",
                 "device_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.list_rogue_aps(within_hours))
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -355,14 +302,8 @@ async def _fetch_rf_scan_results(
                 controller,
                 "network",
                 "device_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_rf_scan_results(ap_mac) or [])
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -382,14 +323,8 @@ async def _fetch_available_channels(
                 controller,
                 "network",
                 "device_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.list_available_channels() or [])
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -410,14 +345,8 @@ async def _fetch_speedtest_status(
                 controller,
                 "network",
                 "device_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return await mgr.get_speedtest_status(gateway_mac)
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -437,14 +366,8 @@ async def _fetch_network_health(
                 controller,
                 "network",
                 "system_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_network_health() or [])
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -463,14 +386,8 @@ async def _fetch_wlans(ctx: GraphQLContext, controller: str, site: str) -> list:
                 controller,
                 "network",
                 "network_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_wlans())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -490,14 +407,8 @@ async def _fetch_vpn_clients(
                 controller,
                 "network",
                 "vpn_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_vpn_clients())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -517,14 +428,8 @@ async def _fetch_vpn_servers(
                 controller,
                 "network",
                 "vpn_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_vpn_servers())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -544,14 +449,8 @@ async def _fetch_dns_records(
                 controller,
                 "network",
                 "dns_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.list_dns_records())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -571,14 +470,8 @@ async def _fetch_dynamic_dns(
                 controller,
                 "network",
                 "dynamic_dns_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.list_dynamic_dns())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -594,14 +487,8 @@ async def _fetch_routes(ctx: GraphQLContext, controller: str, site: str) -> list
                 controller,
                 "network",
                 "routing_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_routes())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -621,14 +508,8 @@ async def _fetch_active_routes(
                 controller,
                 "network",
                 "routing_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_active_routes())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -648,14 +529,8 @@ async def _fetch_traffic_routes(
                 controller,
                 "network",
                 "traffic_route_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_traffic_routes())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -676,14 +551,8 @@ async def _fetch_traffic_flows(
             controller,
             "network",
             "traffic_flow_manager",
+            site=site,
         )
-        cm = await ctx.manager_factory.get_connection_manager(
-            session,
-            controller,
-            "network",
-        )
-        if cm.site != site:
-            await cm.set_site(site)
         return await mgr.get_traffic_flows(query)
 
 
@@ -694,20 +563,17 @@ async def _fetch_traffic_flow_statistics(
     period: str,
     top: int,
 ) -> dict:
+    from unifi_core.network.managers.traffic_flow_manager import validate_statistics_period
+
+    period = validate_statistics_period(period)
     async with ctx.sessionmaker() as session:
         mgr = await ctx.manager_factory.get_domain_manager(
             session,
             controller,
             "network",
             "traffic_flow_manager",
+            site=site,
         )
-        cm = await ctx.manager_factory.get_connection_manager(
-            session,
-            controller,
-            "network",
-        )
-        if cm.site != site:
-            await cm.set_site(site)
         return await mgr.get_traffic_flow_statistics(period=period, top=top)
 
 
@@ -728,14 +594,8 @@ async def _fetch_firewall_policies(
                 controller,
                 "network",
                 "firewall_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_firewall_policies(include_predefined=True))
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -755,14 +615,8 @@ async def _fetch_firewall_groups(
                 controller,
                 "network",
                 "firewall_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_firewall_groups())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -782,15 +636,30 @@ async def _fetch_firewall_zones(
                 controller,
                 "network",
                 "firewall_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
+            return list(await mgr.get_firewall_zones())
+
+    return await ctx.cache.get_or_fetch(key, _do)
+
+
+async def _fetch_legacy_firewall_rules(
+    ctx: GraphQLContext,
+    controller: str,
+    site: str,
+) -> list:
+    key = f"network/legacy-firewall-rules/{controller}/{site}"
+
+    async def _do() -> list:
+        async with ctx.sessionmaker() as session:
+            mgr = await ctx.manager_factory.get_domain_manager(
                 session,
                 controller,
                 "network",
+                "firewall_manager",
+                site=site,
             )
-            if cm.site != site:
-                await cm.set_site(site)
-            return list(await mgr.get_firewall_zones())
+            return list(await mgr.get_legacy_firewall_rules())
 
     return await ctx.cache.get_or_fetch(key, _do)
 
@@ -813,14 +682,8 @@ async def _fetch_firewall_policy_ordering(
                 controller,
                 "network",
                 "firewall_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return dict(
                 await mgr.get_firewall_policy_ordering(
                     source_firewall_zone_id,
@@ -845,14 +708,8 @@ async def _fetch_qos_rules(
                 controller,
                 "network",
                 "qos_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_qos_rules())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -882,14 +739,8 @@ async def _fetch_dpi_applications(
                 controller,
                 "network",
                 "dpi_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             result = await mgr.get_dpi_applications(limit=2500, offset=0)
             return _unwrap_dpi(result)
 
@@ -910,14 +761,8 @@ async def _fetch_dpi_categories(
                 controller,
                 "network",
                 "dpi_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             result = await mgr.get_dpi_categories(limit=500, offset=0)
             return _unwrap_dpi(result)
 
@@ -938,14 +783,8 @@ async def _fetch_content_filters(
                 controller,
                 "network",
                 "content_filter_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_content_filters())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -965,14 +804,8 @@ async def _fetch_acl_rules(
                 controller,
                 "network",
                 "acl_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_acl_rules())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -992,14 +825,8 @@ async def _fetch_oon_policies(
                 controller,
                 "network",
                 "oon_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_oon_policies())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -1019,14 +846,8 @@ async def _fetch_port_forwards(
                 controller,
                 "network",
                 "firewall_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_port_forwards())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -1050,14 +871,8 @@ async def _stats_mgr_fetch(
                 controller,
                 "network",
                 "stats_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return await getattr(mgr, method)(*args)
 
     return await ctx.cache.get_or_fetch(cache_key, _do)
@@ -1299,14 +1114,8 @@ async def _event_mgr_fetch(
                 controller,
                 "network",
                 "event_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return await getattr(mgr, method)(*args)
 
     return await ctx.cache.get_or_fetch(cache_key, _do)
@@ -1327,14 +1136,8 @@ async def _fetch_event_log(
                 controller,
                 "network",
                 "event_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_events(limit=fetch_limit))
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -1363,14 +1166,8 @@ async def _fetch_event_types(
                 controller,
                 "network",
                 "event_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             import inspect as _inspect
 
             result = mgr.get_event_type_prefixes()
@@ -1396,14 +1193,8 @@ async def _system_mgr_fetch(
                 controller,
                 "network",
                 "system_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return await getattr(mgr, method)(*args)
 
     return await ctx.cache.get_or_fetch(cache_key, _do)
@@ -1472,14 +1263,8 @@ async def _fetch_gateway_settings(
                 controller,
                 "network",
                 "gateway_settings_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return await mgr.get_gateway_settings()
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -1509,14 +1294,8 @@ async def _hotspot_mgr_fetch(
                 controller,
                 "network",
                 "hotspot_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return await getattr(mgr, method)(*args)
 
     return await ctx.cache.get_or_fetch(cache_key, _do)
@@ -1536,14 +1315,8 @@ async def _fetch_vouchers(
                 controller,
                 "network",
                 "hotspot_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_vouchers())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -1583,14 +1356,8 @@ async def _fetch_port_profiles(
                 controller,
                 "network",
                 "switch_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_port_profiles())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -1611,14 +1378,8 @@ async def _fetch_switch_ports(
                 controller,
                 "network",
                 "switch_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return await mgr.get_switch_ports(device_mac)
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -1639,14 +1400,8 @@ async def _fetch_port_stats(
                 controller,
                 "network",
                 "switch_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return await mgr.get_port_stats(device_mac)
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -1667,14 +1422,8 @@ async def _fetch_switch_capabilities(
                 controller,
                 "network",
                 "switch_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return await mgr.get_switch_capabilities(device_mac)
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -1694,14 +1443,8 @@ async def _fetch_ap_groups(
                 controller,
                 "network",
                 "network_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.list_ap_groups())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -1721,14 +1464,8 @@ async def _fetch_client_groups(
                 controller,
                 "network",
                 "client_group_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_client_groups())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -1748,14 +1485,8 @@ async def _fetch_user_groups(
                 controller,
                 "network",
                 "usergroup_manager",
+                site=site,
             )
-            cm = await ctx.manager_factory.get_connection_manager(
-                session,
-                controller,
-                "network",
-            )
-            if cm.site != site:
-                await cm.set_site(site)
             return list(await mgr.get_usergroups())
 
     return await ctx.cache.get_or_fetch(key, _do)
@@ -2110,15 +1841,15 @@ def _speedtest_key(row: Any) -> tuple:
 
 
 def _decode_cursor(cursor: str | None):
-    """Translate an opaque cursor string to a Cursor (or raise ValueError)."""
+    """Translate an opaque cursor string to a Cursor (or raise InvalidCursor)."""
     from unifi_api.services.pagination import Cursor, InvalidCursor
 
     if not cursor:
         return None
     try:
         return Cursor.decode(cursor)
-    except InvalidCursor:
-        raise ValueError("invalid cursor")
+    except InvalidCursor as exc:
+        raise InvalidCursor("invalid cursor") from exc
 
 
 # ---- Traffic-flows cursor helpers ----------------------------------------
@@ -2312,7 +2043,7 @@ class NetworkQuery:
 
     @strawberry.field(
         permission_classes=[IsRead],
-        description="Get the radio configuration for a UniFi access point.",
+        description="Get the radio configuration for a UniFi device with radios.",
     )
     async def device_radio(
         self,
@@ -3037,6 +2768,24 @@ class NetworkQuery:
         ctx: GraphQLContext = info.context
         raw = await _fetch_firewall_zones(ctx, controller, site)
         return [FirewallZone.from_manager_output(z) for z in raw]
+
+    @strawberry.field(
+        permission_classes=[IsRead],
+        description=(
+            "List legacy (pre-zone-based) firewall rules. Sites still running the legacy "
+            "engine return no zone-based policies or zones, so an empty firewallPolicies "
+            "result does not mean no firewall rules are configured — check here as well."
+        ),
+    )
+    async def legacy_firewall_rules(
+        self,
+        info: Info,
+        controller: strawberry.ID,
+        site: str = "default",
+    ) -> list[LegacyFirewallRule]:
+        ctx: GraphQLContext = info.context
+        raw = await _fetch_legacy_firewall_rules(ctx, controller, site)
+        return [LegacyFirewallRule.from_manager_output(r) for r in raw]
 
     @strawberry.field(
         permission_classes=[IsRead],

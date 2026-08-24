@@ -17,8 +17,11 @@ from typing import Annotated, Any, Dict
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from unifi_core.confirmation import create_preview, update_preview
+from unifi_core.confirmation import delete_preview, update_preview
 from unifi_core.exceptions import UniFiNotFoundError
+from unifi_core.network.models.content_filter import (
+    MUTABLE_FIELDS as CF_MUTABLE_FIELDS,
+)
 from unifi_core.network.models.content_filter import (
     from_controller as cf_from_controller,
 )
@@ -123,7 +126,8 @@ async def update_content_filter(
             "current values are automatically preserved. "
             "Allowed keys: name, enabled (bool), blocked_categories (list), "
             "safe_search (list: 'GOOGLE'/'YOUTUBE'/'BING'), "
-            "client_macs (list of MACs), network_ids (list)"
+            "client_macs (list of MACs), network_ids (list), "
+            "schedule_mode ('ALWAYS'/'EVERY_DAY'/'EVERY_WEEK'/'CUSTOM'/'ONE_TIME_ONLY')"
         ),
     ],
     confirm: Annotated[
@@ -137,8 +141,10 @@ async def update_content_filter(
     if not filter_data:
         return {"success": False, "error": "filter_data cannot be empty"}
 
-    validated_data = cf_to_update(filter_data)
-    if not validated_data:
+    # Keep the preview in the caller-facing dialect; translate to the controller
+    # dialect only on the write path.
+    public_updates = {k: v for k, v in filter_data.items() if k in CF_MUTABLE_FIELDS and v is not None}
+    if not public_updates:
         return {"success": False, "error": "Update data is effectively empty or invalid."}
 
     if not confirm:
@@ -147,11 +153,11 @@ async def update_content_filter(
             resource_id=filter_id,
             resource_name=filter_id,
             current_state={},
-            updates=validated_data,
+            updates=public_updates,
         )
 
     try:
-        merged = await content_filter_manager.update_content_filter(filter_id, validated_data)
+        merged = await content_filter_manager.update_content_filter(filter_id, cf_to_update(public_updates))
         return {
             "success": True,
             "message": f"Content filter '{merged.get('name', filter_id)}' updated successfully.",
@@ -189,8 +195,9 @@ async def delete_content_filter(
         Preview or success/failure status.
     """
     if not confirm:
-        return create_preview(
+        return delete_preview(
             resource_type="content_filter",
+            resource_id=filter_id,
             resource_data={"filter_id": filter_id},
             resource_name=filter_id,
             warnings=["Deleting a content filter removes DNS-based blocking for all targeted clients/networks."],

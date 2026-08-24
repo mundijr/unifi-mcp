@@ -32,6 +32,7 @@ def _get(obj: Any, *keys: str, default: Any = None) -> Any:
 class Wlan:
     id: strawberry.ID | None
     name: str | None
+    setting_preference: str | None
     enabled: bool
     security: str | None
     network_id: str | None
@@ -60,6 +61,7 @@ class Wlan:
     dtim_mode: str | None
     dtim_na: int | None
     dtim_ng: int | None
+    minrate_setting_preference: str | None
     minrate_ng_enabled: bool | None
     minrate_ng_data_rate_kbps: int | None
     minrate_na_enabled: bool | None
@@ -86,6 +88,7 @@ class Wlan:
         return cls(
             id=raw.get("_id") or raw.get("id"),
             name=raw.get("name"),
+            setting_preference=raw.get("setting_preference"),
             enabled=bool(raw.get("enabled", False)),
             security=raw.get("security"),
             network_id=raw.get("networkconf_id") or raw.get("network_id"),
@@ -109,10 +112,11 @@ class Wlan:
             schedule_enabled=raw.get("schedule_enabled"),
             l2_isolation=raw.get("l2_isolation"),
             wlan_band=raw.get("wlan_band"),
-            multicast_enhance_enabled=raw.get("multicast_enhance_enabled"),
+            multicast_enhance_enabled=raw.get("mcastenhance_enabled"),
             dtim_mode=raw.get("dtim_mode"),
             dtim_na=raw.get("dtim_na"),
             dtim_ng=raw.get("dtim_ng"),
+            minrate_setting_preference=raw.get("minrate_setting_preference"),
             minrate_ng_enabled=raw.get("minrate_ng_enabled"),
             minrate_ng_data_rate_kbps=raw.get("minrate_ng_data_rate_kbps"),
             minrate_na_enabled=raw.get("minrate_na_enabled"),

@@ -10,7 +10,10 @@ on:
     branches: [ main, develop ]
     paths:
       - "apps/*/pyproject.toml"
+      - "apps/*/src/**"
       - "packages/*/pyproject.toml"
+      - "packages/unifi-core/src/**"
+      - "scripts/generate_api_action_catalog.py"
       - "scripts/check_pin_alignment.py"
       - ".github/workflows/check-pin-alignment.yml"
   pull_request:
@@ -18,7 +21,10 @@ on:
     branches: [ main, develop ]
     paths:
       - "apps/*/pyproject.toml"
+      - "apps/*/src/**"
       - "packages/*/pyproject.toml"
+      - "packages/unifi-core/src/**"
+      - "scripts/generate_api_action_catalog.py"
       - "scripts/check_pin_alignment.py"
       - ".github/workflows/check-pin-alignment.yml"
 
@@ -39,7 +45,7 @@ jobs:
           fetch-depth: 0  # hatch-vcs needs full history to derive versions from tags
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 
@@ -49,4 +55,6 @@ jobs:
           enable-cache: true
 
       - name: Run pin-alignment check
-        run: python3 scripts/check_pin_alignment.py
+        # `uv run` resolves the script's PEP 723 dependency on packaging, which
+        # provides standards-compliant PEP 508 requirement and PEP 440 version parsing.
+        run: uv run scripts/check_pin_alignment.py

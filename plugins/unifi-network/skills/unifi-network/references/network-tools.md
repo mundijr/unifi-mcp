@@ -1,4 +1,4 @@
-# Network Server Tool Reference (186 tools)
+# Network Server Tool Reference (189 tools)
 
 Complete reference for `unifi_*` tools. All read tools are always available. Mutating tools require permissions (see main skill for details).
 
@@ -75,7 +75,7 @@ Always available, regardless of registration mode.
 | Tool | Type | Description |
 |------|------|-------------|
 | `unifi_get_device_details` | Read | Returns device data for one device by MAC address. |
-| `unifi_get_device_radio` | Read | Get radio configuration and live statistics for an access point. |
+| `unifi_get_device_radio` | Read | Get radio configuration and live statistics for a device with radios (AP, or UDM/gateway with built-in WiFi). |
 | `unifi_get_pdu_outlets` | Read | Return per-outlet state for a UniFi Smart Power PDU (UP6 / USP-Strip). |
 | `unifi_get_rf_scan_results` | Read | Get RF spectrum scan results for an access point. |
 | `unifi_get_speedtest_status` | Read | Check the status of a running speedtest on the gateway. |
@@ -93,7 +93,7 @@ Always available, regardless of registration mode.
 | `unifi_toggle_device` | Mutate | Enable or disable a device without unadopting it. |
 | `unifi_trigger_rf_scan` | Mutate | Trigger an RF spectrum scan on an access point. |
 | `unifi_trigger_speedtest` | Mutate | Trigger a speedtest on the gateway device. |
-| `unifi_update_device_radio` | Mutate | Update radio settings for a specific band on an access point. |
+| `unifi_update_device_radio` | Mutate | Update radio settings for a specific band on a device with radios (AP, or UDM/gateway with built-in WiFi). |
 | `unifi_upgrade_device` | Mutate | Initiate a firmware upgrade for a device by MAC address (uses cached firmware by default) |
 <!-- /AUTO:tools:devices -->
 
@@ -107,7 +107,7 @@ Always available, regardless of registration mode.
 ## Firewall
 
 <!-- AUTO:tools:firewall -->
-14 tools.
+15 tools.
 
 | Tool | Type | Description |
 |------|------|-------------|
@@ -117,6 +117,7 @@ Always available, regardless of registration mode.
 | `unifi_list_firewall_groups` | Read | List firewall groups (address and port groups) used as reusable objects in firewall policies. |
 | `unifi_list_firewall_policies` | Read | List firewall policies configured on the Unifi Network controller. |
 | `unifi_list_firewall_zones` | Read | List controller firewall zones (V2 API). |
+| `unifi_list_legacy_firewall_rules` | Read | List legacy pre-zone-based firewall rules from the UniFi controller. |
 | `unifi_create_firewall_group` | Mutate | Create a new firewall group (address or port group). |
 | `unifi_create_firewall_policy` | Mutate | Create a V2 zone-based firewall policy with schema validation. |
 | `unifi_delete_firewall_group` | Mutate | Delete a firewall group. |
@@ -156,7 +157,7 @@ Gateway-wide security / NAT / connection-tracking settings (the controller's `us
 ## Networks & WLANs
 
 <!-- AUTO:tools:network -->
-15 tools.
+16 tools.
 
 | Tool | Type | Description |
 |------|------|-------------|
@@ -170,6 +171,7 @@ Gateway-wide security / NAT / connection-tracking settings (the controller's `us
 | `unifi_create_network` | Mutate | Create a new network (LAN/VLAN) with schema validation. |
 | `unifi_create_wlan` | Mutate | Create a new Wireless LAN (WLAN/SSID) with schema validation. |
 | `unifi_delete_ap_group` | Mutate | Delete an AP group by ID. |
+| `unifi_delete_network` | Mutate | Delete a LAN/VLAN network by ID. |
 | `unifi_delete_wlan` | Mutate | Delete a WLAN/SSID by ID. |
 | `unifi_toggle_wlan` | Mutate | Toggle a WLAN/SSID on or off. |
 | `unifi_update_ap_group` | Mutate | Update an existing AP group's configuration. |
@@ -227,9 +229,9 @@ Manage the controller's native Dynamic DNS provider entries (Settings → Intern
 
 | Tool | Type | Description |
 |------|------|-------------|
-| `unifi_create_port_forward` | Read | Create a new port forwarding rule on your Unifi Network controller using schema validation. |
 | `unifi_get_port_forward` | Read | Get a specific port forwarding rule by ID from your Unifi Network controller. |
 | `unifi_list_port_forwards` | Read | List all port forwarding rules on your Unifi Network controller. |
+| `unifi_create_port_forward` | Mutate | Create a new port forwarding rule on your Unifi Network controller using schema validation. |
 | `unifi_create_simple_port_forward` | Mutate | Create a port forward using a simplified schema. |
 | `unifi_delete_port_forward` | Mutate | Delete a port forwarding rule by ID. |
 | `unifi_toggle_port_forward` | Mutate | Toggle a port forwarding rule on or off on your Unifi Network controller. |
@@ -286,7 +288,7 @@ Manage the controller's native Dynamic DNS provider entries (Settings → Intern
 ## VPN
 
 <!-- AUTO:tools:vpn -->
-6 tools.
+7 tools.
 
 | Tool | Type | Description |
 |------|------|-------------|
@@ -294,8 +296,9 @@ Manage the controller's native Dynamic DNS provider entries (Settings → Intern
 | `unifi_get_vpn_server_details` | Read | Get details for a specific VPN server by ID. |
 | `unifi_list_vpn_clients` | Read | List all configured VPN clients (Wireguard, OpenVPN, etc). |
 | `unifi_list_vpn_servers` | Read | List all configured VPN servers (Wireguard, OpenVPN, L2TP, etc). |
-| `unifi_update_vpn_client_state` | Read | Enable or disable a specific VPN client by ID. |
-| `unifi_update_vpn_server_state` | Read | Enable or disable a specific VPN server by ID. |
+| `unifi_delete_vpn_client` | Mutate | Delete a VPN client configuration by ID. |
+| `unifi_update_vpn_client_state` | Mutate | Enable or disable a specific VPN client by ID. |
+| `unifi_update_vpn_server_state` | Mutate | Enable or disable a specific VPN server by ID. |
 <!-- /AUTO:tools:vpn -->
 
 **Tips:**

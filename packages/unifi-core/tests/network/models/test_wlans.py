@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import pytest
 from unifi_core.network.models.wlans import (
     MUTABLE_FIELDS,
     READ_ONLY_FIELDS,
     Wlan,
+    apply_update_dependencies,
     from_controller,
     to_controller_create,
     to_controller_update,
+    validate_create,
+    validate_update,
 )
 
 
@@ -98,6 +102,43 @@ class TestFromController:
         model = from_controller({"_id": "w1", "name": "SSID", "x_passphrase": "wifi-secret"})
 
         assert model.x_passphrase == "wifi-secret"
+
+
+class TestStrictValidation:
+    def test_update_rejects_mixed_unknown_field(self) -> None:
+        with pytest.raises(ValueError, match="Unknown WLAN field"):
+            validate_update({"enabled": False, "unknown": True})
+
+    def test_create_rejects_unknown_and_missing_passphrase(self) -> None:
+        with pytest.raises(ValueError, match="Unknown WLAN field"):
+            validate_create({"name": "SSID", "security": "open", "unknown": True})
+        with pytest.raises(ValueError, match="x_passphrase"):
+            validate_create({"name": "SSID", "security": "wpa2-psk"})
+
+    def test_rejects_ssid_longer_than_32_bytes(self) -> None:
+        # 802.11 SSID limit; the controller rejects longer names with a
+        # detail-less api.err.InvalidValue, so validation fails loudly first.
+        long_name = "s" * 33
+        with pytest.raises(ValueError, match="32 bytes"):
+            validate_create({"name": long_name, "security": "open"})
+        with pytest.raises(ValueError, match="32 bytes"):
+            validate_update({"name": long_name})
+        multibyte = "é" * 17  # 17 chars but 34 UTF-8 bytes
+        with pytest.raises(ValueError, match="32 bytes"):
+            validate_update({"name": multibyte})
+        assert validate_update({"name": "s" * 32}) == {"name": "s" * 32}
+
+    def test_update_expands_minrate_dependencies_before_translation(self) -> None:
+        assert apply_update_dependencies({"minrate_ng_data_rate_kbps": 6000}) == {
+            "minrate_ng_data_rate_kbps": 6000,
+            "minrate_setting_preference": "manual",
+            "minrate_ng_enabled": True,
+        }
+        assert validate_update({"minrate_ng_data_rate_kbps": 6000}) == {
+            "minrate_ng_data_rate_kbps": 6000,
+            "minrate_setting_preference": "manual",
+            "minrate_ng_enabled": True,
+        }
 
 
 class TestToControllerCreate:
@@ -246,3 +287,88 @@ class TestRoamingFields:
         payload = to_controller_create(model)
         assert payload["rrm_enabled"] is True
         assert payload["roaming_assistant_6e_rssi"] == -70
+
+
+class TestMulticastEnhance:
+    """Multicast Enhancement is aliased: the controller field is ``mcastenhance_enabled``.
+
+    The public field name stays ``multicast_enhance_enabled``. Before this the
+    model both read and wrote the public name, so the read always yielded
+    ``None`` and the write went out under a key the controller ignores — which
+    also made the post-write verification report the field as unpersisted on
+    every attempt, regardless of the value sent.
+    """
+
+    def test_from_controller_reads_controller_key(self) -> None:
+        wlan = from_controller({"_id": "wlan-mc", "mcastenhance_enabled": True})
+        assert wlan.multicast_enhance_enabled is True
+
+    def test_from_controller_reads_false(self) -> None:
+        wlan = from_controller({"_id": "wlan-mc", "mcastenhance_enabled": False})
+        assert wlan.multicast_enhance_enabled is False
+
+    def test_update_maps_to_controller_key(self) -> None:
+        assert to_controller_update({"multicast_enhance_enabled": True}) == {"mcastenhance_enabled": True}
+
+    def test_update_maps_false_to_controller_key(self) -> None:
+        assert to_controller_update({"multicast_enhance_enabled": False}) == {"mcastenhance_enabled": False}
+
+    def test_create_maps_to_controller_key(self) -> None:
+        model = Wlan(name="SSID", security="open", multicast_enhance_enabled=True)
+        payload = to_controller_create(model)
+        assert payload["mcastenhance_enabled"] is True
+        assert "multicast_enhance_enabled" not in payload
+
+    def test_controller_key_alias_accepted_on_update(self) -> None:
+        """Callers may pass the controller field name directly, as with networkconf_id."""
+        assert to_controller_update({"mcastenhance_enabled": True}) == {"mcastenhance_enabled": True}
+
+    def test_validate_update_accepts_either_name(self) -> None:
+        """The public validator reaches the controller key from both spellings."""
+        assert validate_update({"multicast_enhance_enabled": True}) == {"mcastenhance_enabled": True}
+        assert validate_update({"mcastenhance_enabled": False}) == {"mcastenhance_enabled": False}
+
+    def test_validate_create_maps_to_controller_key(self) -> None:
+        payload = validate_create({"name": "SSID", "security": "open", "multicast_enhance_enabled": True})
+        assert payload["mcastenhance_enabled"] is True
+        assert "multicast_enhance_enabled" not in payload
+
+
+class TestSettingPreference:
+    """The SSID's Advanced mode (UI: Auto | Manual), exposed read-only.
+
+    While it is "auto" the controller manages a set of advanced settings itself
+    and omits them from the WLAN object; switching to "manual" makes them
+    appear. The field was absent from the canonical model, so the mode governing
+    them was not available through typed REST and GraphQL responses.
+
+    It is deliberately NOT mutable. Changing it makes the controller rebuild the
+    WLAN object — observed regenerating ``external_id`` and normalising away
+    stale keys — and which settings the mode covers is controller-version
+    specific, so a write path here would be a footgun rather than a feature.
+    """
+
+    def test_setting_preference_is_read_only(self) -> None:
+        assert "setting_preference" in READ_ONLY_FIELDS
+        assert "setting_preference" not in MUTABLE_FIELDS
+
+    def test_from_controller_reads_setting_preference(self) -> None:
+        assert from_controller({"_id": "w", "setting_preference": "auto"}).setting_preference == "auto"
+        assert from_controller({"_id": "w", "setting_preference": "manual"}).setting_preference == "manual"
+
+    def test_absent_setting_preference_is_none(self) -> None:
+        assert from_controller({"_id": "w"}).setting_preference is None
+
+    def test_validate_update_rejects_setting_preference(self) -> None:
+        with pytest.raises(ValueError, match="read-only"):
+            validate_update({"setting_preference": "manual", "enabled": True})
+
+    def test_validate_create_rejects_setting_preference(self) -> None:
+        with pytest.raises(ValueError, match="read-only"):
+            validate_create(
+                {
+                    "name": "SSID",
+                    "security": "open",
+                    "setting_preference": "manual",
+                }
+            )

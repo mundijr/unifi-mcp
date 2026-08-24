@@ -17,9 +17,26 @@ type must expose every field listed here.
 
 from __future__ import annotations
 
+import re
+from ipaddress import ip_interface
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+
+UNSAFE_GUEST_PURPOSE_ERROR = (
+    "purpose='guest' is not supported by the legacy network write API on current UniFi Network versions. "
+    "The controller can silently create the network as purpose='corporate' in the Internal firewall zone. "
+    "Create or move the network to the Hotspot zone in the UniFi UI instead."
+)
+
+MDNS_ENABLED_DESCRIPTION = (
+    "Whether mDNS is enabled for this network. Read-only and not authoritative: mDNS is "
+    "configured site-wide on current UniFi Network versions, and this key only mirrors that "
+    "site-wide scope — the mirror can go stale for hours, so treat the site-level setting as "
+    "the source of truth (this server does not expose it). The controller accepts this field "
+    "on the per-network write path but silently ignores it; unifi_update_network rejects it "
+    "as read-only."
+)
 
 # ---------------------------------------------------------------------------
 # Pydantic domain model
@@ -167,6 +184,10 @@ class Network(BaseModel):
         default=None,
         description="Enable DHCP guard (blocks rogue DHCP servers)",
     )
+    auto_scale_enabled: Optional[bool] = Field(
+        default=None,
+        description="Enable automatic DHCP range scaling for this network",
+    )
     # Multicast / mDNS
     igmp_snooping: Optional[bool] = Field(
         default=None,
@@ -182,11 +203,7 @@ class Network(BaseModel):
     )
     mdns_enabled: Optional[bool] = Field(
         default=None,
-        description=(
-            "Whether mDNS reflection is enabled on this network (read-only via this tool). "
-            "On UniFi OS 5+, the controller accepts this field on the per-network write path "
-            "but silently ignores it. Per-network mDNS is not currently settable via the API."
-        ),
+        description=MDNS_ENABLED_DESCRIPTION,
         json_schema_extra={"mutable": False},
     )
     # Access control
@@ -223,6 +240,9 @@ class Network(BaseModel):
     )
     wan_load_balance_weight: Optional[int] = Field(
         default=None,
+        # Range (0-100) is enforced on the write path only (_validate_payload):
+        # this model also parses controller reads, and an out-of-range legacy
+        # value must not break whole-site listings.
         description="Load-balance weight for this WAN (0-100; used when type is 'weighted')",
     )
     wan_failover_priority: Optional[int] = Field(
@@ -268,7 +288,7 @@ class Network(BaseModel):
     )
     ipv6_wan_delegation_type: Optional[str] = Field(
         default=None,
-        description="IPv6 prefix-delegation type (e.g. 'none', 'dhcpv6', 'static')",
+        description="IPv6 prefix-delegation type: 'none', 'pd', 'single_network', or 'static'",
     )
     wan_dhcpv6_pd_size: Optional[int] = Field(
         default=None,
@@ -289,6 +309,82 @@ class Network(BaseModel):
     wan_ipv6_dns2: Optional[str] = Field(
         default=None,
         description="Secondary WAN IPv6 DNS server (when wan_ipv6_dns_preference='manual')",
+    )
+    # --- LAN-side IPv6 (per-network; distinct from the WAN uplink fields above) ---
+    ipv6_interface_type: Optional[str] = Field(
+        default=None,
+        description=(
+            "LAN IPv6 addressing mode: 'none', 'static', or 'pd' (prefix delegation). "
+            "Switching a delegated ('pd') network to 'static' drops its delegated prefix"
+        ),
+    )
+    ipv6_aliases: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "Additional IPv6 prefixes on this network's interface ('Additional IPs'), "
+            "e.g. a ULA alongside a delegated prefix. Replaces the whole list — pass "
+            "every prefix you want to keep"
+        ),
+    )
+    ipv6_ra_enabled: Optional[bool] = Field(
+        default=None,
+        description="Enable IPv6 router advertisements on this network",
+    )
+    ipv6_ra_priority: Optional[str] = Field(
+        default=None,
+        description="Router Advertisement router preference: 'high', 'medium', or 'low'",
+    )
+    ipv6_ra_preferred_lifetime: Optional[int] = Field(
+        default=None,
+        description="Router Advertisement preferred lifetime in seconds",
+    )
+    ipv6_client_address_assignment: Optional[str] = Field(
+        default=None,
+        description="How LAN clients get addresses: 'slaac' or 'dhcpv6'",
+    )
+    ipv6_pd_interface: Optional[str] = Field(
+        default=None,
+        description="WAN interface the prefix is delegated from (e.g. 'wan', 'wan2')",
+    )
+    ipv6_pd_prefixid: Optional[str] = Field(
+        default=None,
+        description="Per-network prefix ID within the delegated prefix (hex, e.g. '50')",
+    )
+    ipv6_pd_auto_prefixid_enabled: Optional[bool] = Field(
+        default=None,
+        description="Auto-assign the prefix ID; set False to pin ipv6_pd_prefixid",
+    )
+    ipv6_pd_start: Optional[str] = Field(
+        default=None,
+        description="Start of the address range within the delegated prefix (e.g. '::2')",
+    )
+    ipv6_pd_stop: Optional[str] = Field(
+        default=None,
+        description="End of the address range within the delegated prefix (e.g. '::7d1')",
+    )
+    dhcpdv6_enabled: Optional[bool] = Field(
+        default=None,
+        description="Enable the DHCPv6 server on this network",
+    )
+    dhcpdv6_allow_slaac: Optional[bool] = Field(
+        default=None,
+        description="Permit SLAAC addressing alongside DHCPv6",
+    )
+    dhcpdv6_dns_auto: Optional[bool] = Field(
+        default=None,
+        description="Advertise DNS servers automatically over DHCPv6",
+    )
+    dhcpdv6_leasetime: Optional[int] = Field(
+        default=None,
+        description="DHCPv6 lease time in seconds",
+    )
+    dhcpdv6_start: Optional[str] = Field(
+        default=None,
+        description="Start of the DHCPv6 assignment range (e.g. '::2')",
+    )
+    dhcpdv6_stop: Optional[str] = Field(
+        default=None,
+        description="End of the DHCPv6 assignment range (e.g. '::7d1')",
     )
 
 
@@ -359,6 +455,7 @@ def from_controller(raw: Any) -> Network:
         dhcp_relay_enabled=_get(raw, "dhcp_relay_enabled"),
         dhcpd_ip_1=_get(raw, "dhcpd_ip_1"),
         dhcpguard_enabled=_get(raw, "dhcpguard_enabled"),
+        auto_scale_enabled=_get(raw, "auto_scale_enabled"),
         igmp_snooping=_get(raw, "igmp_snooping"),
         igmp_querier_switches=_get(raw, "igmp_querier_switches"),
         igmp_flood_unknown_multicast=_get(raw, "igmp_flood_unknown_multicast"),
@@ -387,6 +484,25 @@ def from_controller(raw: Any) -> Network:
         wan_ipv6_dns_preference=_get(raw, "wan_ipv6_dns_preference"),
         wan_ipv6_dns1=_get(raw, "wan_ipv6_dns1"),
         wan_ipv6_dns2=_get(raw, "wan_ipv6_dns2"),
+        ipv6_interface_type=_get(raw, "ipv6_interface_type"),
+        ipv6_aliases=_get(raw, "ipv6_aliases"),
+        ipv6_ra_enabled=_get(raw, "ipv6_ra_enabled"),
+        ipv6_ra_priority=_get(raw, "ipv6_ra_priority"),
+        ipv6_ra_preferred_lifetime=_get(raw, "ipv6_ra_preferred_lifetime"),
+        ipv6_client_address_assignment=_get(raw, "ipv6_client_address_assignment"),
+        ipv6_pd_interface=_get(raw, "ipv6_pd_interface"),
+        # Coerced like `vlan` above: the prefix ID is a hex string, but a controller
+        # sending it as a number would otherwise fail validation for the whole site.
+        ipv6_pd_prefixid=(str(_get(raw, "ipv6_pd_prefixid")) if _get(raw, "ipv6_pd_prefixid") is not None else None),
+        ipv6_pd_auto_prefixid_enabled=_get(raw, "ipv6_pd_auto_prefixid_enabled"),
+        ipv6_pd_start=_get(raw, "ipv6_pd_start"),
+        ipv6_pd_stop=_get(raw, "ipv6_pd_stop"),
+        dhcpdv6_enabled=_get(raw, "dhcpdv6_enabled"),
+        dhcpdv6_allow_slaac=_get(raw, "dhcpdv6_allow_slaac"),
+        dhcpdv6_dns_auto=_get(raw, "dhcpdv6_dns_auto"),
+        dhcpdv6_leasetime=_get(raw, "dhcpdv6_leasetime"),
+        dhcpdv6_start=_get(raw, "dhcpdv6_start"),
+        dhcpdv6_stop=_get(raw, "dhcpdv6_stop"),
     )
 
 
@@ -405,5 +521,128 @@ def to_controller_update(fields: Dict[str, Any]) -> Dict[str, Any]:
 
     Read-only fields and unrecognised keys are dropped.
     ``None`` values are dropped; boolean ``False`` is preserved.
+    Callers accepting untrusted dictionaries must use ``validate_update`` first.
     """
     return {k: v for k, v in fields.items() if k in MUTABLE_FIELDS and v is not None}
+
+
+_ALLOWED_PURPOSES = frozenset({"corporate", "wan", "vlan-only", "vpn-client", "vpn-server"})
+
+# /rest/networkconf holds WAN uplinks and VPN configs alongside LANs; only
+# LAN-class purposes are deletable through the network lifecycle path.
+DELETABLE_PURPOSES = frozenset({"corporate", "guest", "vlan-only"})
+_WRITE_ENUM_VALUES = {
+    "wan_type": frozenset({"dhcp", "static", "pppoe", "disabled"}),
+    "wan_dns_preference": frozenset({"auto", "manual"}),
+    "wan_load_balance_type": frozenset({"failover-only", "weighted"}),
+    "wan_type_v6": frozenset({"disabled", "dhcpv6", "slaac", "static", "pppoe"}),
+    "ipv6_setting_preference": frozenset({"auto", "manual"}),
+    "ipv6_wan_delegation_type": frozenset({"none", "pd", "single_network", "static"}),
+    "wan_ipv6_dns_preference": frozenset({"auto", "manual"}),
+    "ipv6_interface_type": frozenset({"none", "static", "pd"}),
+    "ipv6_ra_priority": frozenset({"high", "medium", "low"}),
+    "ipv6_client_address_assignment": frozenset({"slaac", "dhcpv6"}),
+}
+_CONTROLLER_READ_ONLY_FIELDS = READ_ONLY_FIELDS | {"_id"}
+
+
+def _normalize_vlan_payload(payload: Dict[str, Any]) -> None:
+    """Emit vlan as the controller-native int regardless of caller input type."""
+    if "vlan" in payload:
+        payload["vlan"] = int(payload["vlan"])
+
+
+def _validate_payload(fields: Dict[str, Any], *, operation: str) -> Network:
+    if not isinstance(fields, dict) or not fields:
+        payload_name = "network_data" if operation == "create" else "update_data"
+        raise ValueError(f"{payload_name} cannot be empty")
+    read_only = sorted(set(fields) & _CONTROLLER_READ_ONLY_FIELDS)
+    if read_only:
+        raise ValueError(f"Network field(s) are read-only and cannot be {operation}d: {', '.join(read_only)}")
+    unknown = sorted(set(fields) - MUTABLE_FIELDS - _CONTROLLER_READ_ONLY_FIELDS)
+    if unknown:
+        raise ValueError(f"Unknown network field(s): {', '.join(unknown)}")
+
+    normalized = dict(fields)
+    if "wan_load_balance_weight" in normalized:
+        raw_weight = normalized["wan_load_balance_weight"]
+        if isinstance(raw_weight, bool) or not isinstance(raw_weight, (int, str)):
+            raise ValueError("'wan_load_balance_weight' must be an integer between 0 and 100.")
+        try:
+            weight = int(raw_weight)
+        except ValueError:
+            raise ValueError("'wan_load_balance_weight' must be an integer between 0 and 100.") from None
+        if isinstance(raw_weight, str) and raw_weight.strip() != str(weight):
+            raise ValueError("'wan_load_balance_weight' must be an integer between 0 and 100.")
+        if weight < 0 or weight > 100:
+            raise ValueError("'wan_load_balance_weight' must be between 0 and 100.")
+        normalized["wan_load_balance_weight"] = weight
+    original_vlan = normalized.get("vlan")
+    if isinstance(original_vlan, bool):
+        raise ValueError("'vlan' must be an integer between 1 and 4094.")
+    if isinstance(original_vlan, int):
+        normalized["vlan"] = str(original_vlan)
+    try:
+        model = Network.model_validate(normalized, strict=True)
+    except ValidationError as error:
+        raise ValueError(f"Invalid network {operation} data: {error.errors()[0]['msg']}") from None
+
+    for field_name, allowed in _WRITE_ENUM_VALUES.items():
+        value = getattr(model, field_name)
+        if value is not None and value not in allowed:
+            raise ValueError(f"Invalid '{field_name}': {value}. Must be one of {sorted(allowed)}.")
+    if model.wan_networkgroup is not None and not re.fullmatch(r"WAN\d*", model.wan_networkgroup):
+        raise ValueError("Invalid 'wan_networkgroup': expected WAN, WAN2, or another numbered WAN group.")
+
+    if model.purpose == "guest":
+        raise ValueError(UNSAFE_GUEST_PURPOSE_ERROR)
+    if model.purpose is not None and model.purpose not in _ALLOWED_PURPOSES:
+        raise ValueError(f"Invalid 'purpose': {model.purpose}. Must be one of {sorted(_ALLOWED_PURPOSES)}.")
+    if model.vlan is not None:
+        try:
+            vlan = int(model.vlan)
+        except (TypeError, ValueError):
+            raise ValueError("'vlan' must be an integer between 1 and 4094.") from None
+        if vlan < 1 or vlan > 4094:
+            raise ValueError("'vlan' must be between 1 and 4094.")
+    if model.ip_subnet is not None:
+        try:
+            ip_interface(model.ip_subnet)
+        except ValueError:
+            raise ValueError("'ip_subnet' must be a valid IPv4 or IPv6 CIDR.") from None
+    return model
+
+
+def validate_create(fields: Dict[str, Any]) -> Dict[str, Any]:
+    """Validate a public Network create dictionary and return controller fields."""
+    model = _validate_payload(fields, operation="create")
+    missing = [name for name in ("name", "purpose") if getattr(model, name) in (None, "")]
+    if missing:
+        raise ValueError(f"Missing required fields: {', '.join(missing)}")
+    if model.vlan_enabled and model.vlan is None:
+        raise ValueError("'vlan' is required when vlan_enabled is true")
+    if model.purpose == "vlan-only":
+        if model.vlan is None:
+            raise ValueError("'vlan' is required for network purpose 'vlan-only'.")
+    elif model.ip_subnet is None:
+        raise ValueError(f"'ip_subnet' is required for network purpose '{model.purpose}'")
+    if model.purpose != "vlan-only" and model.dhcpd_enabled is not False:
+        if not model.dhcpd_start or not model.dhcpd_stop:
+            raise ValueError(
+                "'dhcpd_start' and 'dhcpd_stop' are required if dhcpd_enabled is true (and purpose is not vlan-only)."
+            )
+
+    payload = to_controller_create(model)
+    _normalize_vlan_payload(payload)
+    payload.setdefault("enabled", True)
+    return payload
+
+
+def validate_update(fields: Dict[str, Any]) -> Dict[str, Any]:
+    """Validate a public partial Network update dictionary and return controller fields."""
+    model = _validate_payload(fields, operation="update")
+    payload = to_controller_update(model.model_dump(include=set(fields), exclude_none=True))
+    _normalize_vlan_payload(payload)
+    if not payload:
+        raise ValueError("No valid mutable fields provided for update.")
+    return payload

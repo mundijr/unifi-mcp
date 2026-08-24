@@ -76,6 +76,18 @@ Before any live run, ensure:
    Running with bare `python3` will fail with import errors for `aiounifi`, `dotenv`, and
    other dependencies not available outside the uv-managed virtual environment.
 
+7. **Invoke `uv run` from the workspace root with `--all-packages` in the monorepo.** Running
+   `uv run python scripts/live_smoke.py` from a package subdirectory (or without
+   `--all-packages`) can fail with `ModuleNotFoundError: mcp` because the workspace's shared
+   dependency isn't resolved into that package's isolated env. Run from the repo root:
+   ```bash
+   uv run --all-packages python scripts/live_smoke.py --server network --phase safe
+   ```
+   **`mcp` can also silently vanish from the root `.venv` after `make pre-commit`, `uv lock`,
+   or bare `uv sync`** — any of these run without `--all-packages` and re-resolve the root env
+   without the workspace-shared dependency. If a previously-working smoke run suddenly hits
+   `ModuleNotFoundError: mcp`, re-run `uv sync --all-packages` before assuming a code regression.
+
 ## Procedure 0: PRE-MERGE BLOCKING GATE — API Response Parsing Changes
 
 **Trigger Criteria — Live Smoke is Mandatory Before Merge:**
@@ -220,6 +232,12 @@ run destructive smoke against a production resource. If a dedicated test resourc
 guaranteed (e.g., hardware-bound resources like camera channels), add the tool to
 `RISKY_OPERATION_NAMES` to exclude it from automated phases and require explicit human approval.
 
+**VLAN reserved-range bug:** the disposable-network VLAN picker used for approved-phase
+lifecycle testing selected a controller-reserved VLAN (>=4010), causing the lifecycle create to
+fail against real hardware even though the harness logic was correct. Fix: bound the VLAN scan
+range strictly below 4000 when generating disposable test VLANs — controllers reserve the
+upper range internally and will reject or silently reassign IDs at/above 4010.
+
 ## Procedure D: Interpret Artifacts in `live-smoke-results/`
 
 Each run writes one JSON file per server, stamped with a timestamp:
@@ -262,6 +280,14 @@ The file contains a `SmokeReport` serialized as JSON:
 example, an Access proxy returning HTTP 200 with an auth-failure body: `status` is `"ok"`
 but `success` is `false` or `summary` contains no usable data. Always inspect `summary`
 content and `pending_approval`, not just the overall status counts.
+
+**`live-smoke-results/*.json` stores only per-tool summaries, not full response payloads —
+a `status: "ok"` run proves nothing when a PR changes which fields get populated.** The
+artifact's `summary` field is a truncated/derived view, not the raw API response, so it
+cannot confirm that a specific field was newly populated or correctly filtered. To verify
+response-shape changes, run an in-process one-shot probe script that prints the raw payload,
+and diff it against the same probe run on `git checkout origin/main` for a before/after
+comparison — the smoke artifact alone is not sufficient evidence for field-level changes.
 
 **Confirmed API contract failure patterns** (discovered through live testing; mocks did not
 catch any of these):
@@ -390,6 +416,24 @@ in developer workflows; the fourth is automated in the release pipeline.
 
 ## Cross-Cutting Gotchas
 
+- **UniFi Network 429 login-lockout — stop on first 429, do not retry through it.** A 429
+  response from the Network controller's login endpoint means the account is rate-limited or
+  locked out. Retrying immediately produces a cascade of misleading "Not-connected" failures
+  across every subsequent tool call in the run, obscuring the real cause. On the first 429,
+  stop the run immediately, wait for the lockout window to clear (do not hot-loop retries),
+  and re-run once — do not interpret the cascading failures as tool bugs.
+
+- **Write-verification standard — mutations report `WriteVerificationResult`
+  separately from `mutation_applied`.** Lifecycle/mutation tool results classify each written
+  field as `persisted`, `dropped`, or `coerced` by comparing the request payload to a
+  follow-up `get`. `mutation_applied` (did the API accept the write) is reported as a
+  distinct field from field-level verification (did each value actually stick) — a write can
+  have `mutation_applied: true` while individual fields show `dropped` or `coerced`. Guest
+  network `purpose` changes are rejected pre-mutation (validated before the write is even
+  attempted). The harness's disabled-VLAN-only lifecycle exercises this verification path;
+  when adding new lifecycle methods for mutating tools, follow the same persisted/dropped/
+  coerced classification instead of only checking `mutation_applied`.
+
 - **Mock + golden fixtures are insufficient by design.** Live smoke is the only mechanism
   that catches auth token expiry, real payload shapes, hardware-specific fields, and API
   version skew. Treat live smoke as a required quality gate, not optional extra validation.
@@ -421,6 +465,8 @@ in developer workflows; the fourth is automated in the release pipeline.
 
 - **Credential rotation invalidates prior artifacts.** If credentials changed between runs,
   artifacts from prior runs cannot be used as PR evidence. Re-run from scratch.
+
+- **`api-resources` parity check can show a false `MISMATCH` from ID-key preference or the action endpoint's 100-row default.** `_items_id_set()` (in `scripts/live_smoke.py`) walks `("id", "_id", "mac", "uuid")` in order and uses the first key present on each item; if the resource-endpoint item and the matching action-endpoint item expose different first-matching keys, the comparison can pick non-corresponding values for what is actually the same item. Separately, most `parity_args` entries in `API_RESOURCES_SAMPLE` call the action tool with default args, and several list tools default to `limit: 100` — on a site with more than 100 items, `resource_subset_of_action` can go `false` purely from action-side truncation, not a real API contract break. Before treating `parity_mismatches > 0` as a bug, check the site's item count against 100 and confirm which id key populated on each side.
 
 - **Phase scope expands with each new domain.** Each new tool category must be classified and
   added — do not assume prior phases cover new domains.

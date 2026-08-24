@@ -11,7 +11,7 @@ from aiounifi.models.port_forward import PortForward
 from aiounifi.models.traffic_route import TrafficRoute
 
 from unifi_core.auth import UniFiAuth
-from unifi_core.exceptions import UniFiNotFoundError
+from unifi_core.exceptions import UniFiNotFoundError, UniFiOperationError
 from unifi_core.merge import deep_merge
 from unifi_core.network.managers.connection_manager import ConnectionManager
 
@@ -24,6 +24,7 @@ CACHE_PREFIX_TRAFFIC_ROUTES = "traffic_routes"
 CACHE_PREFIX_PORT_FORWARDS = "port_forwards"
 CACHE_PREFIX_FIREWALL_ZONES = "firewall_zones"
 CACHE_PREFIX_FIREWALL_GROUPS = "firewall_groups"
+CACHE_PREFIX_LEGACY_FIREWALL_RULES = "legacy_firewall_rules"
 
 
 class FirewallManager:
@@ -37,6 +38,21 @@ class FirewallManager:
         """
         self._connection = connection_manager
         self._auth = auth
+
+    async def get_firewall_policy_by_id(self, policy_id: str) -> FirewallPolicy:
+        """Return one V2 firewall policy from the complete policy inventory."""
+        policies = await self.get_firewall_policies(include_predefined=True)
+        match = next(
+            (
+                policy
+                for policy in policies
+                if isinstance(getattr(policy, "raw", None), dict) and policy.raw.get("_id") == policy_id
+            ),
+            None,
+        )
+        if match is None:
+            raise UniFiNotFoundError("firewall_policy", policy_id)
+        return match
 
     @staticmethod
     def _requested_firewall_policy_ids(ordered_firewall_policy_ids: Any) -> list[str]:
@@ -793,7 +809,7 @@ class FirewallManager:
             for key, value in updates.items():
                 updated_data[key] = value
 
-            logger.info("Updating port forward %s with full data: %s", rule_id, updated_data)
+            logger.debug("Updating port forward %s with full data: %s", rule_id, updated_data)
 
             api_request = ApiRequest(
                 method="put",
@@ -806,6 +822,22 @@ class FirewallManager:
             # Invalidate cache
             cache_key = f"{CACHE_PREFIX_PORT_FORWARDS}_{self._connection.site}"
             self._connection._invalidate_cache(cache_key)
+
+            refetched_obj = await self.get_port_forward_by_id(rule_id)
+            refetched = refetched_obj.raw if hasattr(refetched_obj, "raw") else None
+            if not isinstance(refetched, dict):
+                raise UniFiOperationError(f"Could not verify port forward '{rule_id}' after update")
+
+            unpersisted = [
+                key
+                for key, requested in updates.items()
+                if rule_to_update_obj.raw.get(key) != requested
+                and refetched.get(key) == rule_to_update_obj.raw.get(key)
+            ]
+            if unpersisted:
+                raise UniFiOperationError(
+                    f"Controller accepted the request but did not persist field(s): {', '.join(sorted(unpersisted))}"
+                )
 
             logger.info("Successfully submitted update for port forward %s.", rule_id)
             return True
@@ -846,13 +878,13 @@ class FirewallManager:
 
         Args:
             rule_data: Dictionary containing the rule configuration. Expected keys:
-                       name (str), dst_port (str), fwd_port (str), fwd_ip (str),
-                       protocol (str, optional), enabled (bool, optional), etc.
+                       name (str), dst_port (str), fwd_port (str), fwd (str),
+                       proto (str, optional), enabled (bool, optional), etc.
 
         Returns:
             The created rule data dict, or None if creation failed.
         """
-        required_keys = {"name", "dst_port", "fwd_port", "fwd_ip"}
+        required_keys = {"name", "dst_port", "fwd_port", "fwd"}
         if not required_keys.issubset(rule_data.keys()):
             missing = required_keys - rule_data.keys()
             logger.error("Missing required keys for creating port forward: %s", missing)
@@ -868,7 +900,7 @@ class FirewallManager:
             response = await self._connection.request(api_request)
 
             # V1 POST may return either {"data": [{...}]} (older firmware) or a bare
-            # list [{...}] (UDM-SE 8.4.x and similar). Handle both — see #207.
+            # list [{...}] (UDM-SE 8.4.x and similar).
             data = (
                 response
                 if isinstance(response, list)
@@ -1037,7 +1069,35 @@ class FirewallManager:
             logger.error("Error fetching firewall zones: %s", e, exc_info=True)
             raise
 
-    # ---- Firewall Groups (v1 REST: address-group, port-group) ----
+    # ---- Legacy Firewall Rules and Groups (v1 REST) ----
+
+    async def get_legacy_firewall_rules(self) -> List[Dict[str, Any]]:
+        """Get legacy pre-zone-based firewall rules for the current UniFi site."""
+        cache_key = f"{CACHE_PREFIX_LEGACY_FIREWALL_RULES}_{self._connection.site}"
+        cached = self._connection.get_cached(cache_key)
+        if cached is not None:
+            return cached
+
+        if not await self._connection.ensure_connected():
+            raise ConnectionError("Not connected to controller")
+
+        try:
+            api_request = ApiRequest(method="get", path="/rest/firewallrule")
+            response = await self._connection.request(api_request)
+            data = (
+                response
+                if isinstance(response, list)
+                else response.get("data", [])
+                if isinstance(response, dict)
+                else []
+            )
+            data = [rule for rule in data if isinstance(rule, dict)]
+
+            self._connection._update_cache(cache_key, data)
+            return data
+        except Exception as e:
+            logger.error("Error getting legacy firewall rules: %s", e)
+            raise
 
     async def get_firewall_groups(self) -> List[Dict[str, Any]]:
         """Get all firewall groups (address and port groups).

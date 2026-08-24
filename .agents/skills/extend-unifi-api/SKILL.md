@@ -43,6 +43,7 @@ Reference `packages/unifi-core/src/unifi_core/network/managers/dns_manager.py` a
 from functools import lru_cache
 from unifi_core.network.managers.dns_manager import DnsManager
 
+
 @lru_cache
 def get_dns_manager() -> DnsManager:
     return DnsManager(get_connection_manager())
@@ -63,7 +64,8 @@ async def get_dns_record(self, record_id: str) -> dict:
 **2B: V2 single-resource responses may be wrapped in lists.** Always check `isinstance(response, list)` BEFORE `isinstance(response, dict)`:
 ```python
 response = await self._connection.request(api_request)
-if isinstance(response, list): return response[0] if response else None
+if isinstance(response, list):
+    return response[0] if response else None
 return response
 ```
 
@@ -88,6 +90,7 @@ return response
 from pydantic import BaseModel
 from typing import Optional, FrozenSet
 
+
 class DnsRecord(BaseModel):
     id: Optional[str] = None
     record_type: Optional[str] = None
@@ -97,12 +100,15 @@ class DnsRecord(BaseModel):
     enabled: Optional[bool] = None
     model_config = {"populate_by_name": True}
 
+
 MUTABLE_FIELDS = frozenset({"record_type", "key", "value", "ttl", "enabled"})
 READ_ONLY_FIELDS = frozenset({"id"})
 
+
 def to_controller_update(fields: dict) -> dict:
     invalid = set(fields) - MUTABLE_FIELDS
-    if invalid: raise ValueError(f"Read-only fields: {invalid}")
+    if invalid:
+        raise ValueError(f"Read-only fields: {invalid}")
     return fields
 ```
 
@@ -116,16 +122,27 @@ from mcp.types import Tool, ToolAnnotations
 from ..runtime import get_dns_manager
 from unifi_core.network.models.dns_record import DnsRecord, MUTABLE_FIELDS
 
+
 def get_tools() -> list[Tool]:
     _mutable = {k: v for k, v in DnsRecord.model_json_schema()["properties"].items() if k in MUTABLE_FIELDS}
     return [
-        Tool(name="network_dns_record_list", description="List DNS records.",
-             inputSchema={"type": "object", "properties": {}},
-             annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True)),
-        Tool(name="network_dns_record_update", description="Update DNS record.",
-             inputSchema={"type": "object", "properties": {"record_id": {"type": "string"}, **_mutable},
-                          "required": ["record_id"], "additionalProperties": False},
-             annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True)),
+        Tool(
+            name="network_dns_record_list",
+            description="List DNS records.",
+            inputSchema={"type": "object", "properties": {}},
+            annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True),
+        ),
+        Tool(
+            name="network_dns_record_update",
+            description="Update DNS record.",
+            inputSchema={
+                "type": "object",
+                "properties": {"record_id": {"type": "string"}, **_mutable},
+                "required": ["record_id"],
+                "additionalProperties": False,
+            },
+            annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True),
+        ),
     ]
 ```
 
@@ -138,6 +155,7 @@ All mutating tools require preview/confirm flow.
 ```python
 from pydantic import BaseModel, Field
 from typing import Optional
+
 
 class AlarmArmInput(BaseModel):
     alarm_id: str = Field(..., description="Alarm ID to arm")
@@ -156,6 +174,7 @@ class AlarmArmInput(BaseModel):
 **Action translators** (arm, disarm, toggle — no nested `rule_data`):
 ```python
 from unifi_core.protect.models._actions import AlarmArmInput
+
 DISPATCH_ARG_TRANSLATORS = {
     "protect_alarm_arm": lambda args, ctx: AlarmArmInput(**args).model_dump(),
 }
@@ -206,6 +225,7 @@ import strawberry
 from typing import Optional
 from unifi_api.types._base import UniFiType
 
+
 @strawberry.type
 class Client(UniFiType):
     kind: str = "LIST"  # required
@@ -247,8 +267,9 @@ from unifi_api.services.pagination import Cursor, paginate
 
 cursor = Cursor.decode(cursor_param) if cursor_param else None
 items = await manager.get_clients()
-page, next_cursor = paginate(items, limit=50, cursor=cursor,
-                            key_fn=lambda i: (i.raw.get("last_seen", 0), i.raw.get("_id", "")))
+page, next_cursor = paginate(
+    items, limit=50, cursor=cursor, key_fn=lambda i: (i.raw.get("last_seen", 0), i.raw.get("_id", ""))
+)
 return {"items": [...], "next_cursor": next_cursor.encode() if next_cursor else None}
 ```
 
@@ -278,6 +299,7 @@ Uses `asyncio.Lock` per controller to prevent concurrent cache-miss races. Call 
 Use `copy.deepcopy()` to preserve sibling fields during merge:
 ```python
 import copy
+
 current = await self.get_firewall_rule(rule_id)
 merged = copy.deepcopy(current.raw)
 merged.update(updates)
@@ -369,9 +391,12 @@ All `update_*` tools use the fetch-merge-put pattern. Skipping the fetch step ca
 async def update_dns_record(self, record_id: str, update_data: dict) -> dict:
     # 1. Fetch current state
     current = await self.get_dns_record(record_id)
-    if not current: raise ValueError(f"Record {record_id} not found")
+    if not current:
+        raise ValueError(f"Record {record_id} not found")
     # 2. Deep-copy before mutating (protects cached response)
-    import copy; base = copy.deepcopy(current)
+    import copy
+
+    base = copy.deepcopy(current)
     # 3. Merge caller's partial dict over the base
     merged = {**base, **update_data}
     # 4. PUT the fully-merged object
@@ -413,10 +438,16 @@ Every update tool must verify non-passed fields are preserved after the update:
 # mock_get returns {"name": "original", "vlan": 10, "notes": "keep me"}
 await manager.update_dns_record("id-1", {"name": "new-name"})
 payload = mock_put.call_args[1]["json"]
-assert payload["vlan"] == 10            # preserved
-assert payload["notes"] == "keep me"   # preserved
-assert payload["name"] == "new-name"   # updated
+assert payload["vlan"] == 10  # preserved
+assert payload["notes"] == "keep me"  # preserved
+assert payload["name"] == "new-name"  # updated
 ```
+
+### Write-Verification Standard
+
+Network/WLAN create and update tools re-read controller state after the write and classify every requested field via `unifi_core.write_verification.WriteVerificationResult` (`packages/unifi-core/src/unifi_core/write_verification.py`) into `persisted_fields`, `dropped_fields`, `coerced_fields`, and `unverifiable_fields`. The response envelope reports `mutation_applied` (bool) **separately** from `success` — a request can partially apply (`partial_success` = `not success and persisted_fields`).
+
+**Tolerate controller-side normalization — don't flag it as a silent drop.** Live mutation testing found the controller's own `ap_group_mode` normalization (`groups` -> `all`) on WLAN writes initially flagged as coerced/dropped even though the write fully succeeded as intended. `ap_group_mode` is unverifiable via read-back and must be excluded from strict drop/coerce classification rather than treated as a failure signal — classify genuinely unverifiable fields as `unverifiable_fields`, not `dropped_fields`.
 
 ---
 
@@ -458,11 +489,19 @@ Manager methods: `list_{resource}s()`, `get_{resource}(id)`, `create_{resource}(
 
 **Firmware variation:** Different versions return different field shapes; request firmware version with bug reports.
 
+**VLAN cross-field validation (1–4094):** `update_network`/create validate `vlan` is between 1 and 4094 before dispatching to the manager; out-of-range values are rejected with an error containing "between 1 and 4094" and the manager call is never made. Ref: `apps/network/tests/unit/test_network_tools.py::test_vlan_range_validation`.
+
+**SSID length cap (32 bytes):** WLAN `name` (SSID) is capped at 32 bytes per 802.11; `packages/unifi-core/src/unifi_core/network/models/wlans.py` raises `ValueError("WLAN 'name' (SSID) must be at most 32 bytes")` before the request reaches the controller. Multi-byte (non-ASCII) SSIDs count by byte length, not character count.
+
 **Action dispatcher arg-mismatch:** Without DISPATCH_ARG_TRANSLATORS, action tools fail silently. Test both MCP and `/v1/actions/` paths.
 
 **Dispatcher first-call heuristic — preview-prefetch tools need `DISPATCH_OVERRIDES`:** The action dispatcher selects the arg translator based on the **first** call that arrives for a tool name. If a preview/confirm tool issues a prefetch (e.g., a GET to build a diff preview) before the primary mutation call, the dispatcher may cache the wrong translator from the empty/diff-shape first call. **Rule:** any tool that prefetches data before its primary mutation MUST have an explicit entry in `DISPATCH_OVERRIDES` in `apps/api/src/unifi_api/services/dispatch_overrides.py`. Without it, the mutation call silently routes to the wrong translator and fails.
 
+**Mutating tools require `confirm=true` before dispatch resolution:** `apps/api/src/unifi_api/services/actions.py:dispatch_action` classifies each tool via `_classify_action()`, which requires BOTH `entry.permission_action in {create, update, delete}` AND `entry.read_only_hint is False` to agree before treating it as a `"mutation"` (raises `ValueError` on disagreement — fail-closed). If `action_kind == "mutation"` and `confirm` is not `true`, dispatch raises `ValueError(f"tool '{tool_name}' requires confirm=true")`. There is no `CONFIRM_REQUIRED_TOOLS` allowlist — it was removed in favor of this two-signal (`permission_action` + `readOnlyHint`) classification. This manifest-driven gate is independent of any confirm logic the tool layer itself implements.
+
 **V2 ObjectID vs. Integration UUID:** ObjectIDs are controller-local; if implementing cross-controller queries, use Integration UUID path instead. Test against multi-controller setups.
+
+**ConnectionManager auto-appends the configured site — pass site-relative paths, not site-prefixed paths:** `ConnectionManager` injects the configured site segment into the request path automatically. Tools/managers must build `ApiRequest` paths relative to the site, not include a full site-prefixed path themselves — doing so double-prefixes the site segment and breaks the request. Found reviewing a community cross-site device-lookup tool contribution that built a fully site-prefixed path manually.
 
 **Pass-through test pattern:** For tools that pass raw manager output to API without transformation, validate shape compatibility with Strawberry type expectations via snapshot or schema-compliance tests.
 
