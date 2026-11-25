@@ -13,6 +13,7 @@ from unifi_api.services.actions import (
     DispatchEntry,
     DispatchEntryMissing,
     MutationPreview,
+    ReadOnlyModeDenied,
     build_dispatch_table,
     dispatch_action,
 )
@@ -21,6 +22,170 @@ from unifi_api.services.manifest import ManifestRegistry, ToolEntry, ToolNotFoun
 from unifi_core.redaction import REDACTED
 
 PRODUCTION_REGISTRY = ManifestRegistry.load()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirm", [False, True])
+@pytest.mark.parametrize("direction", ["source", "destination"])
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        {"ports": ["445"]},
+        {"port_matching_type": "SPECIFIC"},
+        {"port_matching_type": "SPECIFIC", "port": ["445"]},
+        {"port_matching_type": "SPECIFIC", "port": 445},
+        {"port_matching_type": "SPECIFIC", "port": ""},
+        {"port_matching_type": "SPECIFIC", "port": " "},
+    ],
+)
+async def test_create_firewall_policy_rejects_invalid_ports_before_preview_or_manager(confirm, direction, endpoint):
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock()
+    data = {"name": "Invalid ports", "action": "ALLOW", direction: endpoint}
+    with pytest.raises(ValueError, match=rf"{direction}\.port"):
+        await dispatch_action(
+            registry=PRODUCTION_REGISTRY,
+            factory=factory,
+            session=MagicMock(),
+            tool_name="unifi_create_firewall_policy",
+            controller_id="cid",
+            controller_products=["network"],
+            site="default",
+            args={"policy_data": data},
+            confirm=confirm,
+        )
+    factory.get_domain_manager.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirm", [False, True])
+@pytest.mark.parametrize("direction", ["source", "destination"])
+@pytest.mark.parametrize(
+    ("endpoint", "expected"),
+    [
+        ({"matching_target": "CLIENT"}, "client_macs"),
+        ({"matching_target": "CLIENT", "client_macs": ["nope"]}, "client_macs"),
+        ({"port_matching_type": "OBJECT"}, "port_group_id"),
+        ({"port_matching_type": "ANY", "port": "53"}, "port_matching_type"),
+        ({"matching_target": "ANY", "client_macs": ["aa:bb:cc:dd:ee:ff"]}, "matching_target"),
+    ],
+)
+async def test_create_firewall_policy_rejects_inactive_selectors_before_preview_or_manager(
+    confirm, direction, endpoint, expected
+):
+    """The Core create path rejects these at execution; the API preview must refuse them too,
+    since no stored state is needed to judge them."""
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock()
+    data = {"name": "Inactive selector", "action": "ALLOW", direction: endpoint}
+    with pytest.raises(ValueError, match=expected):
+        await dispatch_action(
+            registry=PRODUCTION_REGISTRY,
+            factory=factory,
+            session=MagicMock(),
+            tool_name="unifi_create_firewall_policy",
+            controller_id="cid",
+            controller_products=["network"],
+            site="default",
+            args={"policy_data": data},
+            confirm=confirm,
+        )
+    factory.get_domain_manager.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirm", [False, True])
+@pytest.mark.parametrize(
+    ("endpoint", "expected"),
+    [
+        ({"matching_target": "any", "port_matching_type": "specific"}, "port"),
+        ({"matching_target": "any", "port_matching_type": "object"}, "port_group_id"),
+        ({"matching_target": "client", "client_macs": []}, "client_macs"),
+    ],
+)
+async def test_create_firewall_policy_validates_lower_case_endpoint_enums(confirm, endpoint, expected):
+    """The MCP tool upper-cases endpoint enums before validating. Until the API create
+    translator did the same, a lower-case enum turned every one of these checks into a
+    no-op on this surface only."""
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock()
+    data = {"name": "Lower case", "action": "ALLOW", "source": {"zone_id": "z1", **endpoint}}
+    with pytest.raises(ValueError, match=expected):
+        await dispatch_action(
+            registry=PRODUCTION_REGISTRY,
+            factory=factory,
+            session=MagicMock(),
+            tool_name="unifi_create_firewall_policy",
+            controller_id="cid",
+            controller_products=["network"],
+            site="default",
+            args={"policy_data": data},
+            confirm=confirm,
+        )
+    factory.get_domain_manager.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirm", [False, True])
+@pytest.mark.parametrize(
+    ("endpoint", "expected"),
+    [
+        ({"matching_target": "IP"}, "matching_target_type is required"),
+        ({"matching_target": "NETWORK", "matching_target_type": "OBJECT"}, "network_ids array is required"),
+        ({"matching_target": "IP", "matching_target_type": "OBJECT"}, "ip_group_id is required"),
+    ],
+)
+async def test_create_firewall_policy_rejects_an_incomplete_target(confirm, endpoint, expected):
+    """The completeness rules used to live in the MCP tool, so this surface accepted a
+    target with nothing to match — a BLOCK policy that stops blocking."""
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock()
+    data = {"name": "Incomplete", "action": "ALLOW", "source": {"zone_id": "z1", **endpoint}}
+    with pytest.raises(ValueError, match=expected):
+        await dispatch_action(
+            registry=PRODUCTION_REGISTRY,
+            factory=factory,
+            session=MagicMock(),
+            tool_name="unifi_create_firewall_policy",
+            controller_id="cid",
+            controller_products=["network"],
+            site="default",
+            args={"policy_data": data},
+            confirm=confirm,
+        )
+    factory.get_domain_manager.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirm", [False, True])
+@pytest.mark.parametrize("direction", ["source", "destination"])
+async def test_create_firewall_policy_valid_port_preserves_payload(confirm, direction):
+    import copy
+
+    manager = MagicMock()
+    manager.create_firewall_policy = AsyncMock(return_value={"_id": "new-policy"})
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=manager)
+    data = {"name": "Valid port", "action": "ALLOW", direction: {"port_matching_type": "SPECIFIC", "port": "445"}}
+    before = copy.deepcopy(data)
+    result = await dispatch_action(
+        registry=PRODUCTION_REGISTRY,
+        factory=factory,
+        session=MagicMock(),
+        tool_name="unifi_create_firewall_policy",
+        controller_id="cid",
+        controller_products=["network"],
+        site="default",
+        args={"policy_data": data},
+        confirm=confirm,
+    )
+    assert data == before
+    if confirm:
+        manager.create_firewall_policy.assert_awaited_once_with(policy_data=before)
+        assert result == {"_id": "new-policy"}
+    else:
+        assert isinstance(result, MutationPreview)
+        factory.get_domain_manager.assert_not_awaited()
 
 
 def _registry_with(tool: ToolEntry) -> ManifestRegistry:
@@ -37,18 +202,26 @@ def _registry_with(tool: ToolEntry) -> ManifestRegistry:
 
 
 @pytest.mark.asyncio
-async def test_catalog_binding_is_authoritative_and_accepts_sync_result() -> None:
+async def test_catalog_binding_is_authoritative_and_awaits_event_types() -> None:
     entry = ToolEntry(
         name="unifi_get_event_types",
         product="network",
         category="events",
         manager="event_manager",
-        method="get_event_type_prefixes",
+        method="get_event_types",
         permission_action="read",
         read_only_hint=True,
     )
+    event_types = [
+        {
+            "key": "CLIENT_CONNECTED_WIRELESS_2",
+            "prefix": "CLIENT_CONNECTED_WIRELESS_2",
+            "description": "Exact event key observed in the 1,000 most recent events within the last 7 days",
+            "observed_count": 2,
+        }
+    ]
     manager = MagicMock()
-    manager.get_event_type_prefixes.return_value = {"EVT_WU_": "wireless"}
+    manager.get_event_types = AsyncMock(return_value=event_types)
     factory = MagicMock()
     factory.get_domain_manager = AsyncMock(return_value=manager)
     connection = MagicMock(site="default")
@@ -67,7 +240,7 @@ async def test_catalog_binding_is_authoritative_and_accepts_sync_result() -> Non
         confirm=False,
     )
 
-    assert result == {"EVT_WU_": "wireless"}
+    assert result == event_types
     factory.get_domain_manager.assert_awaited_once_with(
         session=session,
         controller_id="cid",
@@ -75,7 +248,7 @@ async def test_catalog_binding_is_authoritative_and_accepts_sync_result() -> Non
         attr_name="event_manager",
         site="default",
     )
-    manager.get_event_type_prefixes.assert_called_once_with()
+    manager.get_event_types.assert_awaited_once_with()
 
 
 def _dispatchable_entries() -> list[tuple[str, ToolEntry]]:
@@ -242,11 +415,10 @@ async def test_dispatch_happy_path_invokes_manager() -> None:
     )
     registry = _registry_with(entry)
 
-    # Mock domain manager whose `get_clients` returns controller rows.
-    expected_response: list[dict[str, object]] = []
+    # Mock domain manager whose `get_client_inventory` returns controller rows.
     domain_manager = MagicMock()
     domain_manager._connection.site = "default"
-    domain_manager.get_clients = AsyncMock(return_value=expected_response)
+    domain_manager.get_client_inventory = AsyncMock(return_value={"clients": [], "thread_clients": None})
 
     # Mock connection manager — supports site updates.
     conn_manager = MagicMock()
@@ -270,7 +442,7 @@ async def test_dispatch_happy_path_invokes_manager() -> None:
         args={},
         confirm=False,
         dispatch_table={
-            "unifi_list_clients": DispatchEntry(manager_attr="client_manager", method="get_clients"),
+            "unifi_list_clients": DispatchEntry(manager_attr="client_manager", method="get_client_inventory"),
         },
     )
 
@@ -301,7 +473,7 @@ async def test_dispatch_happy_path_invokes_manager() -> None:
         attr_name="client_manager",
         site="default",
     )
-    domain_manager.get_clients.assert_awaited_once_with(include_offline=False)
+    domain_manager.get_client_inventory.assert_awaited_once_with(filter_type="all", include_offline=False)
     factory.get_connection_manager.assert_not_awaited()
 
 
@@ -378,6 +550,112 @@ async def test_confirmed_mutation_actions_reach_manager_unchanged(permission_act
 
     assert result is expected
     manager.apply_action.assert_awaited_once_with(**args)
+
+
+@pytest.fixture
+def _clear_read_only_env(monkeypatch):
+    for var in ("UNIFI_READ_ONLY", "UNIFI_ACCESS_READ_ONLY", "UNIFI_PROTECT_READ_ONLY"):
+        monkeypatch.delenv(var, raising=False)
+
+
+def _read_only_test_entries() -> tuple[ToolEntry, ToolEntry]:
+    mutation = ToolEntry(
+        name="access_update_test_resource",
+        product="access",
+        category="test",
+        manager="test_manager",
+        method="apply_action",
+        permission_action="update",
+        read_only_hint=False,
+    )
+    read = ToolEntry(
+        name="access_list_test_resources",
+        product="access",
+        category="test",
+        manager="test_manager",
+        method="list_resources",
+        permission_action="read",
+        read_only_hint=True,
+    )
+    return mutation, read
+
+
+async def _dispatch_read_only_entry(entry: ToolEntry, factory: MagicMock, *, confirm: bool):
+    return await dispatch_action(
+        registry=ManifestRegistry({entry.name: entry}),
+        factory=factory,
+        session=MagicMock(),
+        tool_name=entry.name,
+        controller_id="cid",
+        controller_products=[entry.product],
+        site="default",
+        args={},
+        confirm=confirm,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_clear_read_only_env")
+@pytest.mark.parametrize("read_only_var", ["UNIFI_READ_ONLY", "UNIFI_ACCESS_READ_ONLY"])
+@pytest.mark.parametrize("confirm", [False, True])
+async def test_read_only_mode_denies_mutation_preview_and_execution(monkeypatch, read_only_var, confirm) -> None:
+    monkeypatch.setenv(read_only_var, "true")
+    mutation, _ = _read_only_test_entries()
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock()
+
+    with pytest.raises(ReadOnlyModeDenied) as exc_info:
+        await _dispatch_read_only_entry(mutation, factory, confirm=confirm)
+
+    assert str(exc_info.value) == (
+        "Update is disabled for test: the access server is in read-only mode, which no policy gate overrides."
+    )
+    factory.get_domain_manager.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_clear_read_only_env")
+async def test_read_only_mode_still_serves_reads(monkeypatch) -> None:
+    monkeypatch.setenv("UNIFI_READ_ONLY", "true")
+    _, read = _read_only_test_entries()
+    expected = {"success": True, "data": []}
+    manager = MagicMock()
+    manager.list_resources = AsyncMock(return_value=expected)
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=manager)
+
+    result = await _dispatch_read_only_entry(read, factory, confirm=False)
+    assert result is expected
+    assert result == {"success": True, "data": []}
+    manager.list_resources.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_clear_read_only_env")
+@pytest.mark.parametrize(
+    "env",
+    [{}, {"UNIFI_READ_ONLY": "false"}, {"UNIFI_PROTECT_READ_ONLY": "true"}],
+    ids=["unset", "global-false", "other-product-on"],
+)
+async def test_read_only_mode_off_leaves_mutations_unchanged(monkeypatch, env) -> None:
+    for var, value in env.items():
+        monkeypatch.setenv(var, value)
+    mutation, _ = _read_only_test_entries()
+    expected = {"success": True}
+    manager = MagicMock()
+    manager.apply_action = AsyncMock(return_value=expected)
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=manager)
+
+    preview = await _dispatch_read_only_entry(mutation, factory, confirm=False)
+    assert isinstance(preview, MutationPreview)
+    assert preview.payload["requires_confirmation"] is True
+    factory.get_domain_manager.assert_not_awaited()
+
+    result = await _dispatch_read_only_entry(mutation, factory, confirm=True)
+    assert result is expected
+    assert result == {"success": True}
+    manager.apply_action.assert_awaited_once_with()
 
 
 @pytest.mark.asyncio
@@ -566,7 +844,7 @@ async def test_dispatch_scopes_manager_to_requested_site_without_mutating_connec
     registry = _registry_with(entry)
 
     domain_manager = MagicMock()
-    domain_manager.get_clients = AsyncMock(return_value=[])
+    domain_manager.get_client_inventory = AsyncMock(return_value={"clients": [], "thread_clients": None})
 
     factory = MagicMock()
     factory.get_domain_manager = AsyncMock(return_value=domain_manager)
@@ -584,7 +862,7 @@ async def test_dispatch_scopes_manager_to_requested_site_without_mutating_connec
         args={},
         confirm=False,
         dispatch_table={
-            "unifi_list_clients": DispatchEntry(manager_attr="client_manager", method="get_clients"),
+            "unifi_list_clients": DispatchEntry(manager_attr="client_manager", method="get_client_inventory"),
         },
     )
 
@@ -596,7 +874,67 @@ async def test_dispatch_scopes_manager_to_requested_site_without_mutating_connec
         site="upstairs",
     )
     factory.get_connection_manager.assert_not_awaited()
-    domain_manager.get_clients.assert_awaited_once_with(include_offline=False)
+    domain_manager.get_client_inventory.assert_awaited_once_with(filter_type="all", include_offline=False)
+
+
+@pytest.mark.asyncio
+async def test_dispatch_list_clients_thread_filter_shapes_thread_rows() -> None:
+    entry = ToolEntry(name="unifi_list_clients", product="network", category="clients", manager="", method="")
+    registry = _registry_with(entry)
+
+    domain_manager = MagicMock()
+    domain_manager._connection.site = "default"
+    domain_manager.get_client_inventory = AsyncMock(
+        return_value={
+            "clients": [],
+            "thread_clients": [
+                {
+                    "type": "MATTER_THREAD",
+                    "id": "abc1234",
+                    "name": "Smart Plug",
+                    "status": "online",
+                    "network_name": "TestNet",
+                    "uplink_tbr_name": "Thread Parent",
+                    "matter": {"basic_info": {"serial_number": "SECRET-SN"}},
+                }
+            ],
+        }
+    )
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=domain_manager)
+    factory.get_connection_manager = AsyncMock()
+
+    result = await dispatch_action(
+        registry=registry,
+        factory=factory,
+        session=MagicMock(),
+        tool_name="unifi_list_clients",
+        controller_id="cid",
+        controller_products=["network"],
+        site="default",
+        args={"filter_type": "thread"},
+        confirm=False,
+        dispatch_table={
+            "unifi_list_clients": DispatchEntry(manager_attr="client_manager", method="get_client_inventory"),
+        },
+    )
+
+    domain_manager.get_client_inventory.assert_awaited_once_with(filter_type="thread", include_offline=False)
+    assert result.data_key == "clients"
+    assert result.render_hint["primary_key"] == "thread_client_id"
+    assert result.payload["filter_type"] == "thread"
+    assert result.payload["total_count"] == 1
+    assert result.payload["clients"] == [
+        {
+            "thread_client_id": "abc1234",
+            "name": "Smart Plug",
+            "connection_type": "Thread",
+            "status": "online",
+            "thread_network_name": "TestNet",
+            "border_router_name": "Thread Parent",
+        }
+    ]
+    assert "SECRET-SN" not in str(result.payload)
 
 
 def test_build_dispatch_table_finds_real_tools() -> None:
@@ -606,12 +944,12 @@ def test_build_dispatch_table_finds_real_tools() -> None:
     dispatch table to contain at least one well-known tool from each.
     """
     table = build_dispatch_table()
-    # unifi_list_clients -> client_manager.get_clients (PR4 override pins the
-    # default-path branch where include_offline=False).
+    # unifi_list_clients -> client_manager.get_client_inventory (the override
+    # passes filter_type and include_offline).
     network_entry = table.get("unifi_list_clients") or table.get("list_clients")
     assert network_entry is not None
     assert network_entry.manager_attr == "client_manager"
-    assert network_entry.method == "get_clients"
+    assert network_entry.method == "get_client_inventory"
 
     # protect_list_cameras -> camera_manager.list_cameras
     protect_entry = table.get("protect_list_cameras")
@@ -660,10 +998,7 @@ def test_dispatch_overrides_specific_targets() -> None:
     # Toggle that needs current state
     assert table["unifi_toggle_firewall_policy"].method == "toggle_firewall_policy"
     assert table["unifi_reorder_firewall_policies"].method == "reorder_firewall_policies"
-    # update_traffic_route pre-fetches the route for its preview, so the AST captures
-    # get_traffic_route_details; the override must pin it to the mutation method.
-    assert table["unifi_update_traffic_route"].manager_attr == "traffic_route_manager"
-    assert table["unifi_update_traffic_route"].method == "update_traffic_route"
+    assert table["unifi_set_firewall_policy_order"].method == "reorder_firewall_policies_v2"
     # Stats: list-returning method (was AST-captured as get_X_details, a dict)
     assert table["unifi_get_device_stats"].manager_attr == "stats_manager"
     assert table["unifi_get_device_stats"].method == "get_device_stats_for_identifier"
@@ -671,7 +1006,10 @@ def test_dispatch_overrides_specific_targets() -> None:
 
     # Protect preview/execute split
     assert table["protect_reboot_camera"].method == "apply_reboot_camera"
+    assert table["protect_alarm_arm"].manager_attr == "alarm_facade"
     assert table["protect_alarm_arm"].method == "arm"
+    assert table["protect_alarm_disarm"].manager_attr == "alarm_facade"
+    assert table["protect_alarm_disarm"].method == "disarm"
     assert table["protect_acknowledge_event"].method == "apply_acknowledge_event"
     assert table["protect_update_sensor_settings"].manager_attr == "sensor_manager"
     assert table["protect_update_sensor_settings"].method == "apply_sensor_settings"
@@ -698,17 +1036,19 @@ def test_dispatch_overrides_specific_targets() -> None:
     assert table["access_update_policy"].method == "apply_update_policy"
 
 
+def test_traffic_route_create_is_excluded_but_existing_mutations_are_dispatched() -> None:
+    table = build_dispatch_table()
+
+    assert "unifi_create_traffic_route" not in table
+    assert table["unifi_toggle_traffic_route"].manager_attr == "traffic_route_manager"
+    assert table["unifi_toggle_traffic_route"].method == "toggle_traffic_route"
+    assert table["unifi_update_traffic_route"].manager_attr == "traffic_route_manager"
+    assert table["unifi_update_traffic_route"].method == "update_traffic_route"
+
+
 @pytest.mark.asyncio
 async def test_dispatch_update_traffic_route_routes_to_mutation_with_widened_field() -> None:
-    """Regression: unifi_update_traffic_route pre-fetches the route via
-    get_traffic_route_details to render a current-vs-proposed preview, so the AST
-    dispatcher captures the READ method first. The DISPATCH_OVERRIDES entry must
-    redirect dispatch to the mutation method, and a widened match field
-    (target_devices) must reach the manager.
-
-    Uses the REAL build_dispatch_table() so this exercises the override wiring, not
-    just dispatch_action's arg forwarding.
-    """
+    """The REST action must route past the tool's preview lookup to the manager mutation."""
     entry = ToolEntry(
         name="unifi_update_traffic_route",
         product="network",
@@ -717,20 +1057,14 @@ async def test_dispatch_update_traffic_route_routes_to_mutation_with_widened_fie
         method="",
     )
     registry = _registry_with(entry)
-
     domain_manager = MagicMock()
     domain_manager.update_traffic_route = AsyncMock(return_value=True)
-
-    conn_manager = MagicMock()
-    conn_manager.site = "default"
-    conn_manager.set_site = AsyncMock()
-
     factory = MagicMock()
     factory.get_domain_manager = AsyncMock(return_value=domain_manager)
-    factory.get_connection_manager = AsyncMock(return_value=conn_manager)
-
+    factory.get_connection_manager = AsyncMock()
     session = MagicMock()
     target_devices = [{"type": "CLIENT", "client_mac": "aa:bb:cc:dd:ee:ff"}]
+
     await dispatch_action(
         registry=registry,
         factory=factory,
@@ -744,8 +1078,6 @@ async def test_dispatch_update_traffic_route_routes_to_mutation_with_widened_fie
         dispatch_table=build_dispatch_table(),
     )
 
-    # Override resolved to the traffic_route_manager mutation, NOT the read method
-    # get_traffic_route_details the AST would otherwise capture.
     factory.get_domain_manager.assert_awaited_once_with(
         session=session,
         controller_id="cid",
@@ -753,9 +1085,39 @@ async def test_dispatch_update_traffic_route_routes_to_mutation_with_widened_fie
         attr_name="traffic_route_manager",
         site="default",
     )
-    # The widened match field is forwarded to update_traffic_route as a kwarg
-    # (no arg translator — the manager takes **kwargs; confirm is a separate arg).
     domain_manager.update_traffic_route.assert_awaited_once_with(route_id="tr1", target_devices=target_devices)
+
+
+@pytest.mark.asyncio
+async def test_dispatch_toggle_traffic_route_routes_to_manager_mutation() -> None:
+    entry = ToolEntry(
+        name="unifi_toggle_traffic_route",
+        product="network",
+        category="traffic_routes",
+        manager="",
+        method="",
+    )
+    registry = _registry_with(entry)
+    domain_manager = MagicMock()
+    domain_manager.toggle_traffic_route = AsyncMock(return_value=True)
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=domain_manager)
+    factory.get_connection_manager = AsyncMock()
+
+    await dispatch_action(
+        registry=registry,
+        factory=factory,
+        session=MagicMock(),
+        tool_name="unifi_toggle_traffic_route",
+        controller_id="cid",
+        controller_products=["network"],
+        site="default",
+        args={"route_id": "tr1"},
+        confirm=True,
+        dispatch_table=build_dispatch_table(),
+    )
+
+    domain_manager.toggle_traffic_route.assert_awaited_once_with(route_id="tr1")
 
 
 @pytest.mark.asyncio
@@ -1392,7 +1754,15 @@ async def test_dispatch_translates_gateway_settings_update_filters_to_mutable() 
         controller_id="cid",
         controller_products=["network"],
         site="default",
-        args={"update_data": {"upnp_enabled": True, "_id": "x", "key": "usg", "bogus": 1}},
+        args={
+            "update_data": {
+                "upnp_enabled": True,
+                "echo_server": "1.1.1.1",
+                "_id": "x",
+                "key": "usg",
+                "bogus": 1,
+            }
+        },
         confirm=True,
         dispatch_table={
             "unifi_update_gateway_settings": DispatchEntry(
@@ -1405,7 +1775,135 @@ async def test_dispatch_translates_gateway_settings_update_filters_to_mutable() 
     (positional, keyword) = domain_manager.update_gateway_settings.await_args
     assert keyword == {}, f"expected no kwargs; got {keyword}"
     # read-only (_id, key) + unknown (bogus) filtered out; only the mutable field survives
-    assert positional[0] == {"upnp_enabled": True}
+    assert positional[0] == {"upnp_enabled": True, "echo_server": "1.1.1.1"}
+
+
+def test_update_network_translator_forwards_firewall_zone_and_wan_monitor_fields() -> None:
+    translator = DISPATCH_ARG_TRANSLATORS["unifi_update_network"]
+    fields = {
+        "firewall_zone_id": "zone-v2-1",
+        "wan_sla": "sla-1",
+        "report_wan_event": False,
+    }
+
+    _, kwargs = translator({"network_id": "wan-1", "update_data": fields})
+
+    assert kwargs == {"network_id": "wan-1", "update_data": fields}
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "args", "expected_kwargs"),
+    [
+        ("unifi_create_firewall_zone", {"name": "IoT", "confirm": True}, {"name": "IoT"}),
+        (
+            "unifi_update_firewall_zone",
+            {"zone_id": "v2-zone", "name": "Devices", "confirm": True},
+            {"zone_id": "v2-zone", "name": "Devices"},
+        ),
+        ("unifi_delete_firewall_zone", {"zone_id": "v2-zone", "confirm": True}, {"zone_id": "v2-zone"}),
+    ],
+)
+def test_firewall_zone_crud_translators_drop_confirmation(
+    tool_name: str,
+    args: dict[str, object],
+    expected_kwargs: dict[str, object],
+) -> None:
+    positional, kwargs = DISPATCH_ARG_TRANSLATORS[tool_name](args)
+
+    assert positional == ()
+    assert kwargs == expected_kwargs
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "args", "expected_kwargs"),
+    [
+        ("unifi_create_firewall_zone", {"name": "  IoT  "}, {"name": "IoT"}),
+        (
+            "unifi_update_firewall_zone",
+            {"zone_id": "  v2-zone  ", "name": "  Devices  "},
+            {"zone_id": "v2-zone", "name": "Devices"},
+        ),
+        ("unifi_delete_firewall_zone", {"zone_id": "  v2-zone  "}, {"zone_id": "v2-zone"}),
+    ],
+)
+def test_firewall_zone_crud_translators_trim_strings(
+    tool_name: str,
+    args: dict[str, object],
+    expected_kwargs: dict[str, object],
+) -> None:
+    _, kwargs = DISPATCH_ARG_TRANSLATORS[tool_name](args)
+
+    assert kwargs == expected_kwargs
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "args", "field"),
+    [
+        ("unifi_create_firewall_zone", {"name": "   "}, "name"),
+        ("unifi_update_firewall_zone", {"zone_id": "z1", "name": "   "}, "name"),
+        ("unifi_delete_firewall_zone", {"zone_id": "   "}, "zone_id"),
+    ],
+)
+def test_firewall_zone_crud_translators_reject_blank_strings(
+    tool_name: str,
+    args: dict[str, object],
+    field: str,
+) -> None:
+    with pytest.raises(ValueError, match=rf"^{field} is required$"):
+        DISPATCH_ARG_TRANSLATORS[tool_name](args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool_name", "args", "method_name", "expected_args"),
+    [
+        (
+            "unifi_update_firewall_zone",
+            {"zone_id": "v2-zone", "name": "Devices"},
+            "update_firewall_zone",
+            ("v2-zone", "Devices"),
+        ),
+        (
+            "unifi_delete_firewall_zone",
+            {"zone_id": "v2-zone"},
+            "delete_firewall_zone",
+            ("v2-zone",),
+        ),
+    ],
+)
+async def test_dispatch_real_table_binds_firewall_zone_preview_tools_to_mutations(
+    tool_name: str,
+    args: dict[str, object],
+    method_name: str,
+    expected_args: tuple[object, ...],
+) -> None:
+    entry = ToolEntry(name=tool_name, product="network", category="firewall", manager="", method="")
+    registry = _registry_with(entry)
+    domain_manager = MagicMock()
+    setattr(domain_manager, method_name, AsyncMock(return_value=True))
+    domain_manager.get_firewall_zone_by_id = AsyncMock(return_value={"_id": "v2-zone", "name": "IoT"})
+    conn_manager = MagicMock(site="default")
+    conn_manager.set_site = AsyncMock()
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=domain_manager)
+    factory.get_connection_manager = AsyncMock(return_value=conn_manager)
+
+    await dispatch_action(
+        registry=registry,
+        factory=factory,
+        session=MagicMock(),
+        tool_name=tool_name,
+        controller_id="cid",
+        controller_products=["network"],
+        site="default",
+        args=args,
+        confirm=True,
+        dispatch_table=build_dispatch_table(),
+    )
+
+    expected_kwargs = dict(zip(args, expected_args, strict=True))
+    getattr(domain_manager, method_name).assert_awaited_once_with(**expected_kwargs)
+    domain_manager.get_firewall_zone_by_id.assert_not_awaited()
 
 
 def _ddns_factory():
@@ -1810,46 +2308,138 @@ async def test_dispatch_acl_update_netmask_none_is_noop_field() -> None:
     assert positional == ("r1", {})
 
 
+@pytest.mark.parametrize(
+    ("tool_name", "category", "manager_attr", "method", "args", "expected_kwargs", "manager_result", "confirm"),
+    [
+        pytest.param(
+            "unifi_delete_acl_rule",
+            "acl_rules",
+            "acl_manager",
+            "delete_acl_rule",
+            {"rule_id": "r1"},
+            {"rule_id": "r1"},
+            True,
+            True,
+            id="delete_acl_passes_rule_id_unchanged",
+        ),
+        pytest.param(
+            "unifi_block_client",
+            "clients",
+            "client_manager",
+            "block_client",
+            {"mac_address": "aa:bb:cc:dd:ee:ff"},
+            {"client_mac": "aa:bb:cc:dd:ee:ff"},
+            True,
+            True,
+            id="translates_block_client_mac_address_to_client_mac",
+        ),
+        pytest.param(
+            "unifi_unblock_client",
+            "clients",
+            "client_manager",
+            "unblock_client",
+            {"mac_address": "aa:bb:cc:dd:ee:ff"},
+            {"client_mac": "aa:bb:cc:dd:ee:ff"},
+            True,
+            True,
+            id="translates_unblock_client_mac_address_to_client_mac",
+        ),
+        pytest.param(
+            "unifi_rename_client",
+            "clients",
+            "client_manager",
+            "rename_client",
+            {"mac_address": "aa:bb:cc:dd:ee:ff", "name": "Living Room TV"},
+            {"client_mac": "aa:bb:cc:dd:ee:ff", "name": "Living Room TV"},
+            True,
+            True,
+            id="translates_rename_client_mac_address_to_client_mac",
+        ),
+        pytest.param(
+            "unifi_set_client_ip_settings",
+            "clients",
+            "client_manager",
+            "set_client_ip_settings",
+            {"mac_address": "aa:bb:cc:dd:ee:ff", "use_fixedip": True, "fixed_ip": "192.168.1.50"},
+            {"client_mac": "aa:bb:cc:dd:ee:ff", "use_fixedip": True, "fixed_ip": "192.168.1.50"},
+            True,
+            True,
+            id="translates_set_client_ip_settings_mac_address_to_client_mac",
+        ),
+        pytest.param(
+            "unifi_toggle_port_forward",
+            "port_forwards",
+            "firewall_manager",
+            "toggle_port_forward",
+            {"port_forward_id": "pf001"},
+            {"rule_id": "pf001"},
+            True,
+            True,
+            id="translates_toggle_port_forward_id_to_rule_id",
+        ),
+        pytest.param(
+            "unifi_delete_port_forward",
+            "port_forwards",
+            "firewall_manager",
+            "delete_port_forward",
+            {"port_forward_id": "pf001"},
+            {"rule_id": "pf001"},
+            True,
+            True,
+            id="translates_delete_port_forward_id_to_rule_id",
+        ),
+        pytest.param(
+            "unifi_update_device_radio",
+            "devices",
+            "device_manager",
+            "update_device_radio",
+            {"mac_address": "aa:bb:cc:dd:ee:ff", "radio": "na", "tx_power_mode": "auto", "channel": 36},
+            {"device_mac": "aa:bb:cc:dd:ee:ff", "radio_id": "na", "updates": {"tx_power_mode": "auto", "channel": 36}},
+            True,
+            True,
+            id="translates_update_device_radio_to_manager_shape",
+        ),
+        pytest.param(
+            "unifi_get_top_clients",
+            "stats",
+            "stats_manager",
+            "get_top_clients",
+            {"duration": "weekly", "limit": 5},
+            {"duration_hours": 168, "limit": 5},
+            [],
+            False,
+            id="translates_get_top_clients_duration_to_hours",
+        ),
+    ],
+)
 @pytest.mark.asyncio
-async def test_dispatch_delete_acl_passes_rule_id_unchanged() -> None:
-    """unifi_delete_acl_rule already aligns: manager takes rule_id as the only
-    kwarg, so the default **args dispatch works. No translator needed."""
-    entry = ToolEntry(
-        name="unifi_delete_acl_rule",
-        product="network",
-        category="acl_rules",
-        manager="",
-        method="",
-    )
+async def test_dispatch_translates_network_arguments(
+    tool_name, category, manager_attr, method, args, expected_kwargs, manager_result, confirm
+) -> None:
+    entry = ToolEntry(name=tool_name, product="network", category=category, manager="", method="")
     registry = _registry_with(entry)
-
     domain_manager = MagicMock()
-    domain_manager.delete_acl_rule = AsyncMock(return_value=True)
-
+    manager_method = AsyncMock(return_value=manager_result)
+    setattr(domain_manager, method, manager_method)
     conn_manager = MagicMock()
     conn_manager.site = "default"
     conn_manager.set_site = AsyncMock()
-
     factory = MagicMock()
     factory.get_domain_manager = AsyncMock(return_value=domain_manager)
     factory.get_connection_manager = AsyncMock(return_value=conn_manager)
-
     await dispatch_action(
         registry=registry,
         factory=factory,
         session=MagicMock(),
-        tool_name="unifi_delete_acl_rule",
+        tool_name=tool_name,
         controller_id="cid",
         controller_products=["network"],
         site="default",
-        args={"rule_id": "r1"},
-        confirm=True,
-        dispatch_table={
-            "unifi_delete_acl_rule": DispatchEntry(manager_attr="acl_manager", method="delete_acl_rule"),
-        },
+        args=args,
+        confirm=confirm,
+        dispatch_table={tool_name: DispatchEntry(manager_attr=manager_attr, method=method)},
     )
-
-    domain_manager.delete_acl_rule.assert_awaited_once_with(rule_id="r1")
+    manager_method.assert_awaited_once_with(**expected_kwargs)
 
 
 @pytest.mark.asyncio
@@ -1906,6 +2496,105 @@ async def test_dispatch_translates_export_clip_iso_to_datetime() -> None:
     assert keyword["fps"] == 4
 
 
+async def _dispatch_event_list(tool_name: str, method: str, args: dict) -> dict:
+    entry = ToolEntry(name=tool_name, product="protect", category="events", manager="", method="")
+    registry = _registry_with(entry)
+
+    domain_manager = MagicMock()
+    setattr(domain_manager, method, AsyncMock(return_value=[]))
+
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=domain_manager)
+    factory.get_connection_manager = AsyncMock(return_value=MagicMock(site=None))
+
+    await dispatch_action(
+        registry=registry,
+        factory=factory,
+        session=MagicMock(),
+        tool_name=tool_name,
+        controller_id="cid",
+        controller_products=["protect"],
+        site="default",
+        args=args,
+        confirm=True,
+        dispatch_table={tool_name: DispatchEntry(manager_attr="event_manager", method=method)},
+    )
+
+    manager_method = getattr(domain_manager, method)
+    manager_method.assert_awaited_once()
+    (positional, keyword) = manager_method.await_args
+    assert positional == ()
+    return keyword
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool_name", "method"),
+    [("protect_list_events", "list_events"), ("protect_list_smart_detections", "list_smart_detections")],
+)
+async def test_dispatch_event_list_start_only_defaults_end_to_now(tool_name, method) -> None:
+    """A one-sided range is rejected by the NVR above limit 100, so end defaults to now."""
+    from datetime import datetime, timezone
+
+    before = datetime.now(timezone.utc)
+    keyword = await _dispatch_event_list(tool_name, method, {"start": "2026-05-13T12:00:00Z", "limit": 200})
+    after = datetime.now(timezone.utc)
+
+    assert keyword["start"] == datetime(2026, 5, 13, 12, 0, 0, tzinfo=timezone.utc)
+    assert before <= keyword["end"] <= after
+    assert keyword["limit"] == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool_name", "method"),
+    [("protect_list_events", "list_events"), ("protect_list_smart_detections", "list_smart_detections")],
+)
+async def test_dispatch_event_list_end_only_defaults_start_to_24_hours_before(tool_name, method) -> None:
+    from datetime import datetime, timezone
+
+    keyword = await _dispatch_event_list(tool_name, method, {"end": "2026-05-13T12:00:00"})
+
+    assert keyword["start"] == datetime(2026, 5, 12, 12, 0, 0, tzinfo=timezone.utc)
+    assert keyword["end"] == datetime(2026, 5, 13, 12, 0, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.asyncio
+async def test_dispatch_event_list_naive_start_is_utc() -> None:
+    from datetime import datetime, timezone
+
+    keyword = await _dispatch_event_list(
+        "protect_list_smart_detections",
+        "list_smart_detections",
+        {"start": "2026-05-12T12:00:00", "end": "2026-05-13T12:00:00Z"},
+    )
+
+    assert keyword["start"] == datetime(2026, 5, 12, 12, 0, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.asyncio
+async def test_dispatch_event_list_rejects_unparseable_start() -> None:
+    with pytest.raises(ValueError, match="Invalid isoformat string"):
+        await _dispatch_event_list("protect_list_events", "list_events", {"start": "yesterday"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool_name", "method"),
+    [("protect_list_events", "list_events"), ("protect_list_smart_detections", "list_smart_detections")],
+)
+async def test_dispatch_event_list_without_range_defaults_to_last_24_hours(tool_name, method) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    before = datetime.now(timezone.utc)
+    keyword = await _dispatch_event_list(tool_name, method, {"limit": 5})
+    after = datetime.now(timezone.utc)
+
+    assert before <= keyword["end"] <= after
+    assert keyword["start"] == keyword["end"] - timedelta(hours=24)
+    assert keyword["limit"] == 5
+
+
 @pytest.mark.asyncio
 async def test_dispatch_translates_delete_recording_iso_to_datetime() -> None:
     """protect_delete_recording: same datetime parsing pattern as export_clip."""
@@ -1960,129 +2649,6 @@ async def test_dispatch_translates_delete_recording_iso_to_datetime() -> None:
 
 
 @pytest.mark.asyncio
-async def test_dispatch_translates_block_client_mac_address_to_client_mac() -> None:
-    """unifi_block_client: LLM sends mac_address; manager.block_client expects client_mac."""
-    entry = ToolEntry(
-        name="unifi_block_client",
-        product="network",
-        category="clients",
-        manager="",
-        method="",
-    )
-    registry = _registry_with(entry)
-
-    domain_manager = MagicMock()
-    domain_manager.block_client = AsyncMock(return_value=True)
-
-    conn_manager = MagicMock()
-    conn_manager.site = "default"
-    conn_manager.set_site = AsyncMock()
-
-    factory = MagicMock()
-    factory.get_domain_manager = AsyncMock(return_value=domain_manager)
-    factory.get_connection_manager = AsyncMock(return_value=conn_manager)
-
-    await dispatch_action(
-        registry=registry,
-        factory=factory,
-        session=MagicMock(),
-        tool_name="unifi_block_client",
-        controller_id="cid",
-        controller_products=["network"],
-        site="default",
-        args={"mac_address": "aa:bb:cc:dd:ee:ff"},
-        confirm=True,
-        dispatch_table={
-            "unifi_block_client": DispatchEntry(manager_attr="client_manager", method="block_client"),
-        },
-    )
-
-    domain_manager.block_client.assert_awaited_once_with(client_mac="aa:bb:cc:dd:ee:ff")
-
-
-@pytest.mark.asyncio
-async def test_dispatch_translates_unblock_client_mac_address_to_client_mac() -> None:
-    """unifi_unblock_client: same mac_address → client_mac rename."""
-    entry = ToolEntry(
-        name="unifi_unblock_client",
-        product="network",
-        category="clients",
-        manager="",
-        method="",
-    )
-    registry = _registry_with(entry)
-
-    domain_manager = MagicMock()
-    domain_manager.unblock_client = AsyncMock(return_value=True)
-
-    conn_manager = MagicMock()
-    conn_manager.site = "default"
-    conn_manager.set_site = AsyncMock()
-
-    factory = MagicMock()
-    factory.get_domain_manager = AsyncMock(return_value=domain_manager)
-    factory.get_connection_manager = AsyncMock(return_value=conn_manager)
-
-    await dispatch_action(
-        registry=registry,
-        factory=factory,
-        session=MagicMock(),
-        tool_name="unifi_unblock_client",
-        controller_id="cid",
-        controller_products=["network"],
-        site="default",
-        args={"mac_address": "aa:bb:cc:dd:ee:ff"},
-        confirm=True,
-        dispatch_table={
-            "unifi_unblock_client": DispatchEntry(manager_attr="client_manager", method="unblock_client"),
-        },
-    )
-
-    domain_manager.unblock_client.assert_awaited_once_with(client_mac="aa:bb:cc:dd:ee:ff")
-
-
-@pytest.mark.asyncio
-async def test_dispatch_translates_rename_client_mac_address_to_client_mac() -> None:
-    """unifi_rename_client: mac_address → client_mac; name passes through."""
-    entry = ToolEntry(
-        name="unifi_rename_client",
-        product="network",
-        category="clients",
-        manager="",
-        method="",
-    )
-    registry = _registry_with(entry)
-
-    domain_manager = MagicMock()
-    domain_manager.rename_client = AsyncMock(return_value=True)
-
-    conn_manager = MagicMock()
-    conn_manager.site = "default"
-    conn_manager.set_site = AsyncMock()
-
-    factory = MagicMock()
-    factory.get_domain_manager = AsyncMock(return_value=domain_manager)
-    factory.get_connection_manager = AsyncMock(return_value=conn_manager)
-
-    await dispatch_action(
-        registry=registry,
-        factory=factory,
-        session=MagicMock(),
-        tool_name="unifi_rename_client",
-        controller_id="cid",
-        controller_products=["network"],
-        site="default",
-        args={"mac_address": "aa:bb:cc:dd:ee:ff", "name": "Living Room TV"},
-        confirm=True,
-        dispatch_table={
-            "unifi_rename_client": DispatchEntry(manager_attr="client_manager", method="rename_client"),
-        },
-    )
-
-    domain_manager.rename_client.assert_awaited_once_with(client_mac="aa:bb:cc:dd:ee:ff", name="Living Room TV")
-
-
-@pytest.mark.asyncio
 async def test_dispatch_translates_authorize_guest_mac_address_to_client_mac() -> None:
     """unifi_authorize_guest: mac_address → client_mac; bandwidth kwargs pass through."""
     entry = ToolEntry(
@@ -2134,54 +2700,88 @@ async def test_dispatch_translates_authorize_guest_mac_address_to_client_mac() -
 
 
 @pytest.mark.asyncio
-async def test_dispatch_translates_set_client_ip_settings_mac_address_to_client_mac() -> None:
-    """unifi_set_client_ip_settings: mac_address → client_mac; IP fields pass through."""
+async def test_dispatch_translates_set_client_fixed_ap_to_mutation_manager() -> None:
+    """Fixed-AP action uses its mutation manager binding, never the preview lookup."""
     entry = ToolEntry(
-        name="unifi_set_client_ip_settings",
+        name="unifi_set_client_fixed_ap",
         product="network",
         category="clients",
         manager="",
         method="",
+        permission_action="update",
+        read_only_hint=False,
+        input_schema={
+            "type": "object",
+            "properties": {
+                "mac_address": {"type": "string"},
+                "fixed_ap_enabled": {"type": "boolean"},
+                "fixed_ap_mac": {"type": "string"},
+            },
+            "required": ["mac_address", "fixed_ap_enabled"],
+        },
     )
-    registry = _registry_with(entry)
-
     domain_manager = MagicMock()
-    domain_manager.set_client_ip_settings = AsyncMock(return_value=True)
-
+    domain_manager.set_client_fixed_ap = AsyncMock(return_value=True)
     conn_manager = MagicMock()
     conn_manager.site = "default"
     conn_manager.set_site = AsyncMock()
-
     factory = MagicMock()
     factory.get_domain_manager = AsyncMock(return_value=domain_manager)
     factory.get_connection_manager = AsyncMock(return_value=conn_manager)
 
     await dispatch_action(
-        registry=registry,
+        registry=_registry_with(entry),
         factory=factory,
         session=MagicMock(),
-        tool_name="unifi_set_client_ip_settings",
+        tool_name=entry.name,
         controller_id="cid",
         controller_products=["network"],
         site="default",
-        args={
-            "mac_address": "aa:bb:cc:dd:ee:ff",
-            "use_fixedip": True,
-            "fixed_ip": "192.168.1.50",
-        },
+        args={"mac_address": "aa:bb:cc:dd:ee:ff", "fixed_ap_enabled": True, "fixed_ap_mac": "11:22:33:44:55:66"},
         confirm=True,
-        dispatch_table={
-            "unifi_set_client_ip_settings": DispatchEntry(
-                manager_attr="client_manager", method="set_client_ip_settings"
-            ),
+        dispatch_table={entry.name: DispatchEntry(manager_attr="client_manager", method="set_client_fixed_ap")},
+    )
+
+    domain_manager.set_client_fixed_ap.assert_awaited_once_with(
+        client_mac="aa:bb:cc:dd:ee:ff", fixed_ap_enabled=True, fixed_ap_mac="11:22:33:44:55:66"
+    )
+
+
+@pytest.mark.asyncio
+async def test_fixed_ap_disable_preview_normalizes_empty_access_point() -> None:
+    entry = ToolEntry(
+        name="unifi_set_client_fixed_ap",
+        product="network",
+        category="clients",
+        manager="",
+        method="",
+        permission_action="update",
+        read_only_hint=False,
+        input_schema={
+            "type": "object",
+            "properties": {
+                "mac_address": {"type": "string"},
+                "fixed_ap_enabled": {"type": "boolean"},
+                "fixed_ap_mac": {"type": "string"},
+            },
+            "required": ["mac_address", "fixed_ap_enabled"],
         },
     )
 
-    domain_manager.set_client_ip_settings.assert_awaited_once_with(
-        client_mac="aa:bb:cc:dd:ee:ff",
-        use_fixedip=True,
-        fixed_ip="192.168.1.50",
+    preview = await dispatch_action(
+        registry=_registry_with(entry),
+        factory=MagicMock(),
+        session=MagicMock(),
+        tool_name=entry.name,
+        controller_id="cid",
+        controller_products=["network"],
+        site="default",
+        args={"mac_address": "aa:bb:cc:dd:ee:ff", "fixed_ap_enabled": False, "fixed_ap_mac": ""},
+        confirm=False,
+        dispatch_table={entry.name: DispatchEntry(manager_attr="client_manager", method="set_client_fixed_ap")},
     )
+
+    assert preview.payload["preview"]["proposed"]["fixed_ap_mac"] is None
 
 
 # ---------------------------------------------------------------------------
@@ -2232,25 +2832,26 @@ async def test_dispatch_translates_update_firewall_policy_update_data_to_updates
     domain_manager.update_firewall_policy.assert_awaited_once_with(policy_id="p1", updates={"enabled": False})
 
 
-# ---------------------------------------------------------------------------
-# Network — toggle_port_forward: port_forward_id → rule_id rename
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
-async def test_dispatch_translates_toggle_port_forward_id_to_rule_id() -> None:
-    """unifi_toggle_port_forward: tool sends port_forward_id; manager takes rule_id."""
+@pytest.mark.parametrize("confirm", [False, True])
+async def test_dispatch_update_firewall_policy_rejects_index_before_preview_and_manager(confirm: bool) -> None:
+    """unifi_update_firewall_policy: ``index`` is rejected on the API path for both
+    confirmation states, before a preview is built and before any manager call.
+
+    The MCP wrapper guards this; the API translator must share the same
+    rejection so callers cannot reach the ignored-index partial-update path."""
     entry = ToolEntry(
-        name="unifi_toggle_port_forward",
+        name="unifi_update_firewall_policy",
         product="network",
-        category="port_forwards",
+        category="firewall_policies",
         manager="",
         method="",
     )
     registry = _registry_with(entry)
 
     domain_manager = MagicMock()
-    domain_manager.toggle_port_forward = AsyncMock(return_value=True)
+    domain_manager.get_firewall_policies = AsyncMock(return_value=[])
+    domain_manager.update_firewall_policy = AsyncMock(return_value=True)
 
     conn_manager = MagicMock()
     conn_manager.site = "default"
@@ -2260,164 +2861,175 @@ async def test_dispatch_translates_toggle_port_forward_id_to_rule_id() -> None:
     factory.get_domain_manager = AsyncMock(return_value=domain_manager)
     factory.get_connection_manager = AsyncMock(return_value=conn_manager)
 
-    await dispatch_action(
-        registry=registry,
-        factory=factory,
-        session=MagicMock(),
-        tool_name="unifi_toggle_port_forward",
-        controller_id="cid",
-        controller_products=["network"],
-        site="default",
-        args={"port_forward_id": "pf001"},
-        confirm=True,
-        dispatch_table={
-            "unifi_toggle_port_forward": DispatchEntry(manager_attr="firewall_manager", method="toggle_port_forward"),
-        },
-    )
+    with pytest.raises(ValueError, match="unifi_reorder_firewall_policies"):
+        await dispatch_action(
+            registry=registry,
+            factory=factory,
+            session=MagicMock(),
+            tool_name="unifi_update_firewall_policy",
+            controller_id="cid",
+            controller_products=["network"],
+            site="default",
+            args={"policy_id": "p1", "update_data": {"index": 2000, "enabled": True}},
+            confirm=confirm,
+            dispatch_table={
+                "unifi_update_firewall_policy": DispatchEntry(
+                    manager_attr="firewall_manager", method="update_firewall_policy"
+                ),
+            },
+        )
 
-    domain_manager.toggle_port_forward.assert_awaited_once_with(rule_id="pf001")
+    factory.get_domain_manager.assert_not_called()
+    domain_manager.get_firewall_policies.assert_not_awaited()
+    domain_manager.update_firewall_policy.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_dispatch_translates_delete_port_forward_id_to_rule_id() -> None:
-    """unifi_delete_port_forward: tool sends port_forward_id; manager takes rule_id."""
+def _live_firewall_manager(stored: dict) -> tuple[object, list]:
+    """A real FirewallManager over a fake connection; returns it and the mutation log."""
+    from unifi_core.network.managers.firewall_manager import FirewallManager
+
+    sent: list = []
+
+    async def request(api_request, *args, **kwargs):
+        if api_request.method == "get":
+            return [stored]
+        sent.append((api_request.method, api_request.data))
+        return {}
+
+    conn = MagicMock()
+    conn.site = "default"
+    conn.ensure_connected = AsyncMock(return_value=True)
+    conn.request = AsyncMock(side_effect=request)
+    conn.get_cached = MagicMock(return_value=None)
+    conn._update_cache = MagicMock()
+    conn._invalidate_cache = MagicMock()
+    return FirewallManager(conn), sent
+
+
+def _stored_policy(destination: dict) -> dict:
+    return {
+        "_id": "pol_zone_001",
+        "name": "disposable",
+        "enabled": False,
+        "action": "BLOCK",
+        "predefined": False,
+        "source": {"zone_id": "z1", "matching_target": "ANY"},
+        "destination": {"zone_id": "z1", "matching_target": "ANY", **destination},
+    }
+
+
+async def _dispatch_update_firewall_policy(manager, update_data: dict, *, confirm: bool):
     entry = ToolEntry(
-        name="unifi_delete_port_forward",
+        name="unifi_update_firewall_policy",
         product="network",
-        category="port_forwards",
+        category="firewall_policies",
         manager="",
         method="",
     )
-    registry = _registry_with(entry)
-
-    domain_manager = MagicMock()
-    domain_manager.delete_port_forward = AsyncMock(return_value=True)
-
-    conn_manager = MagicMock()
-    conn_manager.site = "default"
-    conn_manager.set_site = AsyncMock()
-
     factory = MagicMock()
-    factory.get_domain_manager = AsyncMock(return_value=domain_manager)
-    factory.get_connection_manager = AsyncMock(return_value=conn_manager)
-
-    await dispatch_action(
-        registry=registry,
+    factory.get_domain_manager = AsyncMock(return_value=manager)
+    factory.get_connection_manager = AsyncMock(return_value=MagicMock(site="default", set_site=AsyncMock()))
+    result = await dispatch_action(
+        registry=_registry_with(entry),
         factory=factory,
         session=MagicMock(),
-        tool_name="unifi_delete_port_forward",
+        tool_name="unifi_update_firewall_policy",
         controller_id="cid",
         controller_products=["network"],
         site="default",
-        args={"port_forward_id": "pf001"},
-        confirm=True,
+        args={"policy_id": "pol_zone_001", "update_data": update_data},
+        confirm=confirm,
         dispatch_table={
-            "unifi_delete_port_forward": DispatchEntry(manager_attr="firewall_manager", method="delete_port_forward"),
+            "unifi_update_firewall_policy": DispatchEntry(
+                manager_attr="firewall_manager", method="update_firewall_policy"
+            ),
         },
     )
-
-    domain_manager.delete_port_forward.assert_awaited_once_with(rule_id="pf001")
-
-
-# ---------------------------------------------------------------------------
-# Network — update_device_radio: flatten to (device_mac, radio_id, updates)
-# ---------------------------------------------------------------------------
+    return result, factory
 
 
 @pytest.mark.asyncio
-async def test_dispatch_translates_update_device_radio_to_manager_shape() -> None:
-    """unifi_update_device_radio: flat kwargs → (device_mac, radio_id, updates)."""
-    entry = ToolEntry(
-        name="unifi_update_device_radio",
-        product="network",
-        category="devices",
-        manager="",
-        method="",
-    )
-    registry = _registry_with(entry)
+async def test_dispatch_update_firewall_policy_rejects_selector_only_update_on_inactive_enum() -> None:
+    """API confirmed execution: port on a stored port_matching_type ANY is rejected by the
+    real manager before any PUT (the MCP wrapper already rejected this; the API did not)."""
+    manager, sent = _live_firewall_manager(_stored_policy({"port_matching_type": "ANY"}))
 
-    domain_manager = MagicMock()
-    domain_manager.update_device_radio = AsyncMock(return_value=True)
+    with pytest.raises(ValueError, match="port_matching_type"):
+        await _dispatch_update_firewall_policy(manager, {"destination": {"port": "53"}}, confirm=True)
 
-    conn_manager = MagicMock()
-    conn_manager.site = "default"
-    conn_manager.set_site = AsyncMock()
-
-    factory = MagicMock()
-    factory.get_domain_manager = AsyncMock(return_value=domain_manager)
-    factory.get_connection_manager = AsyncMock(return_value=conn_manager)
-
-    await dispatch_action(
-        registry=registry,
-        factory=factory,
-        session=MagicMock(),
-        tool_name="unifi_update_device_radio",
-        controller_id="cid",
-        controller_products=["network"],
-        site="default",
-        args={
-            "mac_address": "aa:bb:cc:dd:ee:ff",
-            "radio": "na",
-            "tx_power_mode": "auto",
-            "channel": 36,
-        },
-        confirm=True,
-        dispatch_table={
-            "unifi_update_device_radio": DispatchEntry(manager_attr="device_manager", method="update_device_radio"),
-        },
-    )
-
-    domain_manager.update_device_radio.assert_awaited_once_with(
-        device_mac="aa:bb:cc:dd:ee:ff",
-        radio_id="na",
-        updates={"tx_power_mode": "auto", "channel": 36},
-    )
-
-
-# ---------------------------------------------------------------------------
-# Network — get_top_clients: duration string → duration_hours integer
-# ---------------------------------------------------------------------------
+    assert sent == []
 
 
 @pytest.mark.asyncio
-async def test_dispatch_translates_get_top_clients_duration_to_hours() -> None:
-    """unifi_get_top_clients: duration='daily' → duration_hours=24."""
-    entry = ToolEntry(
-        name="unifi_get_top_clients",
-        product="network",
-        category="stats",
-        manager="",
-        method="",
-    )
-    registry = _registry_with(entry)
+@pytest.mark.parametrize("description", ["Why this rule exists", ""])
+async def test_dispatch_update_firewall_policy_puts_the_description(description: str) -> None:
+    """API confirmed execution shares the core boundary: a description, including an
+    empty one that clears it, reaches the PUT body instead of being dropped."""
+    stored = {**_stored_policy({}), "description": "Old reason"}
+    manager, sent = _live_firewall_manager(stored)
 
-    domain_manager = MagicMock()
-    domain_manager.get_top_clients = AsyncMock(return_value=[])
+    await _dispatch_update_firewall_policy(manager, {"description": description}, confirm=True)
 
-    conn_manager = MagicMock()
-    conn_manager.site = "default"
-    conn_manager.set_site = AsyncMock()
+    assert [method for method, _ in sent] == ["put"]
+    assert sent[0][1]["description"] == description
 
-    factory = MagicMock()
-    factory.get_domain_manager = AsyncMock(return_value=domain_manager)
-    factory.get_connection_manager = AsyncMock(return_value=conn_manager)
 
-    await dispatch_action(
-        registry=registry,
-        factory=factory,
-        session=MagicMock(),
-        tool_name="unifi_get_top_clients",
-        controller_id="cid",
-        controller_products=["network"],
-        site="default",
-        args={"duration": "weekly", "limit": 5},
-        confirm=False,
-        dispatch_table={
-            "unifi_get_top_clients": DispatchEntry(manager_attr="stats_manager", method="get_top_clients"),
-        },
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirm", [False, True])
+async def test_dispatch_update_firewall_policy_refuses_unknown_fields_by_name(confirm: bool) -> None:
+    manager, sent = _live_firewall_manager(_stored_policy({}))
+
+    with pytest.raises(ValueError, match="Unknown firewall policy field\\(s\\): notes"):
+        await _dispatch_update_firewall_policy(manager, {"name": "Renamed", "notes": "x"}, confirm=confirm)
+
+    assert sent == []
+
+
+@pytest.mark.asyncio
+async def test_dispatch_update_firewall_policy_activation_change_retires_stored_port() -> None:
+    """API confirmed execution: SPECIFIC/53 → ANY must not carry the stale port to the controller."""
+    stored = _stored_policy({"port_matching_type": "SPECIFIC", "port": "53"})
+    manager, sent = _live_firewall_manager(stored)
+
+    result, _ = await _dispatch_update_firewall_policy(
+        manager, {"destination": {"port_matching_type": "ANY"}}, confirm=True
     )
 
-    domain_manager.get_top_clients.assert_awaited_once_with(duration_hours=168, limit=5)
+    assert result is True
+    assert [method for method, _ in sent] == ["put"]
+    body = sent[0][1]
+    assert body["destination"]["port_matching_type"] == "ANY"
+    assert "port" not in body["destination"]
+    assert body["source"] == stored["source"]
+
+
+@pytest.mark.asyncio
+async def test_dispatch_update_firewall_policy_preview_defers_the_stored_state_verdict() -> None:
+    """Documented bound, pinned so it cannot change unnoticed: dispatch_action builds the
+    API preview before any manager is resolved, so checks that need the stored policy run
+    at execution only. The MCP wrapper reads the policy itself and rejects at preview."""
+    manager, sent = _live_firewall_manager(_stored_policy({"port_matching_type": "ANY"}))
+
+    result, factory = await _dispatch_update_firewall_policy(manager, {"destination": {"port": "53"}}, confirm=False)
+
+    assert isinstance(result, MutationPreview)
+    factory.get_domain_manager.assert_not_awaited()
+    assert sent == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirm", [False, True])
+async def test_dispatch_update_firewall_policy_rejects_contradictory_selector_before_manager(confirm: bool) -> None:
+    """A selector paired with a non-activating enum in the same update is rejected statelessly,
+    so the API preview refuses it too, before any manager is resolved."""
+    manager, sent = _live_firewall_manager(_stored_policy({"port_matching_type": "ANY"}))
+
+    with pytest.raises(ValueError, match="port_matching_type"):
+        await _dispatch_update_firewall_policy(
+            manager, {"destination": {"port_matching_type": "ANY", "port": "53"}}, confirm=confirm
+        )
+
+    assert sent == []
 
 
 @pytest.mark.asyncio
@@ -2540,10 +3152,11 @@ async def test_reviewed_catalog_mutations_reach_the_intended_core_signature(
                     "dst_port": "443",
                     "fwd_port": "8443",
                     "fwd": "192.168.1.20",
-                    "proto": "tcp/udp",
+                    "proto": "tcp_udp",
                     "enabled": True,
                     "log": False,
                     "protocol_match_excepted": False,
+                    "src_limiting_enabled": False,
                 }
             },
         ),
@@ -2557,10 +3170,11 @@ async def test_reviewed_catalog_mutations_reach_the_intended_core_signature(
                     "dst_port": "80",
                     "fwd_port": "80",
                     "fwd": "192.168.1.21",
-                    "proto": "tcp/udp",
+                    "proto": "tcp_udp",
                     "enabled": True,
                     "log": False,
                     "protocol_match_excepted": False,
+                    "src_limiting_enabled": False,
                 }
             },
         ),
@@ -2594,7 +3208,10 @@ async def test_reviewed_catalog_mutations_reach_the_intended_core_signature(
                 "update_data": {"protocol": "udp", "src_ip": "", "enabled": False},
             },
             "update_port_forward",
-            {"rule_id": "pf-1", "updates": {"proto": "udp", "src": None, "enabled": False}},
+            {
+                "rule_id": "pf-1",
+                "updates": {"proto": "udp", "src": "any", "enabled": False, "src_limiting_enabled": False},
+            },
         ),
         (
             "unifi_update_firewall_policy",
@@ -2679,9 +3296,9 @@ async def test_reviewed_catalog_mutations_preserve_wrapper_semantics(
                 "limit": 1,
                 "fields": "mac,connection_type",
             },
-            "get_clients",
-            [{"mac": "aa", "name": "Phone", "is_wired": False}],
-            {"include_offline": True},
+            "get_client_inventory",
+            {"clients": [{"mac": "aa", "name": "Phone", "is_wired": False}], "thread_clients": None},
+            {"filter_type": "wireless", "include_offline": True},
             "clients",
             {"filter_type": "wireless", "search": "phone", "limit": 1, "returned_count": 1},
         ),
@@ -2739,6 +3356,7 @@ async def test_reviewed_catalog_mutations_preserve_wrapper_semantics(
                 "limit": 1,
                 "include_details": True,
                 "summary": False,
+                "fields": "mac,ports",
             },
             "get_devices",
             [{"mac": "cc", "name": "Office", "type": "usw", "state": 1, "port_table": []}],
@@ -2750,6 +3368,7 @@ async def test_reviewed_catalog_mutations_preserve_wrapper_semantics(
                 "search": "office",
                 "limit": 1,
                 "returned_count": 1,
+                "devices": [{"mac": "cc", "ports": []}],
             },
         ),
         (
@@ -2842,6 +3461,81 @@ async def test_read_action_non_default_parameters_share_core_view_contract(
         assert "essid" in result.render_hint["display_columns"]
         assert "ssid" not in result.render_hint["display_columns"]
     method.assert_awaited_once_with(**expected_manager_kwargs)
+
+
+@pytest.mark.asyncio
+async def test_list_vouchers_action_dispatch_shares_core_view_contract() -> None:
+    base_entry = PRODUCTION_REGISTRY.resolve("unifi_list_vouchers")
+    custom_schema = {
+        "type": "object",
+        "properties": {
+            "limit": {"type": "integer"},
+            "offset": {"type": "integer"},
+            "search": {"type": "string"},
+            "fields": {"type": "string"},
+        },
+        "additionalProperties": False,
+    }
+    entry = replace(base_entry, input_schema=custom_schema)
+    registry = _registry_with(entry)
+
+    manager = MagicMock()
+    manager._connection.site = "default"
+    manager.get_vouchers = AsyncMock(
+        return_value=[
+            {"_id": "v1", "code": "ABC-1", "note": "Guest pass", "duration": 120, "create_time": 1000},
+            {"_id": "v2", "code": "DEF-2", "note": "Staff pass", "duration": 240, "create_time": 2000},
+            {"_id": "v3", "code": "GHI-3", "note": "Guest VIP", "duration": 360, "create_time": 3000},
+        ]
+    )
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=manager)
+
+    # 1. Shaped dispatch returns ShapedReadResult sorted created_at desc
+    args = {"search": "guest", "limit": 1, "offset": 0, "fields": "code,note"}
+    result = await dispatch_action(
+        registry=registry,
+        factory=factory,
+        session=MagicMock(),
+        tool_name="unifi_list_vouchers",
+        controller_id="cid",
+        controller_products=[entry.product],
+        site="default",
+        args=args,
+        confirm=False,
+    )
+
+    assert isinstance(result, ShapedReadResult)
+    assert result.data_key == "vouchers"
+    assert result.payload["success"] is True
+    assert result.payload["count"] == 1
+    assert result.payload["total_count"] == 2
+    assert result.payload["limit"] == 1
+    assert result.payload["offset"] == 0
+    assert len(result.payload["vouchers"]) == 1
+    voucher = result.payload["vouchers"][0]
+    assert voucher["code"] == "GHI-3"
+    assert voucher["note"] == "Guest VIP"
+    assert "duration" not in voucher
+    manager.get_vouchers.assert_awaited_once_with()
+
+    # 2. No-arg dispatch returns raw manager result directly (preserving route-level Strawberry type pipeline)
+    manager.get_vouchers.reset_mock()
+    no_arg_result = await dispatch_action(
+        registry=registry,
+        factory=factory,
+        session=MagicMock(),
+        tool_name="unifi_list_vouchers",
+        controller_id="cid",
+        controller_products=[entry.product],
+        site="default",
+        args={},
+        confirm=False,
+    )
+    assert not isinstance(no_arg_result, ShapedReadResult)
+    assert isinstance(no_arg_result, list)
+    assert len(no_arg_result) == 3
+    manager.get_vouchers.assert_awaited_once_with()
 
 
 @pytest.mark.asyncio
@@ -3144,7 +3838,7 @@ async def test_semantic_translator_rejects_physical_mutation_before_manager() ->
         ),
         (
             "unifi_set_device_led",
-            {"device_mac": "aa:bb:cc:dd:ee:ff", "led_state": "blink"},
+            {"mac_address": "aa:bb:cc:dd:ee:ff", "led_state": "blink"},
             "Invalid led_state",
         ),
         (
@@ -3299,7 +3993,7 @@ async def test_port_forward_preview_uses_effective_translated_payload_and_reject
 
     preview = result.payload["preview"]["will_create"]["port_forward_data"]
     assert preview["enabled"] is True
-    assert preview["proto"] == "tcp/udp"
+    assert preview["proto"] == "tcp_udp"
     assert preview["dst_port"] == "443"
 
     typo_args = {"port_forward_data": {**args["port_forward_data"], "enable": False}}
@@ -3360,7 +4054,7 @@ def test_simple_port_forward_matches_wrapper_empty_port_and_unknown_protocol_fal
 
     assert positional == ()
     assert kwargs["rule_data"]["fwd_port"] == ""
-    assert kwargs["rule_data"]["proto"] == "tcp/udp"
+    assert kwargs["rule_data"]["proto"] == "tcp_udp"
 
 
 def test_omitted_public_defaults_are_injected_before_required_manager_calls() -> None:
@@ -3381,9 +4075,24 @@ def test_omitted_public_defaults_are_injected_before_required_manager_calls() ->
     assert voucher_kwargs["quota"] == 1
 
 
-def test_top_clients_unknown_duration_matches_wrapper_one_hour_fallback() -> None:
-    _, kwargs = DISPATCH_ARG_TRANSLATORS["unifi_get_top_clients"]({"duration": "typo"})
-    assert kwargs == {"duration_hours": 1, "limit": 10}
+def test_top_clients_unknown_duration_is_rejected_like_the_wrapper() -> None:
+    # A silently substituted window returns plausible data for the wrong period,
+    # so both the MCP wrapper and this translator refuse unknown values.
+    with pytest.raises(ValueError, match="Invalid duration"):
+        DISPATCH_ARG_TRANSLATORS["unifi_get_top_clients"]({"duration": "typo"})
+
+
+def test_top_clients_forwards_absolute_window() -> None:
+    _, kwargs = DISPATCH_ARG_TRANSLATORS["unifi_get_top_clients"](
+        {"start": "2026-10-02T06:15:00Z", "end": "1790923200", "sort_by": "upload"}
+    )
+    assert kwargs == {
+        "duration_hours": 24,
+        "limit": 10,
+        "start_ms": 1790921700000,
+        "end_ms": 1790923200000,
+        "sort_by": "upload",
+    }
 
 
 def test_alarm_facade_result_adapter_unwraps_result_and_preserves_coverage() -> None:
@@ -3394,6 +4103,17 @@ def test_alarm_facade_result_adapter_unwraps_result_and_preserves_coverage() -> 
 
     assert complete == {"id": "rule-1"}
     assert fallback["id"] == "rule-2"
+    assert fallback["_meta"]["com.github.sirkirby.unifi-mcp/alarm-coverage"]["complete"] is False
+
+
+def test_alarm_profile_result_adapter_preserves_incomplete_empty_fallback() -> None:
+    adapter = DISPATCH_RESULT_ADAPTERS["protect_alarm_list_profiles"]
+
+    assert adapter(([], True), {}, MagicMock()) == {"profiles": [], "count": 0}
+    fallback = adapter(([], False), {}, MagicMock())
+
+    assert fallback["profiles"] == []
+    assert fallback["count"] == 0
     assert fallback["_meta"]["com.github.sirkirby.unifi-mcp/alarm-coverage"]["complete"] is False
 
 
@@ -3449,8 +4169,253 @@ def test_create_port_profile_translator_forwards_new_access_port_fields() -> Non
     assert payload["stp_uplink"] is False
 
 
+def test_create_port_profile_translator_forwards_all_storm_control_fields() -> None:
+    translator = DISPATCH_ARG_TRANSLATORS["unifi_create_port_profile"]
+
+    _, kwargs = translator(
+        {
+            "name": "Storm",
+            "forward": "native",
+            "stormctrl_bcast_enabled": True,
+            "stormctrl_bcast_rate": 500,
+            "stormctrl_mcast_enabled": False,
+            "stormctrl_mcast_rate": 1000,
+            "stormctrl_ucast_enabled": True,
+            "stormctrl_ucast_rate": 1500,
+        }
+    )
+
+    assert kwargs["profile_data"] == {
+        "name": "Storm",
+        "forward": "native",
+        "isolation": False,
+        "poe_mode": "auto",
+        "stp_port_mode": True,
+        "stormctrl_bcast_enabled": True,
+        "stormctrl_bcast_rate": 500,
+        "stormctrl_mcast_enabled": False,
+        "stormctrl_mcast_rate": 1000,
+        "stormctrl_ucast_enabled": True,
+        "stormctrl_ucast_rate": 1500,
+    }
+
+
 def test_create_port_profile_translator_requires_name_and_forward() -> None:
     translator = DISPATCH_ARG_TRANSLATORS["unifi_create_port_profile"]
 
     with pytest.raises(ValueError):
         translator({"name": "Access"})
+
+
+def test_snmp_update_translator_forwards_v3_fields_with_controller_keys() -> None:
+    positional, kwargs = DISPATCH_ARG_TRANSLATORS["unifi_update_snmp_settings"](
+        {"enabled_v3": True, "username": "monitor", "x_password": "p"}
+    )
+    assert positional == ()
+    assert kwargs == {"section": "snmp", "settings_data": {"enabledV3": True, "username": "monitor", "x_password": "p"}}
+
+
+def test_snmp_update_translator_does_not_require_enabled() -> None:
+    _, kwargs = DISPATCH_ARG_TRANSLATORS["unifi_update_snmp_settings"]({"community": "public"})
+    assert kwargs["settings_data"] == {"community": "public"}
+
+
+def test_snmp_update_translator_keeps_false_flags() -> None:
+    _, kwargs = DISPATCH_ARG_TRANSLATORS["unifi_update_snmp_settings"]({"enabled": False, "enabled_v3": False})
+    assert kwargs["settings_data"] == {"enabled": False, "enabledV3": False}
+
+
+def test_snmp_update_translator_rejects_an_empty_update() -> None:
+    """Now that no field is required, an all-omitted call must not PUT an empty document."""
+    with pytest.raises(ValueError, match="empty"):
+        DISPATCH_ARG_TRANSLATORS["unifi_update_snmp_settings"]({})
+
+
+def test_mgmt_get_translator_targets_the_mgmt_section() -> None:
+    _, kwargs = DISPATCH_ARG_TRANSLATORS["unifi_get_mgmt_settings"]({})
+    assert kwargs == {"section": "mgmt"}
+
+
+def test_firewall_group_translators_use_public_model_dialect() -> None:
+    _, create_kwargs = DISPATCH_ARG_TRANSLATORS["unifi_create_firewall_group"](
+        {"group_data": {"name": "Web", "group_type": "port-group", "members": ["443"]}}
+    )
+    _, update_kwargs = DISPATCH_ARG_TRANSLATORS["unifi_update_firewall_group"](
+        {"group_id": "g1", "update_data": {"members": ["80", "443"]}}
+    )
+
+    assert create_kwargs == {"group_data": {"name": "Web", "group_type": "port-group", "group_members": ["443"]}}
+    assert update_kwargs == {
+        "group_id": "g1",
+        "group_data": {"group_members": ["80", "443"]},
+    }
+
+
+def test_firewall_group_update_translator_rejects_type_changes() -> None:
+    with pytest.raises(ValueError, match="cannot be changed"):
+        DISPATCH_ARG_TRANSLATORS["unifi_update_firewall_group"](
+            {"group_id": "g1", "update_data": {"group_type": "address-group"}}
+        )
+
+
+@pytest.mark.parametrize("group_id", ["", "   "])
+def test_firewall_group_update_translator_rejects_blank_id(group_id: str) -> None:
+    with pytest.raises(ValueError, match="group_id is required"):
+        DISPATCH_ARG_TRANSLATORS["unifi_update_firewall_group"](
+            {"group_id": group_id, "update_data": {"name": "Renamed"}}
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool_name", "args", "preview_key"),
+    [
+        (
+            "unifi_create_firewall_group",
+            {"group_data": {"name": "Web", "group_type": "port-group", "members": ["443"]}},
+            "will_create",
+        ),
+        (
+            "unifi_update_firewall_group",
+            {"group_id": "g1", "update_data": {"members": ["80", "443"]}},
+            "proposed",
+        ),
+    ],
+)
+async def test_firewall_group_rest_previews_preserve_public_member_fields(
+    tool_name: str,
+    args: dict,
+    preview_key: str,
+) -> None:
+    factory = MagicMock()
+
+    result = await dispatch_action(
+        registry=PRODUCTION_REGISTRY,
+        factory=factory,
+        session=MagicMock(),
+        tool_name=tool_name,
+        controller_id="cid",
+        controller_products=["network"],
+        site="default",
+        args=args,
+        confirm=False,
+    )
+
+    assert isinstance(result, MutationPreview)
+    preview = result.payload["preview"][preview_key]
+    public_payload = preview["group_data"] if "group_data" in preview else preview["update_data"]
+    assert public_payload["members"]
+    assert "group_members" not in public_payload
+    factory.get_domain_manager.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_firewall_group_confirmed_update_reaches_mutation_with_controller_fields() -> None:
+    manager = MagicMock()
+    manager.update_firewall_group = AsyncMock(return_value=True)
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=manager)
+    session = MagicMock()
+
+    await dispatch_action(
+        registry=PRODUCTION_REGISTRY,
+        factory=factory,
+        session=session,
+        tool_name="unifi_update_firewall_group",
+        controller_id="cid",
+        controller_products=["network"],
+        site="default",
+        args={"group_id": "g1", "update_data": {"members": ["80", "443"]}},
+        confirm=True,
+        dispatch_table=build_dispatch_table(),
+    )
+
+    factory.get_domain_manager.assert_awaited_once_with(
+        session=session,
+        controller_id="cid",
+        product="network",
+        attr_name="firewall_manager",
+        site="default",
+    )
+    manager.update_firewall_group.assert_awaited_once_with(
+        group_id="g1",
+        group_data={"group_members": ["80", "443"]},
+    )
+
+
+@pytest.mark.parametrize("extra", [{}, {"enabled": False}])
+def test_port_forward_action_preserves_explicit_null_source(extra):
+    from unifi_api.services.dispatch_overrides import _translate_update_port_forward
+
+    positional, kwargs = _translate_update_port_forward(
+        {"port_forward_id": "pf-1", "update_data": {"src_ip": None, **extra}}
+    )
+    assert positional == ()
+    assert kwargs == {
+        "rule_id": "pf-1",
+        "updates": {"src": "any", "src_limiting_enabled": False, **extra},
+    }
+
+
+def test_port_forward_action_destination_create_and_clear():
+    from unifi_api.services.dispatch_overrides import (
+        _translate_create_port_forward,
+        _translate_update_port_forward,
+    )
+
+    _, create = _translate_create_port_forward(
+        {
+            "port_forward_data": {
+                "name": "Web",
+                "dst_port": "443",
+                "fwd_port": "8443",
+                "fwd_ip": "192.168.1.10",
+                "destination_ip": "198.51.100.69",
+                "enabled": False,
+            }
+        }
+    )
+    assert create["rule_data"]["destination_ip"] == "198.51.100.69"
+
+    _, update = _translate_update_port_forward({"port_forward_id": "pf-1", "update_data": {"destination_ip": None}})
+    assert update == {"rule_id": "pf-1", "updates": {"destination_ip": "any"}}
+    _, unrelated = _translate_update_port_forward({"port_forward_id": "pf-1", "update_data": {"enabled": False}})
+    assert unrelated["updates"] == {"enabled": False}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirm", [False, True])
+async def test_explicit_guest_create_keeps_public_purpose_for_core_validation(confirm):
+    from unifi_core.write_verification import verify_write
+
+    data = {
+        "name": "Guest",
+        "purpose": "guest",
+        "firewall_zone_id": "hotspot-zone",
+        "ip_subnet": "192.0.2.1/24",
+        "dhcpd_enabled": False,
+        "enabled": False,
+    }
+    manager = MagicMock()
+    verified = verify_write(operation="create", requested=data, after={**data, "_id": "new-network"})
+    manager.create_network = AsyncMock(return_value=verified)
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=manager)
+    result = await dispatch_action(
+        registry=PRODUCTION_REGISTRY,
+        factory=factory,
+        session=MagicMock(),
+        tool_name="unifi_create_network",
+        controller_id="cid",
+        controller_products=["network"],
+        site="default",
+        args={"network_data": dict(data)},
+        confirm=confirm,
+    )
+    if confirm:
+        manager.create_network.assert_awaited_once_with(network_data=data)
+        assert result.success is True
+    else:
+        assert isinstance(result, MutationPreview)
+        assert result.payload["preview"]["will_create"]["network_data"] == data
+        factory.get_domain_manager.assert_not_awaited()

@@ -5,7 +5,38 @@ description: How to manage UniFi network infrastructure — devices, clients, fi
 
 # UniFi Network MCP Server
 
-You have access to a UniFi Network MCP server that lets you query and manage a UniFi Network Controller. It provides 189 tools covering devices, clients, firewall, VPN, routing, WLANs, Traffic Flows, statistics, and more.
+## Dependencies
+
+Requires: network
+Optional: none
+
+Verify required tools through MCP discovery before collecting data; discovery alone
+does not prove controller connectivity or authorization. If a required server/tool
+is missing or a required read fails, stop and report it unavailable. Optional sources
+may be skipped only when the report visibly names the missing source and resulting
+coverage limits. Use the product setup skill for connection help; never request secrets.
+
+## Coverage and Limitations
+
+Every report must include a **Coverage and Limitations** section: name each requested
+source and its status (available, unavailable, partial, or capped), requested time
+window/timezone or current-state collection time, actual filters, returned counts,
+limits, pagination, and any failed calls or unknown fields. Counts describe retrieved
+records, not totals unless completeness is established. A successful empty query is
+an observation; a failed or missing source is unavailable, never an empty result.
+If a limit is reached, label the source capped unless further bounded reads establish
+coverage. If completeness cannot be established, label it partial. Do not claim
+complete coverage, all-clear, or overall health from unavailable, partial, or capped
+data; say “No concerning activity found in the retrieved records” when appropriate.
+
+Separate **Observations** (cite source/tool, record ID and timestamp when available),
+**Hypotheses** (correlations and alternative explanations), and **Identity** (only
+explicit source-backed credential/account attribution, with its limits). Timing,
+similar names, proximity, or absence of a matching event alone proves neither
+identity nor cause. A credential event identifies the recorded account, not who
+physically used it. Missing mappings or clock uncertainty limit correlations.
+
+You have access to a UniFi Network MCP server that lets you query and manage a UniFi Network Controller. It provides 217 tools covering devices, clients, firewall, VPN, routing, WLANs, Traffic Flows, statistics, and more.
 
 ## Tool Discovery
 
@@ -15,10 +46,11 @@ The server uses **lazy loading** by default — only meta-tools are registered i
 |-----------|---------|
 | `unifi_tool_index` | Discover tools by name/description; use `category`, `search`, or `include_schemas` to filter |
 | `unifi_execute` | Call any tool by name (essential in lazy mode) |
-| `unifi_batch` | Run multiple tools in parallel |
-| `unifi_batch_status` | Check async batch job status |
+| `unifi_batch` | Run several tools as jobs: writes one at a time in submission order, reads concurrently up to a cap |
+| `unifi_batch_status` | Check job status: `queued` (with its `position` among the writes ahead), `running`, `done`, `error` or `cancelled` |
+| `unifi_batch_cancel` | Cancel jobs that are still `queued`; a running or finished job is reported, not cancelled |
 
-**Workflow:** Call `unifi_tool_index` to find the right tool, then `unifi_execute` to call it. For multiple independent queries, use `unifi_batch` — it's significantly faster than sequential calls.
+**Workflow:** Call `unifi_tool_index` to find the right tool, then `unifi_execute` to call it. For multiple independent queries, use `unifi_batch` — its reads run concurrently, so it's significantly faster than sequential calls. Confirmed writes run one at a time, in order, whichever way they are called.
 
 ## Safety Model
 
@@ -31,7 +63,7 @@ The server is "secure by default" because it controls real network infrastructur
 - **Disabled by default (high-risk):** networks, WLANs, devices, clients, routes, VPN servers
 - **Delete operations** — always disabled by default
 
-If a mutation fails with a permission error, tell the user the env var to set: `UNIFI_POLICY_NETWORK_<CATEGORY>_<ACTION>=true`
+If a mutation fails with a permission error, tell the user the env var to set: `UNIFI_POLICY_NETWORK_<CATEGORY>_<ACTION>=true`. Use the exact variable named in the error: `<CATEGORY>` is the server's config key (`CLIENT_GROUPS`, `FIREWALL_POLICIES`, `OON_POLICIES`), not the `permission_category` shorthand in `tools_manifest.json` (`client_group`, `firewall`, `oon_policy`), and a variable built from the shorthand is never read.
 
 **Confirmation flow** — every mutation uses preview-then-confirm:
 1. Default call → returns preview of what would change
@@ -41,52 +73,6 @@ Always preview first and show the user before confirming.
 
 ## Response Format
 
-All tools return: `{"success": true, "data": ...}`, `{"success": false, "error": "..."}`, or `{"success": true, "requires_confirmation": true, "preview": ...}`. Always check `success` first. Network/WLAN and VPN-state writes are read back after execution and also report `mutation_applied`, `partial_success`, `persisted_fields`, `unchanged_fields`, `dropped_fields`, `coerced_fields`, and actual post-write details. Already-satisfied no-op fields appear in `unchanged_fields` and do not make a failed write partially successful. A failed confirmed write is not necessarily a rollback; inspect those fields before retrying or compensating.
+All tools return: `{"success": true, "data": ...}`, `{"success": false, "error": "..."}`, or `{"success": true, "requires_confirmation": true, "preview": ...}`. Always check `success` first. Network/WLAN and VPN-state writes are read back after execution and also report `mutation_applied`, `partial_success`, `persisted_fields`, `unchanged_fields`, `dropped_fields`, `coerced_fields`, and actual post-write details. Already-satisfied no-op fields appear in `unchanged_fields` and do not make a failed write partially successful. A failed confirmed write is not necessarily a rollback; inspect those fields before retrying or compensating. A call refused because the controller is busy returns `success: false` and, for a confirmed write, `mutation_applied: false`: nothing was sent, so retry it after a short wait.
 
-**Redacted secrets:** Secret fields — WLAN passphrases (`x_passphrase`), VPN private/preshared keys, whole VPN config blobs (imported WireGuard/OpenVPN config files), and SNMP community strings — come back as `***REDACTED***` by default. Raw values are controlled by process policy (`UNIFI_NETWORK_REDACT_SENSITIVE_FIELDS=false` or global `UNIFI_REDACT_SENSITIVE_FIELDS=false`), not by tool arguments. On an update, send **only** the fields you are changing — to keep a secret unchanged, omit it; never echo `***REDACTED***` back, which is rejected so the placeholder can't overwrite the real secret.
-
-## Device Classification
-
-`unifi_list_devices` returns a `device_category` field that accurately classifies devices:
-- `ap` — real access points (excludes USP Smart Power strips that report as `uap` type)
-- `switch` — switches
-- `gateway` — UDM/USG gateways
-- `pdu` — smart power strips, UPS devices
-- `wan` — cable internet (UCI) devices
-
-Use `device_category` (not `type`) when counting or filtering devices. The `device_type` filter parameter uses this classification.
-
-Additional enriched fields: `upgradable` (bool), `connection_network` (VLAN name), `uplink` (topology), `load_avg_1`, `mem_pct`, `model_eol`.
-
-## Efficiency Tips
-
-- **Batch reads** — `unifi_batch` for parallel queries (biggest efficiency win)
-- **`unifi_lookup_by_ip`** — faster than listing all clients when you know the IP
-- **Use filters** — most list tools accept time range, type, and ID parameters
-- **`unifi_get_top_clients`** — fastest way to find bandwidth hogs
-- **`unifi_get_traffic_flows`** — query historical Insights > Flows records when the user asks who talked to what, which ports/protocols were used, or where traffic went
-- **Check health first** — `unifi_get_network_health` for quick "is everything OK?"
-- **Device counts** — use `device_category` field, not `type`, for accurate AP/switch/PDU counts
-
-## Authentication
-
-Username and password are **required** (local admin credentials, not Ubiquiti SSO). API key support exists but is **experimental** — limited to read-only operations and a subset of tools.
-
-To configure, run `/unifi-network:unifi-network-setup` or set env vars manually:
-```
-UNIFI_NETWORK_HOST=192.168.1.1
-UNIFI_NETWORK_USERNAME=admin
-UNIFI_NETWORK_PASSWORD=your-password
-```
-
-## Other UniFi Servers
-
-If the user also has cameras or door access control, other UniFi MCP plugins are available:
-- `unifi-protect` — security cameras, NVR, recordings, smart detections
-- `unifi-access` — door locks, credentials, visitors, access policies
-
-Cameras and access readers appear as network clients — use `unifi_lookup_by_ip` to cross-reference if troubleshooting connectivity for those devices.
-
-## Tool Reference
-
-For the complete list of all 189 tools organized by category with descriptions, tips, and common scenarios, read `references/network-tools.md`.
+**Redacted secrets:** Secret fields — WLAN passphrases (`x_passphrase`), VPN private/preshared keys, whole VPN config blobs (imported WireGuard/OpenVPN config files), SNMP community strings, SNMPv3 passwords, and device-SSH credentials — come back as `***REDACTED***` by default. Raw values are controlled by process policy (`UNIFI_NETWORK_REDACT_SENSITIVE_FIELDS=false` or global `UNIFI_REDACT_SENSITIVE_FIELDS=false`), not by tool arguments. On an update, send **only** the fields you are changing — to keep a secret unchanged, omit it; never echo `***REDACTED***` back, which is rejected so the placeholder can't overwrite the real secret.

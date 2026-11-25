@@ -1,10 +1,12 @@
 """Tests for CameraManager and camera tools."""
 
+import base64
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from uiprotect.data.types import PublicHdrMode
 
 from unifi_core.exceptions import UniFiNotFoundError
 from unifi_core.redaction import REDACTED
@@ -82,7 +84,7 @@ def _make_camera(**overrides):
     cam.last_seen = overrides.get("last_seen", datetime(2026, 3, 16, 12, 0, tzinfo=timezone.utc))
     cam.is_recording = overrides.get("is_recording", True)
     cam.firmware_version = overrides.get("firmware_version", "4.69.55")
-    cam.host = overrides.get("host", "192.168.1.100")
+    cam.host = overrides.get("host", "192.0.2.100")
     cam.mac = overrides.get("mac", "AA:BB:CC:DD:EE:01")
     cam.up_since = overrides.get("up_since", datetime(2026, 3, 15, tzinfo=timezone.utc))
     cam.uptime = overrides.get("uptime", timedelta(hours=36))
@@ -170,8 +172,8 @@ def _make_camera(**overrides):
     cam.get_rtsps_streams = AsyncMock(return_value=overrides.get("rtsps_streams", None))
     cam.get_ptz_presets = AsyncMock(return_value=overrides.get("ptz_presets", []))
     cam.set_ir_led_model = AsyncMock()
-    cam.set_hdr_mode = AsyncMock()
-    cam.set_mic_volume = AsyncMock()
+    cam.set_hdr_mode_public = AsyncMock()
+    cam.set_mic_volume_public = AsyncMock()
     cam.set_status_light = AsyncMock()
     cam.set_speaker_volume = AsyncMock()
     cam.set_name = AsyncMock()
@@ -188,7 +190,7 @@ def _make_camera(**overrides):
 
 def _make_nvr(**overrides):
     nvr = MagicMock()
-    nvr.host = overrides.get("host", "192.168.1.1")
+    nvr.host = overrides.get("host", "192.0.2.1")
     return nvr
 
 
@@ -203,7 +205,8 @@ def _make_bootstrap(cameras=None, nvr=None):
 def mock_cm():
     """Create a mock ProtectConnectionManager with a mocked client.bootstrap."""
     cm = MagicMock()
-    cm.host = "192.168.1.1"
+    cm.host = "192.0.2.1"
+    cm.validate_public_id_portability = AsyncMock()
     cam = _make_camera()
     cm.client.bootstrap = _make_bootstrap(cameras={"cam-001": cam})
     cm.client.api_request = AsyncMock(return_value={"success": True})
@@ -214,7 +217,8 @@ def mock_cm():
 def mock_cm_multiple_cameras():
     """CM with multiple cameras."""
     cm = MagicMock()
-    cm.host = "192.168.1.1"
+    cm.host = "192.0.2.1"
+    cm.validate_public_id_portability = AsyncMock()
     cam1 = _make_camera(id="cam-001", name="Front Door")
     cam2 = _make_camera(id="cam-002", name="Back Yard", is_recording=False, recording_mode=_FakeRecordingMode.NEVER)
     cam3 = _make_camera(id="cam-003", name="Garage", is_connected=False, state=_FakeStateType.DISCONNECTED)
@@ -277,7 +281,7 @@ class TestCameraManagerGetCamera:
         assert detail["id"] == "cam-001"
         assert detail["name"] == "Front Door"
         assert detail["firmware_version"] == "4.69.55"
-        assert detail["ip_address"] == "192.168.1.100"
+        assert detail["ip_address"] == "192.0.2.100"
         assert detail["mac"] == "AA:BB:CC:DD:EE:01"
         assert detail["mic_enabled"] is True
         assert detail["mic_volume"] == 100
@@ -459,7 +463,7 @@ class TestCameraManagerApplyCameraSettings:
         cam = mock_cm.client.bootstrap.cameras["cam-001"]
         result = await mgr.apply_camera_settings("cam-001", {"mic_volume": 50})
         assert "mic_volume=50" in result["applied"]
-        cam.set_mic_volume.assert_awaited_once_with(50)
+        cam.set_mic_volume_public.assert_awaited_once_with(50)
 
     @pytest.mark.asyncio
     async def test_apply_error_handling(self, mock_cm):
@@ -472,45 +476,32 @@ class TestCameraManagerApplyCameraSettings:
         assert "errors" in result
         assert any("API error" in e for e in result["errors"])
 
+    @pytest.mark.parametrize(
+        ("value", "applied", "controller_value"),
+        [
+            ("superHdr", "hdr_mode=always", PublicHdrMode.ON),
+            (False, "hdr_mode=off", "off"),
+            (True, "hdr_mode=auto", "auto"),
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_apply_hdr_superhdr(self, mock_cm):
+    async def test_apply_hdr_modes(self, mock_cm, value, applied, controller_value):
+        """Boolean False stays a regression case: the SDK requires the literal ``off``."""
         from unifi_core.protect.managers.camera_manager import CameraManager
 
         mgr = CameraManager(mock_cm)
         cam = mock_cm.client.bootstrap.cameras["cam-001"]
-        result = await mgr.apply_camera_settings("cam-001", {"hdr_mode": "superHdr"})
-        assert "hdr_mode=always" in result["applied"]
-        cam.set_hdr_mode.assert_awaited_once_with("always")
-
-    @pytest.mark.asyncio
-    async def test_apply_hdr_bool_false_turns_off(self, mock_cm):
-        # Regression: set_hdr_mode(False) does NOT turn HDR off because
-        # ``False == "off"`` is false; we must normalize to the "off" literal.
-        from unifi_core.protect.managers.camera_manager import CameraManager
-
-        mgr = CameraManager(mock_cm)
-        cam = mock_cm.client.bootstrap.cameras["cam-001"]
-        result = await mgr.apply_camera_settings("cam-001", {"hdr_mode": False})
-        assert "hdr_mode=off" in result["applied"]
-        cam.set_hdr_mode.assert_awaited_once_with("off")
-
-    @pytest.mark.asyncio
-    async def test_apply_hdr_bool_true_is_auto(self, mock_cm):
-        from unifi_core.protect.managers.camera_manager import CameraManager
-
-        mgr = CameraManager(mock_cm)
-        cam = mock_cm.client.bootstrap.cameras["cam-001"]
-        await mgr.apply_camera_settings("cam-001", {"hdr_mode": True})
-        cam.set_hdr_mode.assert_awaited_once_with("auto")
+        result = await mgr.apply_camera_settings("cam-001", {"hdr_mode": value})
+        assert applied in result["applied"]
+        cam.set_hdr_mode_public.assert_awaited_once_with(controller_value)
 
     @pytest.mark.asyncio
     async def test_apply_hdr_invalid_value(self, mock_cm):
         from unifi_core.protect.managers.camera_manager import CameraManager
 
         mgr = CameraManager(mock_cm)
-        result = await mgr.apply_camera_settings("cam-001", {"hdr_mode": "ultra"})
-        assert "errors" in result
-        assert any("Invalid hdr_mode" in e for e in result["errors"])
+        with pytest.raises(ValueError, match="Invalid hdr_mode"):
+            await mgr.apply_camera_settings("cam-001", {"hdr_mode": "ultra"})
 
 
 class TestNormalizeHdrMode:
@@ -808,11 +799,22 @@ class TestProtectGetCameraTool:
         from unifi_protect_mcp.tools.cameras import protect_get_camera
 
         mock_camera_manager.get_camera = AsyncMock(
-            return_value={"id": "cam-001", "name": "Front Door", "firmware_version": "4.69.55"}
+            return_value={
+                "id": "cam-001",
+                "name": "Front Door",
+                "firmware_version": "4.69.55",
+                "ip_address": "192.0.2.10",
+                "smart_detect_types": [],
+                "is_ptz": False,
+            }
         )
         result = await protect_get_camera("cam-001")
         assert result["success"] is True
         assert result["data"]["id"] == "cam-001"
+        assert result["data"]["firmware_version"] == "4.69.55"
+        assert result["data"]["host"] == "192.0.2.10"
+        assert result["data"]["smart_detect_types"] == []
+        assert result["data"]["is_ptz"] is False
 
     @pytest.mark.asyncio
     async def test_not_found(self, mock_camera_manager):
@@ -843,6 +845,7 @@ class TestProtectGetSnapshotTool:
         assert result["success"] is True
         assert "image_base64" in result["data"]
         assert result["data"]["content_type"] == "image/jpeg"
+        assert base64.b64decode(result["data"]["image_base64"]) == b"\xff\xd8JPEG"
 
     @pytest.mark.asyncio
     async def test_reference_url(self, mock_camera_manager):
@@ -850,8 +853,8 @@ class TestProtectGetSnapshotTool:
 
         result = await protect_get_snapshot("cam-001", include_image=False)
         assert result["success"] is True
-        assert "snapshot_url" in result["data"]
-        assert "cam-001" in result["data"]["snapshot_url"]
+        assert result["data"]["snapshot_url"] == "protect://cameras/cam-001/snapshot"
+        mock_camera_manager.get_snapshot.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_snapshot_error(self, mock_camera_manager):
@@ -1237,3 +1240,125 @@ class TestProtectRebootCameraTool:
         mock_camera_manager.reboot_camera = AsyncMock(side_effect=RuntimeError("failed"))
         result = await protect_reboot_camera("cam-001", confirm=False)
         assert result["success"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("applied", [[], ["name=new"]])
+async def test_settings_failure_is_not_success(mock_camera_manager, applied):
+    from unifi_protect_mcp.tools.cameras import protect_update_camera_settings
+
+    mock_camera_manager.update_camera_settings = AsyncMock(return_value={})
+    mock_camera_manager.apply_camera_settings = AsyncMock(
+        return_value={"applied": applied, "errors": ["setting failed"]}
+    )
+    result = await protect_update_camera_settings("device", {"mic_volume": 51}, confirm=True)
+    assert result["success"] is False
+    assert "setting failed" in result["error"]
+    assert result["data"]["applied"] == applied
+
+
+class TestProtectListCameraDetectionAreasTool:
+    @pytest.mark.asyncio
+    async def test_success(self, mock_camera_manager):
+        from unifi_protect_mcp.tools.cameras import protect_list_camera_detection_areas
+
+        payload = {
+            "camera_id": "cam-1",
+            "camera_name": "Front Door",
+            "areas": [{"id": "1", "name": "Driveway", "kind": "line", "object_types": ["person"], "direction": "AB"}],
+            "count": 1,
+        }
+        mock_camera_manager.list_camera_detection_areas = AsyncMock(return_value=payload)
+        result = await protect_list_camera_detection_areas("cam-1")
+        assert result == {"success": True, "data": payload}
+        mock_camera_manager.list_camera_detection_areas.assert_awaited_once_with("cam-1")
+
+    @pytest.mark.asyncio
+    async def test_not_found(self, mock_camera_manager):
+        from unifi_protect_mcp.tools.cameras import protect_list_camera_detection_areas
+
+        mock_camera_manager.list_camera_detection_areas = AsyncMock(side_effect=UniFiNotFoundError("camera", "nope"))
+        result = await protect_list_camera_detection_areas("nope")
+        assert result["success"] is False
+
+    @pytest.mark.asyncio
+    async def test_value_error_returns_the_plain_message(self, mock_camera_manager):
+        from unifi_protect_mcp.tools.cameras import protect_list_camera_detection_areas
+
+        mock_camera_manager.list_camera_detection_areas = AsyncMock(side_effect=ValueError("bad camera"))
+        result = await protect_list_camera_detection_areas("cam-1")
+        assert result == {"success": False, "error": "bad camera"}
+
+    @pytest.mark.asyncio
+    async def test_unexpected_error(self, mock_camera_manager):
+        from unifi_protect_mcp.tools.cameras import protect_list_camera_detection_areas
+
+        mock_camera_manager.list_camera_detection_areas = AsyncMock(side_effect=RuntimeError("boom"))
+        result = await protect_list_camera_detection_areas("cam-1")
+        assert result["success"] is False
+        assert "boom" in result["error"]
+
+
+class TestProtectRenameCameraDetectionAreaTool:
+    _preview = {
+        "camera_id": "cam-1",
+        "camera_name": "Front Door",
+        "kind": "line",
+        "area_id": "1",
+        "current_name": "Driveway",
+        "proposed_name": "Street",
+    }
+
+    @pytest.mark.asyncio
+    async def test_preview_does_not_apply(self, mock_camera_manager):
+        from unifi_protect_mcp.tools.cameras import protect_rename_camera_detection_area
+
+        mock_camera_manager.rename_camera_detection_area = AsyncMock(return_value=self._preview)
+        mock_camera_manager.apply_rename_camera_detection_area = AsyncMock()
+        result = await protect_rename_camera_detection_area("cam-1", "line", "1", "Street")
+        assert result["success"] is True
+        assert result["requires_confirmation"] is True
+        assert result["action"] == "rename"
+        assert result["preview"]["current"] == {"kind": "line", "area_id": "1", "name": "Driveway"}
+        assert result["preview"]["proposed"] == {"name": "Street"}
+        mock_camera_manager.apply_rename_camera_detection_area.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_confirm_applies(self, mock_camera_manager):
+        from unifi_protect_mcp.tools.cameras import protect_rename_camera_detection_area
+
+        applied = {**self._preview, "previous_name": "Driveway", "name": "Street", "changed": True, "verified": True}
+        mock_camera_manager.rename_camera_detection_area = AsyncMock(return_value=self._preview)
+        mock_camera_manager.apply_rename_camera_detection_area = AsyncMock(return_value=applied)
+        result = await protect_rename_camera_detection_area("cam-1", "line", "1", "Street", confirm=True)
+        assert result == {"success": True, "data": applied}
+        mock_camera_manager.apply_rename_camera_detection_area.assert_awaited_once_with("cam-1", "line", "1", "Street")
+
+    @pytest.mark.asyncio
+    async def test_invalid_kind_rejected_before_manager(self, mock_camera_manager):
+        from unifi_protect_mcp.tools.cameras import protect_rename_camera_detection_area
+
+        result = await protect_rename_camera_detection_area("cam-1", "motion_zone", "1", "Street")
+        assert result["success"] is False
+        assert "Invalid input" in result["error"]
+        mock_camera_manager.rename_camera_detection_area.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_refusal_is_reported(self, mock_camera_manager):
+        from unifi_protect_mcp.tools.cameras import protect_rename_camera_detection_area
+
+        mock_camera_manager.rename_camera_detection_area = AsyncMock(side_effect=ValueError("already named"))
+        result = await protect_rename_camera_detection_area("cam-1", "line", "1", "Street")
+        assert result == {"success": False, "error": "already named"}
+
+    @pytest.mark.asyncio
+    async def test_readback_mismatch_is_reported(self, mock_camera_manager):
+        from unifi_protect_mcp.tools.cameras import protect_rename_camera_detection_area
+
+        mock_camera_manager.rename_camera_detection_area = AsyncMock(return_value=self._preview)
+        mock_camera_manager.apply_rename_camera_detection_area = AsyncMock(
+            side_effect=RuntimeError("read-back differs: item 1 sensitivity")
+        )
+        result = await protect_rename_camera_detection_area("cam-1", "line", "1", "Street", confirm=True)
+        assert result["success"] is False
+        assert "sensitivity" in result["error"]

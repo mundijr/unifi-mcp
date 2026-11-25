@@ -5,10 +5,16 @@ unifi:
   port: ${oc.env:UNIFI_ACCESS_PORT,443}
   site: ${oc.env:UNIFI_ACCESS_SITE,default}
   verify_ssl: ${oc.env:UNIFI_ACCESS_VERIFY_SSL,false}
+  # SHA-256 of the certificate on the console's port; pins it and overrides verify_ssl.
+  # Prefer UNIFI_ACCESS_SSL_FINGERPRINT or UNIFI_SSL_FINGERPRINT.
+  ssl_fingerprint: ""
+  # The same for the developer API port, which presents a different certificate.
+  # Prefer UNIFI_ACCESS_API_SSL_FINGERPRINT.
+  api_ssl_fingerprint: ""
   api_key: ${oc.env:UNIFI_ACCESS_API_KEY,""}
 
 server:
-  host: ${oc.env:UNIFI_MCP_HOST,0.0.0.0}
+  host: ${oc.env:UNIFI_MCP_HOST,127.0.0.1}
   port: ${oc.env:UNIFI_MCP_PORT,3002}
   log_level: INFO
 
@@ -42,9 +48,12 @@ server:
   enabled_tools: ${oc.env:UNIFI_ENABLED_TOOLS,null}
 
   http:
-    enabled: ${oc.env:UNIFI_MCP_HTTP_ENABLED,true}
+    enabled: ${oc.env:UNIFI_MCP_HTTP_ENABLED,false}
     force: ${oc.env:UNIFI_MCP_HTTP_FORCE,false}
     transport: ${oc.env:UNIFI_MCP_HTTP_TRANSPORT,streamable-http}
+    # Bearer token every HTTP request must carry; empty leaves HTTP unauthenticated.
+    # UNIFI_<SERVER>_MCP_HTTP_AUTH_TOKEN and the _FILE/_COMMAND spellings take precedence.
+    auth_token: ${oc.env:UNIFI_MCP_HTTP_AUTH_TOKEN,""}
   diagnostics:
     enabled: ${oc.env:UNIFI_MCP_DIAGNOSTICS,false}
     log_tool_args: ${oc.env:UNIFI_MCP_DIAG_LOG_TOOL_ARGS,true}
@@ -65,6 +74,7 @@ access:
 
 # Permissions are controlled via environment variables:
 #   UNIFI_TOOL_PERMISSION_MODE=confirm|bypass (default: confirm)
+#   UNIFI_REQUIRE_PREVIEW_TOKEN=true|false (default: false; confirm=true needs the preview's token)
 #   UNIFI_POLICY_<ACTION>=true|false (global policy gates)
 #   UNIFI_POLICY_<SERVER>_<ACTION>=true|false (per-server)
 #   UNIFI_POLICY_<SERVER>_<CATEGORY>_<ACTION>=true|false (per-category)

@@ -64,29 +64,7 @@ class TestBackupTools:
 
         assert result is None
 
-    @pytest.mark.asyncio
-    async def test_create_backup_handles_error(self, system_manager, mock_connection):
-        """Test create_backup returns None on error."""
-        mock_connection.request.side_effect = Exception("Connection failed")
-
-        with pytest.raises(Exception):
-            await system_manager.create_backup()
-
     # ---- List Backups ----
-
-    @pytest.mark.asyncio
-    async def test_list_backups_returns_list(self, system_manager, mock_connection):
-        """Test list_backups returns list of backup dicts."""
-        backups = [
-            {"filename": "autobackup_1.unf", "datetime": "2026-03-28", "size": 28000000},
-            {"filename": "autobackup_2.unf", "datetime": "2026-03-27", "size": 27500000},
-        ]
-        mock_connection.request.return_value = backups
-
-        result = await system_manager.list_backups()
-
-        assert len(result) == 2
-        assert result[0]["filename"] == "autobackup_1.unf"
 
     @pytest.mark.asyncio
     async def test_list_backups_handles_dict_response(self, system_manager, mock_connection):
@@ -96,14 +74,6 @@ class TestBackupTools:
         result = await system_manager.list_backups()
 
         assert len(result) == 1
-
-    @pytest.mark.asyncio
-    async def test_list_backups_handles_error(self, system_manager, mock_connection):
-        """Test list_backups returns empty list on error."""
-        mock_connection.request.side_effect = Exception("Connection failed")
-
-        with pytest.raises(Exception):
-            await system_manager.list_backups()
 
     # ---- Delete Backup ----
 
@@ -120,14 +90,6 @@ class TestBackupTools:
         assert api_req.path == "/cmd/backup"
         assert api_req.data["cmd"] == "delete-backup"
         assert api_req.data["filename"] == "autobackup_1.unf"
-
-    @pytest.mark.asyncio
-    async def test_delete_backup_handles_error(self, system_manager, mock_connection):
-        """Test delete_backup returns False on error."""
-        mock_connection.request.side_effect = Exception("Failed")
-
-        with pytest.raises(Exception):
-            await system_manager.delete_backup("nonexistent.unf")
 
     # ---- Auto-Backup Settings ----
 
@@ -179,27 +141,74 @@ class TestBackupTools:
         assert result is True
 
     @pytest.mark.asyncio
-    async def test_update_autobackup_settings_error(self, system_manager, mock_connection):
-        """Test update_autobackup_settings returns False on error."""
-        mock_connection.request.side_effect = Exception("Failed")
+    @pytest.mark.parametrize(
+        "method, args",
+        [
+            ("create_backup", ()),
+            ("list_backups", ()),
+            ("delete_backup", ("nonexistent.unf",)),
+            ("update_autobackup_settings", ({"autobackup_enabled": True},)),
+        ],
+    )
+    async def test_controller_errors_propagate(self, system_manager, mock_connection, method, args):
+        mock_connection.request.side_effect = Exception("Connection failed")
 
         with pytest.raises(Exception):
-            await system_manager.update_autobackup_settings({"autobackup_enabled": True})
+            await getattr(system_manager, method)(*args)
 
     # ---- API Path Verification ----
 
     @pytest.mark.asyncio
     async def test_list_backups_uses_correct_path(self, system_manager, mock_connection):
-        """Test list_backups uses POST /cmd/backup with list-backups command."""
-        mock_connection.request.return_value = []
+        """Test list_backups uses POST /cmd/backup with list-backups command and returns the backups."""
+        mock_connection.request.return_value = [
+            {"filename": "autobackup_1.unf", "datetime": "2026-03-28", "size": 28000000},
+            {"filename": "autobackup_2.unf", "datetime": "2026-03-27", "size": 27500000},
+        ]
 
-        await system_manager.list_backups()
+        result = await system_manager.list_backups()
 
-        call_args = mock_connection.request.call_args
-        api_req = call_args[0][0]
+        assert len(result) == 2
+        assert result[0]["filename"] == "autobackup_1.unf"
+        api_req = mock_connection.request.call_args[0][0]
         assert api_req.path == "/cmd/backup"
         assert api_req.method == "post"
         assert api_req.data["cmd"] == "list-backups"
+
+
+class TestAutoBackupTools:
+    """Tests for the auto-backup update preview."""
+
+    @pytest.mark.asyncio
+    async def test_update_autobackup_settings_preview_shows_current_values(self, monkeypatch):
+        """The preview must diff against the live settings, not against an empty dict."""
+        from unifi_network_mcp.tools import system
+
+        mock_mgr = MagicMock()
+        mock_mgr._connection.site = "default"
+        mock_mgr.get_autobackup_settings = AsyncMock(
+            return_value={
+                "autobackup_enabled": True,
+                "autobackup_cron_expr": "0 2 * * *",
+                "autobackup_days": 30,
+                "autobackup_max_files": 10,
+                "autobackup_timezone": "America/Denver",
+                "autobackup_cloud_enabled": False,
+            }
+        )
+        monkeypatch.setattr(system, "system_manager", mock_mgr)
+
+        result = await system.update_autobackup_settings(
+            update_data={"autobackup_max_files": 5, "autobackup_cron_expr": "30 0 * * 0"},
+            confirm=False,
+        )
+
+        assert result["success"] is True
+        assert result["requires_confirmation"] is True
+        assert result["preview"]["current"]["autobackup_max_files"] == 10
+        assert result["preview"]["current"]["autobackup_cron_expr"] == "0 2 * * *"
+        assert result["preview"]["proposed"]["autobackup_max_files"] == 5
+        assert result["preview"]["proposed"]["autobackup_cron_expr"] == "30 0 * * 0"
 
 
 class TestSnmpTools:
@@ -266,3 +275,308 @@ class TestSnmpTools:
 
         assert result["success"] is True
         assert result["snmp_settings"]["community"] == REDACTED
+
+
+class TestSnmpV3Tools:
+    """SNMPv3 is a second service on the same record; the tools must show it
+    and set it, and the v3 password must never come back in clear."""
+
+    RECORD = [
+        {"enabled": True, "community": "public", "enabledV3": True, "username": "monitor", "x_password": "v3-secret"}
+    ]
+
+    def _manager(self, monkeypatch, *, update_ok=True):
+        from unifi_network_mcp.tools import system
+
+        mgr = MagicMock()
+        mgr._connection.site = "default"
+        mgr.get_settings = AsyncMock(return_value=self.RECORD)
+        mgr.update_settings = AsyncMock(return_value=update_ok)
+        monkeypatch.setattr(system, "system_manager", mgr)
+        return system, mgr
+
+    @pytest.mark.asyncio
+    async def test_get_surfaces_v3_and_redacts_the_password(self, monkeypatch):
+        system, _ = self._manager(monkeypatch)
+
+        result = await system.get_snmp_settings()
+
+        settings = result["snmp_settings"]
+        assert settings["enabled_v3"] is True
+        assert settings["username"] == "monitor"
+        assert settings["x_password"] == REDACTED
+        assert "v3-secret" not in repr(result)
+
+    @pytest.mark.asyncio
+    async def test_get_policy_disabled_returns_raw_password(self, monkeypatch):
+        system, _ = self._manager(monkeypatch)
+        monkeypatch.setenv("UNIFI_NETWORK_REDACT_SENSITIVE_FIELDS", "false")
+
+        result = await system.get_snmp_settings()
+
+        assert result["snmp_settings"]["x_password"] == "v3-secret"
+
+    @pytest.mark.asyncio
+    async def test_preview_shows_current_v3_state_and_redacts_both_passwords(self, monkeypatch):
+        system, _ = self._manager(monkeypatch)
+
+        result = await system.update_snmp_settings(enabled_v3=False, username="ro", x_password="new", confirm=False)
+
+        assert result["requires_confirmation"] is True
+        assert result["preview"]["current"]["enabled_v3"] is True
+        assert result["preview"]["current"]["x_password"] == REDACTED
+        assert result["preview"]["proposed"] == {"enabled_v3": False, "username": "ro", "x_password": REDACTED}
+        assert "new" not in repr(result["preview"]) and "v3-secret" not in repr(result)
+
+    @pytest.mark.asyncio
+    async def test_preview_policy_disabled_shows_the_proposed_password(self, monkeypatch):
+        system, _ = self._manager(monkeypatch)
+        monkeypatch.setenv("UNIFI_NETWORK_REDACT_SENSITIVE_FIELDS", "false")
+
+        result = await system.update_snmp_settings(x_password="new", confirm=False)
+
+        assert result["preview"]["proposed"]["x_password"] == "new"
+
+    @pytest.mark.asyncio
+    async def test_confirm_sends_controller_keys_and_echoes_model_keys(self, monkeypatch):
+        system, mgr = self._manager(monkeypatch)
+
+        result = await system.update_snmp_settings(enabled_v3=True, username="ro", x_password="new", confirm=True)
+
+        mgr.update_settings.assert_awaited_once_with("snmp", {"enabledV3": True, "username": "ro", "x_password": "new"})
+        assert result["success"] is True
+        assert result["snmp_settings"] == {"enabled_v3": True, "username": "ro", "x_password": REDACTED}
+
+    @pytest.mark.asyncio
+    async def test_no_fields_is_rejected(self, monkeypatch):
+        system, mgr = self._manager(monkeypatch)
+
+        result = await system.update_snmp_settings(confirm=True)
+
+        assert result["success"] is False
+        mgr.update_settings.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_controller_error_text_is_not_echoed_or_logged(self, monkeypatch, caplog):
+        """The PUT body carries a password; a controller validation error can
+        quote the document it rejected."""
+        import logging
+
+        system, mgr = self._manager(monkeypatch)
+        mgr.update_settings = AsyncMock(side_effect=RuntimeError("invalid document: x_password=hunter2"))
+
+        with caplog.at_level(logging.DEBUG, logger="unifi-network-mcp"):
+            result = await system.update_snmp_settings(x_password="hunter2", confirm=True)
+
+        assert result["success"] is False
+        assert "hunter2" not in result["error"]
+        assert "RuntimeError" in result["error"]
+        errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert errors and "hunter2" not in caplog.text
+        assert all(r.exc_info is None for r in caplog.records)
+
+    @pytest.mark.asyncio
+    async def test_controller_error_code_is_reported(self, monkeypatch):
+        """A controller api.err.* answer is the actionable part; the body (which
+        can quote the rejected document) is not."""
+        from aiounifi.errors import AiounifiException
+
+        system, mgr = self._manager(monkeypatch)
+        mgr.update_settings = AsyncMock(
+            side_effect=AiounifiException(
+                {"meta": {"rc": "error", "msg": "api.err.InvalidPayload"}, "data": [{"x_password": "hunter2"}]}
+            )
+        )
+
+        result = await system.update_snmp_settings(x_password="hunter2", confirm=True)
+
+        assert result["error"] == "Failed to update SNMP settings: api.err.InvalidPayload"
+
+    @pytest.mark.asyncio
+    async def test_preview_failure_leaks_nothing(self, monkeypatch, caplog):
+        import logging
+
+        system, mgr = self._manager(monkeypatch)
+        mgr.get_settings = AsyncMock(side_effect=RuntimeError("bad doc x_password=v3-secret"))
+
+        with caplog.at_level(logging.DEBUG, logger="unifi-network-mcp"):
+            result = await system.update_snmp_settings(x_password="new", confirm=False)
+
+        assert result["success"] is False
+        assert "RuntimeError" in result["error"] and "v3-secret" not in result["error"]
+        errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert errors and "v3-secret" not in caplog.text
+        assert all(r.exc_info is None for r in caplog.records)
+
+    @pytest.mark.asyncio
+    async def test_get_failure_leaks_nothing(self, monkeypatch, caplog):
+        """A non-string password from the controller makes pydantic quote the
+        input value; the getter must not echo or log it."""
+        import logging
+
+        system, mgr = self._manager(monkeypatch)
+        mgr.get_settings = AsyncMock(return_value=[{"enabled": True, "x_password": {"v": "hunter2"}}])
+
+        with caplog.at_level(logging.DEBUG, logger="unifi-network-mcp"):
+            result = await system.get_snmp_settings()
+
+        assert result["success"] is False
+        assert "ValidationError" in result["error"] and "hunter2" not in result["error"]
+        errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert errors and "hunter2" not in caplog.text
+        assert all(r.exc_info is None for r in caplog.records)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "kwargs, payload",
+        [
+            pytest.param({"enabled_v3": False}, {"enabledV3": False}, id="v3-off-does-not-require-v1-state"),
+            pytest.param({"enabled": False}, {"enabled": False}, id="enabled-false-alone-is-sent"),
+        ],
+    )
+    async def test_single_flag_update_sends_only_that_key(self, monkeypatch, kwargs, payload):
+        system, mgr = self._manager(monkeypatch)
+
+        result = await system.update_snmp_settings(confirm=True, **kwargs)
+
+        mgr.update_settings.assert_awaited_once_with("snmp", payload)
+        assert result["success"] is True
+
+    @pytest.mark.asyncio
+    async def test_mixed_v1_and_v3_update(self, monkeypatch):
+        system, mgr = self._manager(monkeypatch)
+
+        result = await system.update_snmp_settings(
+            enabled=False, community="c", enabled_v3=True, x_password="p", confirm=True
+        )
+
+        mgr.update_settings.assert_awaited_once_with(
+            "snmp", {"enabled": False, "community": "c", "enabledV3": True, "x_password": "p"}
+        )
+        assert result["snmp_settings"]["community"] == REDACTED
+        assert result["snmp_settings"]["x_password"] == REDACTED
+
+    @pytest.mark.asyncio
+    async def test_controller_rejecting_the_write_is_reported(self, monkeypatch):
+        system, _ = self._manager(monkeypatch, update_ok=False)
+
+        result = await system.update_snmp_settings(enabled_v3=True, confirm=True)
+
+        assert result == {"success": False, "error": "Failed to update SNMP settings."}
+
+
+class TestMgmtTools:
+    RECORD = [
+        {
+            "_id": "m1",
+            "key": "mgmt",
+            "x_ssh_enabled": True,
+            "x_ssh_username": "ubnt",
+            "x_ssh_auth_password_enabled": True,
+            "x_ssh_password": "clear",
+            "x_ssh_sha512passwd": "$6$hash",
+            "x_ssh_keys": [{"name": "laptop", "type": "ssh-ed25519", "key": "AAAA"}],
+            "x_ssh_bcrypt_passwd": "$2y$unknown-spelling",
+            "debug_tools_enabled": False,
+            "auto_upgrade": True,
+            "auto_upgrade_hour": 3,
+            "x_api_token": "tok-3f9a",
+            "x_mgmt_key": "0123456789abcdef",
+        }
+    ]
+    SECRETS = ("$6$hash", "0123456789abcdef", "tok-3f9a", "clear", "$2y$unknown-spelling", "AAAA", "laptop")
+
+    def _manager(self, monkeypatch, *, record=None, error=None):
+        from unifi_network_mcp.tools import system
+
+        mgr = MagicMock()
+        mgr._connection.site = "default"
+        mgr.get_settings = AsyncMock(return_value=self.RECORD if record is None else record, side_effect=error)
+        monkeypatch.setattr(system, "system_manager", mgr)
+        return system, mgr
+
+    @pytest.mark.asyncio
+    async def test_get_reports_posture_and_presence_only(self, monkeypatch):
+        system, _ = self._manager(monkeypatch)
+
+        result = await system.get_mgmt_settings()
+
+        settings = result["mgmt_settings"]
+        assert result["success"] is True
+        assert settings["x_ssh_enabled"] is True
+        assert settings["x_ssh_username"] == "ubnt"
+        assert settings["x_ssh_auth_password_enabled"] is True
+        assert settings["ssh_keys_present"] is True and settings["ssh_keys_count"] == 1
+        assert settings["ssh_password_set"] is True and settings["ssh_password_hash_set"] is True
+        assert settings["mgmt_key_set"] is True and settings["api_token_set"] is True
+        assert settings["auto_upgrade_hour"] == 3
+        for secret in self.SECRETS:
+            assert secret not in repr(result)
+
+    @pytest.mark.asyncio
+    async def test_get_without_keys_reports_absent_and_zero(self, monkeypatch):
+        record = [{"_id": "m1", "key": "mgmt", "x_ssh_enabled": False, "x_ssh_keys": []}]
+        system, _ = self._manager(monkeypatch, record=record)
+
+        settings = (await system.get_mgmt_settings())["mgmt_settings"]
+
+        assert settings["ssh_keys_present"] is False and settings["ssh_keys_count"] == 0
+        assert settings["ssh_password_set"] is False and settings["mgmt_key_set"] is False
+
+    @pytest.mark.asyncio
+    async def test_get_failure_is_reported(self, monkeypatch):
+        system, _ = self._manager(monkeypatch, error=RuntimeError("controller unreachable"))
+
+        result = await system.get_mgmt_settings()
+
+        assert result["success"] is False
+        assert result["error"] == "Failed to get management settings: controller unreachable"
+
+
+class TestAutoBackupErrors:
+    """A failed auto-backup read says why, through the real transport."""
+
+    @staticmethod
+    def _system_manager(error):
+        from unifi_core.network.managers.connection_manager import ConnectionManager
+        from unifi_core.network.managers.system_manager import SystemManager
+
+        class _Session:
+            closed = False
+
+            async def close(self):
+                return None
+
+        controller = MagicMock()
+        controller.connectivity.config.session = _Session()
+        controller.connectivity.is_unifi_os = True
+
+        async def _request(_api_request):
+            raise error
+
+        controller.request = _request
+        connection = ConnectionManager("controller-host-sentinel.example", "admin", "secret")
+        connection.controller = controller
+        connection._aiohttp_session = controller.connectivity.config.session
+        connection._initialized = True
+        return SystemManager(connection)
+
+    @pytest.mark.asyncio
+    async def test_permission_failure_is_distinguishable_from_an_outage(self, monkeypatch):
+        from aiounifi.errors import Forbidden
+
+        from unifi_network_mcp.tools import system
+
+        url = "https://controller-host-sentinel.example:443/proxy/network/api/s/default/get/setting/super_mgmt"
+        monkeypatch.setattr(
+            system, "system_manager", self._system_manager(Forbidden(f"Call {url} received 403 Forbidden"))
+        )
+
+        result = await system.get_autobackup_settings()
+
+        assert result["success"] is False
+        assert result["error"].startswith(
+            "Failed to get auto-backup settings: Controller settings request failed (Forbidden, HTTP 403)."
+        )
+        assert "Full Admin" in result["error"]
+        assert "controller-host-sentinel" not in result["error"]

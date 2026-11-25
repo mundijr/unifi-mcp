@@ -28,12 +28,33 @@ def _get(obj: Any, *keys: str, default: Any = None) -> Any:
     return default
 
 
+@strawberry.type(description="A recurring WLAN schedule window.")
+class WlanScheduleWindow:
+    duration_minutes: int
+    name: str | None
+    start_days_of_week: list[str]
+    start_hour: int
+    start_minute: int
+
+    @classmethod
+    def from_manager_output(cls, obj: Any) -> "WlanScheduleWindow":
+        raw = getattr(obj, "raw", obj if isinstance(obj, dict) else {})
+        days = raw.get("start_days_of_week") or []
+        return cls(
+            duration_minutes=raw.get("duration_minutes", 0),
+            name=raw.get("name"),
+            start_days_of_week=list(days) if isinstance(days, list) else [],
+            start_hour=raw.get("start_hour", 0),
+            start_minute=raw.get("start_minute", 0),
+        )
+
+
 @strawberry.type(description="A UniFi WLAN/SSID configuration.")
 class Wlan:
     id: strawberry.ID | None
     name: str | None
     setting_preference: str | None
-    enabled: bool
+    enabled: bool | None
     security: str | None
     network_id: str | None
     hide_ssid: bool | None
@@ -55,6 +76,9 @@ class Wlan:
     mac_filter_policy: str | None
     mac_filter_list: list[str] | None
     schedule_enabled: bool | None
+    schedule_reversed: bool | None
+    schedule: list[str] | None
+    schedule_with_duration: list[WlanScheduleWindow] | None
     l2_isolation: bool | None
     wlan_band: str | None
     multicast_enhance_enabled: bool | None
@@ -73,6 +97,16 @@ class Wlan:
     ap_group_ids: list[str] | None
     ap_group_mode: str | None
 
+    source_api: str | None = None
+    integration_id: strawberry.ID | None = strawberry.field(
+        default=None,
+        description=(
+            "Public Integration inventory UUID, not a legacy resource ID. "
+            "These IDs are scoped to the Integration inventory tool family — "
+            "do not pass them to legacy resource tools."
+        ),
+    )
+
     @classmethod
     def render_hint(cls, kind: str) -> dict:
         return {
@@ -85,11 +119,14 @@ class Wlan:
     @classmethod
     def from_manager_output(cls, obj: Any, *, redact_sensitive: bool = True) -> "Wlan":
         raw = getattr(obj, "raw", obj if isinstance(obj, dict) else {})
+        schedule_windows = raw.get("schedule_with_duration")
         return cls(
+            source_api=raw.get("source_api"),
+            integration_id=raw.get("integration_id"),
             id=raw.get("_id") or raw.get("id"),
             name=raw.get("name"),
             setting_preference=raw.get("setting_preference"),
-            enabled=bool(raw.get("enabled", False)),
+            enabled=raw.get("enabled") if raw.get("source_api") == "integration" else bool(raw.get("enabled", False)),
             security=raw.get("security"),
             network_id=raw.get("networkconf_id") or raw.get("network_id"),
             hide_ssid=raw.get("hide_ssid"),
@@ -110,6 +147,13 @@ class Wlan:
             mac_filter_policy=raw.get("mac_filter_policy"),
             mac_filter_list=raw.get("mac_filter_list"),
             schedule_enabled=raw.get("schedule_enabled"),
+            schedule_reversed=raw.get("schedule_reversed"),
+            schedule=raw.get("schedule"),
+            schedule_with_duration=(
+                [WlanScheduleWindow.from_manager_output(window) for window in schedule_windows]
+                if isinstance(schedule_windows, list)
+                else None
+            ),
             l2_isolation=raw.get("l2_isolation"),
             wlan_band=raw.get("wlan_band"),
             multicast_enhance_enabled=raw.get("mcastenhance_enabled"),
@@ -130,4 +174,8 @@ class Wlan:
         )
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        out = asdict(self)
+        if self.source_api is None:
+            out.pop("source_api", None)
+            out.pop("integration_id", None)
+        return out

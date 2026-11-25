@@ -25,8 +25,9 @@ logger = logging.getLogger(__name__)
 
 @server.tool(
     name="unifi_list_qos_rules",
+    auth="either",
     description="List all QoS rules on the Unifi Network controller for the current site.",
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def list_qos_rules() -> Dict[str, Any]:
     """Lists all Quality of Service (QoS) rules configured for the current UniFi site.
@@ -74,8 +75,9 @@ async def list_qos_rules() -> Dict[str, Any]:
 
 @server.tool(
     name="unifi_get_qos_rule_details",
+    auth="either",
     description="Get details for a specific QoS rule by ID.",
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def get_qos_rule_details(
     rule_id: Annotated[str, Field(description="Unique identifier (_id) of the QoS rule (from unifi_list_qos_rules)")],
@@ -492,11 +494,11 @@ async def create_simple_qos_rule(
 
     # --- Step 3: preview or commit -----------------------------------------
     if not confirm:
-        return {
-            "success": True,
-            "preview": payload,
-            "message": "Set confirm=true to apply.",
-        }
+        return create_preview(
+            resource_type="qos_rule",
+            resource_data=payload,
+            resource_name=r.name,
+        )
 
     created = await qos_manager.create_qos_rule(payload)
     if created is None or not isinstance(created, dict):

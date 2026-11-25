@@ -27,7 +27,10 @@ from dataclasses import asdict
 from typing import Any
 
 import strawberry
+from unifi_core.network.models.system import mgmt_from_controller, snmp_from_controller
 from unifi_core.redaction import redact_value
+
+from unifi_api.graphql.scalars import BigInt
 
 
 def _get(obj: Any, *keys: str, default: Any = None) -> Any:
@@ -136,6 +139,9 @@ class SystemInfo:
     uptime: int | None
     num_devices: int | None
     num_clients: int | None
+    update_available: bool | None
+    cpu_percent: float | None
+    memory_percent: float | None
     _was_dict: strawberry.Private[bool] = True
 
     @classmethod
@@ -152,6 +158,9 @@ class SystemInfo:
                 uptime=None,
                 num_devices=None,
                 num_clients=None,
+                update_available=None,
+                cpu_percent=None,
+                memory_percent=None,
                 _was_dict=False,
             )
         return cls(
@@ -161,6 +170,9 @@ class SystemInfo:
             uptime=_get(obj, "uptime"),
             num_devices=_get(obj, "num_devices"),
             num_clients=_get(obj, "num_clients"),
+            update_available=_get(obj, "update_available"),
+            cpu_percent=_get(obj, "cpu_percent"),
+            memory_percent=_get(obj, "memory_percent"),
             _was_dict=True,
         )
 
@@ -179,8 +191,18 @@ class NetworkHealth:
     num_user: int | None
     num_guest: int | None
     num_iot: int | None
-    rx_bytes: int | None
-    tx_bytes: int | None
+    rx_bytes: BigInt | None = strawberry.field(
+        description="Cumulative bytes received on this subsystem, when the controller sends a counter."
+    )
+    tx_bytes: BigInt | None = strawberry.field(
+        description="Cumulative bytes transmitted on this subsystem, when the controller sends a counter."
+    )
+    rx_bytes_per_sec: float | None = strawberry.field(
+        description="Current receive rate on this subsystem in bytes per second (not a total)."
+    )
+    tx_bytes_per_sec: float | None = strawberry.field(
+        description="Current transmit rate on this subsystem in bytes per second (not a total)."
+    )
     _was_dict: strawberry.Private[bool] = True
 
     @classmethod
@@ -192,8 +214,8 @@ class NetworkHealth:
                 "subsystem",
                 "status",
                 "num_user",
-                "rx_bytes",
-                "tx_bytes",
+                "rx_bytes_per_sec",
+                "tx_bytes_per_sec",
             ],
         }
 
@@ -208,6 +230,8 @@ class NetworkHealth:
                 num_iot=None,
                 rx_bytes=None,
                 tx_bytes=None,
+                rx_bytes_per_sec=None,
+                tx_bytes_per_sec=None,
                 _was_dict=False,
             )
         return cls(
@@ -216,8 +240,10 @@ class NetworkHealth:
             num_user=_get(record, "num_user"),
             num_guest=_get(record, "num_guest"),
             num_iot=_get(record, "num_iot"),
-            rx_bytes=_get(record, "rx_bytes-r", "rx_bytes"),
-            tx_bytes=_get(record, "tx_bytes-r", "tx_bytes"),
+            rx_bytes=_get(record, "rx_bytes"),
+            tx_bytes=_get(record, "tx_bytes"),
+            rx_bytes_per_sec=_get(record, "rx_bytes-r"),
+            tx_bytes_per_sec=_get(record, "tx_bytes-r"),
             _was_dict=True,
         )
 
@@ -290,6 +316,9 @@ class SiteSettings:
 class SnmpSettings:
     enabled: bool
     community: str | None
+    enabled_v3: bool | None
+    username: str | None
+    x_password: str | None
     port: int | None
     version: str | None
     _had_payload: strawberry.Private[bool] = True
@@ -308,15 +337,24 @@ class SnmpSettings:
             return cls(
                 enabled=False,
                 community=None,
+                enabled_v3=None,
+                username=None,
+                x_password=None,
                 port=None,
                 version=None,
                 _had_payload=False,
             )
+        # Non-secret fields come from the core converter (one parser, one
+        # alias table); the two secrets are redacted here, at the boundary.
+        core = snmp_from_controller(obj)
         return cls(
             enabled=bool(obj.get("enabled", False)),
             community=redact_value("community", _get(obj, "community", default=""), redact_sensitive=redact_sensitive),
-            port=_get(obj, "port"),
-            version=_get(obj, "version"),
+            enabled_v3=core.enabled_v3,
+            username=core.username,
+            x_password=redact_value("x_password", core.x_password, redact_sensitive=redact_sensitive),
+            port=core.port,
+            version=core.version,
             _had_payload=True,
         )
 
@@ -328,9 +366,54 @@ class SnmpSettings:
         return d
 
 
-@strawberry.type(description="Wrapper for event-type prefix descriptors.")
+@strawberry.type(
+    description="Read-only device management (mgmt) posture: device SSH state, key and credential presence. "
+    "No credential, hash or key material is ever returned."
+)
+class MgmtSettings:
+    x_ssh_enabled: bool | None
+    x_ssh_username: str | None
+    x_ssh_auth_password_enabled: bool | None
+    x_ssh_bind_wildcard: bool | None
+    ssh_keys_present: bool | None
+    ssh_keys_count: int | None
+    ssh_password_set: bool | None
+    ssh_password_hash_set: bool | None
+    mgmt_key_set: bool | None
+    api_token_set: bool | None
+    debug_tools_enabled: bool | None
+    auto_upgrade: bool | None
+    auto_upgrade_hour: int | None
+    advanced_feature_enabled: bool | None
+    unifi_idp_enabled: bool | None
+    wifiman_enabled: bool | None
+    _had_payload: strawberry.Private[bool] = True
+
+    @classmethod
+    def render_hint(cls, kind: str) -> dict:
+        return {"kind": kind}
+
+    @classmethod
+    def from_manager_output(cls, obj: Any, *, redact_sensitive: bool = True) -> "MgmtSettings":
+        """The core converter is the allowlist: every credential and the key list
+        become presence flags, so ``redact_sensitive`` has nothing to hide. It is
+        accepted because the presence flags carry secret-shaped names and the
+        typed-projection contract (test_redaction_contract) requires the flag on
+        such types; the policy-gated action path passes it by reflection."""
+        had_payload = isinstance(obj, dict) or (isinstance(obj, list) and bool(obj) and isinstance(obj[0], dict))
+        return cls(**mgmt_from_controller(obj).model_dump(), _had_payload=had_payload)
+
+    def to_dict(self) -> dict:
+        if not self._had_payload:
+            return {}
+        d = asdict(self)
+        d.pop("_had_payload", None)
+        return d
+
+
+@strawberry.type(description="Wrapper for exact event-key descriptors.")
 class EventTypes:
-    # The catalog of event-type prefixes is unstructured (varies by
+    # The catalog of observed event keys is unstructured (varies by
     # firmware), so each descriptor passes through as a plain dict.
     # Exposed as a ``JSON`` scalar on the GraphQL surface so the
     # heterogeneous payload survives without an enumerated sub-type.
@@ -415,9 +498,25 @@ class AutoBackupSettings:
 class TopClient:
     mac: str | None
     hostname: str | None
-    tx_bytes: int | None
-    rx_bytes: int | None
-    total_bytes: int | None
+    tx_bytes: BigInt | None = strawberry.field(
+        description="Bytes the network transmitted to this client (the client's download)."
+    )
+    rx_bytes: BigInt | None = strawberry.field(
+        description="Bytes the network received from this client (the client's upload)."
+    )
+    upload_bytes: BigInt | None = strawberry.field(
+        description="Bytes uploaded by this client (same value as rx_bytes)."
+    )
+    download_bytes: BigInt | None = strawberry.field(
+        description="Bytes downloaded by this client (same value as tx_bytes)."
+    )
+    total_bytes: BigInt | None
+    source: str | None = strawberry.field(
+        description=(
+            "'report' when summed over the requested window; 'live_counters' when cumulative "
+            "since association and not scoped to the window."
+        )
+    )
     _was_dict: strawberry.Private[bool] = True
 
     @classmethod
@@ -437,7 +536,10 @@ class TopClient:
                 hostname=None,
                 tx_bytes=None,
                 rx_bytes=None,
+                upload_bytes=None,
+                download_bytes=None,
                 total_bytes=None,
+                source=None,
                 _was_dict=False,
             )
         return cls(
@@ -445,7 +547,10 @@ class TopClient:
             hostname=_get(record, "name", "hostname"),
             tx_bytes=_get(record, "tx_bytes"),
             rx_bytes=_get(record, "rx_bytes"),
+            upload_bytes=_get(record, "upload_bytes"),
+            download_bytes=_get(record, "download_bytes"),
             total_bytes=_get(record, "total_bytes", "bytes"),
+            source=_get(record, "source"),
             _was_dict=True,
         )
 
@@ -459,10 +564,14 @@ class TopClient:
 
 @strawberry.type(description="A speedtest result entry.")
 class SpeedtestResult:
-    timestamp: int | None
+    timestamp: BigInt | None = strawberry.field(description="When the test ran, in epoch milliseconds.")
     download_mbps: float | None
     upload_mbps: float | None
     latency_ms: float | None
+    wan_networkgroup: str | None = strawberry.field(
+        description="WAN the test ran on (e.g. WAN, WAN2); null when the controller does not say."
+    )
+    interface_name: str | None = strawberry.field(description="Gateway interface the test ran on (e.g. eth8).")
     _was_dict: strawberry.Private[bool] = True
 
     @classmethod
@@ -471,6 +580,7 @@ class SpeedtestResult:
             "kind": kind,
             "display_columns": [
                 "timestamp",
+                "wan_networkgroup",
                 "download_mbps",
                 "upload_mbps",
                 "latency_ms",
@@ -486,6 +596,8 @@ class SpeedtestResult:
                 download_mbps=None,
                 upload_mbps=None,
                 latency_ms=None,
+                wan_networkgroup=None,
+                interface_name=None,
                 _was_dict=False,
             )
         return cls(
@@ -493,6 +605,8 @@ class SpeedtestResult:
             download_mbps=_get(record, "xput_download", "download_mbps"),
             upload_mbps=_get(record, "xput_upload", "upload_mbps"),
             latency_ms=_get(record, "latency", "latency_ms"),
+            wan_networkgroup=_get(record, "wan_networkgroup"),
+            interface_name=_get(record, "interface_name"),
             _was_dict=True,
         )
 

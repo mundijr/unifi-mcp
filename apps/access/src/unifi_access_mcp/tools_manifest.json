@@ -1,5 +1,5 @@
 {
-  "count": 36,
+  "count": 38,
   "generated_by": "scripts/generate_tool_manifest.py",
   "module_map": {
     "access_create_credential": "unifi_access_mcp.tools.credentials",
@@ -43,21 +43,22 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Execute multiple UniFi Access tools in parallel through the indirect execution wrapper. Returns job IDs; use access_batch_status to check progress.",
+      "auth_method": "local_only",
+      "description": "Run several UniFi Access tools as background jobs through the indirect execution wrapper. Writes execute one at a time in submission order; reads run concurrently, up to a cap. Queued jobs can be cancelled. Arguments are fixed at submission, and a batch does not stop on failure. Returns job IDs; use access_batch_status to check progress and access_batch_cancel to cancel queued jobs.",
       "name": "access_batch",
       "schema": {
         "input": {
           "properties": {
             "operations": {
-              "description": "Array of {tool, arguments} objects using tool names from access_tool_index",
+              "description": "Array of {tool, arguments} objects using names from access_tool_index in lazy mode, or known domain tool names in meta-only mode",
               "items": {
                 "properties": {
                   "arguments": {
-                    "description": "Tool parameters matching the schema from the tool index",
+                    "description": "Tool parameters matching the domain tool's input schema",
                     "type": "object"
                   },
                   "tool": {
-                    "description": "Tool name from access_tool_index",
+                    "description": "Tool name from access_tool_index in lazy mode, or a known domain tool name in meta-only mode",
                     "type": "string"
                   }
                 },
@@ -112,9 +113,103 @@
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "auth_method": "local_only",
+      "description": "Cancel queued UniFi Access batch jobs. Jobs already running or finished are reported, not cancelled.",
+      "name": "access_batch_cancel",
+      "schema": {
+        "input": {
+          "properties": {
+            "jobId": {
+              "description": "Single job ID to cancel",
+              "type": "string"
+            },
+            "jobIds": {
+              "description": "Multiple job IDs to cancel at once",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "output": {
+          "properties": {
+            "cancelled": {
+              "description": "True when the job was withdrawn before it ran",
+              "type": "boolean"
+            },
+            "error": {
+              "type": "string"
+            },
+            "jobId": {
+              "type": "string"
+            },
+            "jobs": {
+              "description": "Outcome per job (when using jobIds parameter)",
+              "items": {
+                "properties": {
+                  "cancelled": {
+                    "description": "True when the job was withdrawn before it ran",
+                    "type": "boolean"
+                  },
+                  "jobId": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "description": "Why the job was not cancelled",
+                    "type": "string"
+                  },
+                  "status": {
+                    "description": "Status after the call",
+                    "enum": [
+                      "queued",
+                      "running",
+                      "done",
+                      "error",
+                      "cancelled",
+                      "unknown"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "reason": {
+              "description": "Why the job was not cancelled",
+              "type": "string"
+            },
+            "status": {
+              "description": "Status after the call",
+              "enum": [
+                "queued",
+                "running",
+                "done",
+                "error",
+                "cancelled",
+                "unknown"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "title": "UniFi Access Batch Cancel"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Check status of UniFi Access batch operations. Returns status, result (if done), or error (if failed).",
+      "auth_method": "local_only",
+      "description": "Check status of UniFi Access batch operations. Returns status (with the queue position while queued), result (if done), or error (if failed).",
       "name": "access_batch_status",
       "schema": {
         "input": {
@@ -143,15 +238,24 @@
               "description": "Status of multiple jobs (when using jobIds parameter)",
               "type": "array"
             },
+            "position": {
+              "description": "While queued: write operations ahead of this job (1 = next; 0 = starting). Null while it waits for an earlier job in its batch.",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "result": {
               "description": "Job result (present when status is 'done')"
             },
             "status": {
-              "description": "Current job status",
+              "description": "Current job status. 'queued' waits for an earlier job or its write turn; 'cancelled' never ran.",
               "enum": [
+                "queued",
                 "running",
                 "done",
                 "error",
+                "cancelled",
                 "unknown"
               ],
               "type": "string"
@@ -164,9 +268,12 @@
     },
     {
       "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
         "openWorldHint": false,
         "readOnlyHint": false
       },
+      "auth_method": "local_only",
       "description": "Create a new access credential (NFC card, PIN, or mobile credential) and assign it to a user. Requires confirm=true to execute. Only available via local proxy session.",
       "name": "access_create_credential",
       "permission_action": "create",
@@ -221,6 +328,19 @@
               "description": "Actionable error message for handled failures.",
               "title": "Error"
             },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
+            },
             "preview": {
               "anyOf": [
                 {},
@@ -267,9 +387,12 @@
     },
     {
       "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
         "openWorldHint": false,
         "readOnlyHint": false
       },
+      "auth_method": "api_key_only",
       "description": "Create a visitor pass in the UniFi Access Developer API. The returned UUID is scoped to the Access Developer API visitor tool family \u2014 use it only with access_get_visitor and access_delete_visitor. Requires a UniFi Access API token and confirm=true to execute.",
       "name": "access_create_visitor",
       "permission_action": "create",
@@ -363,6 +486,19 @@
               "description": "Actionable error message for handled failures.",
               "title": "Error"
             },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
+            },
             "preview": {
               "anyOf": [
                 {},
@@ -410,9 +546,11 @@
     {
       "annotations": {
         "destructiveHint": true,
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": false
       },
+      "auth_method": "api_key_only",
       "description": "Delete a visitor pass through the UniFi Access Developer API, revoking its access; the controller retains a cancelled historical record. The UUID must come from access_list_visitors and is scoped to this visitor tool family \u2014 do not pass IDs from other Access user or credential tools. Requires an Access API token and confirm=true.",
       "name": "access_delete_visitor",
       "permission_action": "delete",
@@ -461,6 +599,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -513,17 +664,21 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
+      "auth_method": "local_only",
       "description": "Execute a UniFi Access tool (door locks, access readers, credentials, visitors, access policies, and entry events) by name for lazy/meta-only workflows.",
       "name": "access_execute",
       "schema": {
         "input": {
           "properties": {
             "arguments": {
-              "description": "Tool parameters matching the schema from the tool index",
-              "type": "object"
+              "description": "Tool parameters matching the domain tool's input schema",
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "tool": {
-              "description": "Tool name from access_tool_index (e.g. 'access_list_*')",
+              "description": "Domain tool name (e.g. 'access_list_*'); discover it through access_tool_index in lazy mode",
               "type": "string"
             }
           },
@@ -541,9 +696,11 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "local_only",
       "description": "Get an aggregated activity summary for Access events over a time period. Shows event counts, breakdowns by type, and trends. Optionally scope to a single door. Only available via local proxy session.",
       "name": "access_get_activity_summary",
       "permission_action": "read",
@@ -589,6 +746,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -636,9 +806,11 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "local_only",
       "description": "Returns detailed information for a single access credential including type, status, assigned user, and creation date.",
       "name": "access_get_credential",
       "permission_action": "read",
@@ -683,6 +855,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -730,9 +915,11 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "either",
       "description": "Returns detailed information for a single Access device including name, type, connection state, firmware version, MAC, and IP address.",
       "name": "access_get_device",
       "permission_action": "read",
@@ -741,7 +928,7 @@
         "input": {
           "properties": {
             "device_id": {
-              "description": "Device UUID (from access_list_devices)",
+              "description": "Device identifier returned as 'id' by access_list_devices. This is a MAC address on the Integration API path and an Access topology unique ID on the local proxy path.",
               "type": "string"
             }
           },
@@ -777,6 +964,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -824,9 +1024,11 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "local_only",
       "description": "Returns a device's settings (its configs[] array) \u2014 the per-device settings the Access web UI edits, such as the reader voice greeting. Each entry is a {key, value, tag} record; tags group entries by category (device_setting, device_extra, hub_action, hub_power, wiring_state, credential). Credential-tagged and secret-named values are redacted. Use this to discover the exact keys before calling access_update_device_config. Only available via local proxy session.",
       "name": "access_get_device_configs",
       "permission_action": "read",
@@ -835,7 +1037,7 @@
         "input": {
           "properties": {
             "device_id": {
-              "description": "Device UUID (from access_list_devices)",
+              "description": "Device identifier returned as 'id' by access_list_devices. This is a MAC address on the Integration API path and an Access topology unique ID on the local proxy path.",
               "type": "string"
             }
           },
@@ -871,6 +1073,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -918,9 +1133,11 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "either",
       "description": "Returns detailed information for a single door including lock state, configuration, and connected devices.",
       "name": "access_get_door",
       "permission_action": "read",
@@ -965,6 +1182,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -1012,9 +1242,11 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "either",
       "description": "Returns the current lock and position status for a single door. Lightweight alternative to access_get_door when you only need state info.",
       "name": "access_get_door_status",
       "permission_action": "read",
@@ -1059,6 +1291,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -1106,9 +1351,11 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "local_only",
       "description": "Returns detailed information for a single access event including event type, door, user, timestamp, and result.",
       "name": "access_get_event",
       "permission_action": "read",
@@ -1153,6 +1400,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -1200,9 +1460,11 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "either",
       "description": "Returns Access system health summary including API client and proxy session status. Use to verify connectivity and diagnose auth path issues.",
       "name": "access_get_health",
       "permission_action": "read",
@@ -1239,6 +1501,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -1286,9 +1561,11 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "local_only",
       "description": "Returns detailed information for a single access policy including assigned doors, schedule, user groups, and configuration.",
       "name": "access_get_policy",
       "permission_action": "read",
@@ -1333,6 +1610,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -1380,9 +1670,63 @@
     },
     {
       "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "local_only",
+      "description": "Generate sanitized UniFi Access support evidence for user review. Summary is local/cache-only; live probes are bounded and explicitly allowlisted.",
+      "name": "access_get_support_bundle",
+      "schema": {
+        "input": {
+          "properties": {
+            "probe": {
+              "default": "summary",
+              "enum": [
+                "summary",
+                "connectivity",
+                "resource_shape"
+              ],
+              "type": "string"
+            },
+            "resource": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "output": {
+          "properties": {
+            "data": {
+              "type": "object"
+            },
+            "error": {
+              "type": "string"
+            },
+            "success": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "success"
+          ],
+          "type": "object"
+        }
+      },
+      "title": "UniFi Access Support Bundle"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "auth_method": "either",
       "description": "Returns Access controller model, firmware version, uptime, and connected device counts. Use for basic health checks and capacity overview.",
       "name": "access_get_system_info",
       "permission_action": "read",
@@ -1419,6 +1763,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -1466,9 +1823,11 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "api_key_only",
       "description": "Return one visitor pass from the UniFi Access Developer API. The visitor UUID must come from access_list_visitors and is scoped to this visitor tool family \u2014 do not pass IDs from other Access user or credential tools.",
       "name": "access_get_visitor",
       "permission_action": "read",
@@ -1513,6 +1872,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -1560,9 +1932,11 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "local_only",
       "description": "Lists all access credentials (NFC cards, PINs, mobile credentials) with their type, status, and assigned user.",
       "name": "access_list_credentials",
       "permission_action": "read",
@@ -1599,6 +1973,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -1646,9 +2033,11 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "either",
       "description": "Lists all Access hardware devices (hubs, readers, relays, intercoms) with their name, type, connection state, and firmware version.",
       "name": "access_list_devices",
       "permission_action": "read",
@@ -1690,6 +2079,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -1737,9 +2139,11 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "local_only",
       "description": "Lists all door groups configured on the Access controller. Door groups organize doors for policy assignment. Only available via local proxy session.",
       "name": "access_list_door_groups",
       "permission_action": "read",
@@ -1776,6 +2180,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -1823,9 +2240,11 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "either",
       "description": "Lists all doors managed by the Access controller with their name, lock state, and connection status. Use to get an overview of all doors.",
       "name": "access_list_doors",
       "permission_action": "read",
@@ -1867,6 +2286,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -1914,9 +2346,11 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "local_only",
       "description": "Query access events from the controller with optional filters. Returns events such as door unlocks, access denials, and system events. Supports filtering by time range, door, user, and result limit. For real-time buffer events use access_recent_events.",
       "name": "access_list_events",
       "permission_action": "read",
@@ -1933,7 +2367,9 @@
               "type": "string"
             },
             "limit": {
-              "description": "Maximum number of events to return (default 30).",
+              "description": "Maximum number of events to return (0-5000, default 30).",
+              "maximum": 5000,
+              "minimum": 0,
               "type": "integer"
             },
             "start": {
@@ -1941,7 +2377,7 @@
               "type": "string"
             },
             "topic": {
-              "description": "Event topic to query: 'admin' (user/account changes) or 'admin_activity' (admin actions). Default: admin.",
+              "description": "Event topic, mirroring the Access UI's syslog Category filter: 'unlocks' (door grants and open/close), 'access_denial' (refused attempts), 'ring' (doorbell), 'updates', 'critical', 'admin' (user/account changes), 'admin_activity' (admin actions). No other value is accepted. Default: admin.",
               "type": "string"
             },
             "user_id": {
@@ -1978,6 +2414,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -2025,9 +2474,11 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "local_only",
       "description": "Lists all access policies configured on the Access controller. Shows policy name, assigned doors, schedules, and user groups.",
       "name": "access_list_policies",
       "permission_action": "read",
@@ -2064,6 +2515,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -2111,9 +2575,11 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "local_only",
       "description": "Lists all access schedules configured on the Access controller.",
       "name": "access_list_schedules",
       "permission_action": "read",
@@ -2150,6 +2616,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -2197,9 +2676,11 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "local_only",
       "description": "Lists all users registered in the Access controller with their access credentials and groups. Use to audit who has physical access or to look up a specific user.",
       "name": "access_list_users",
       "permission_action": "read",
@@ -2245,6 +2726,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -2292,9 +2786,11 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "api_key_only",
       "description": "List visitor passes from the UniFi Access Developer API. Returned UUIDs are scoped to the Access Developer API visitor tool family \u2014 pass them only to access_get_visitor and access_delete_visitor; do not pass them to other Access user or credential tools.",
       "name": "access_list_visitors",
       "permission_action": "read",
@@ -2331,6 +2827,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -2383,6 +2892,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
+      "auth_method": "local_only",
       "description": "Load UniFi Access tools (door locks, access readers, credentials, visitors, access policies, and entry events) for direct MCP access. Advanced lazy-mode extension that emits notifications/tools/list_changed when tools are loaded.",
       "name": "access_load_tools",
       "schema": {
@@ -2427,9 +2937,11 @@
     {
       "annotations": {
         "destructiveHint": true,
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": false
       },
+      "auth_method": "either",
       "description": "Lock a door immediately. This is a physical real-world action. Requires confirm=true to execute. Uses the Access API client when available, with local proxy fallback.",
       "name": "access_lock_door",
       "permission_action": "update",
@@ -2479,6 +2991,19 @@
               "description": "Actionable error message for handled failures.",
               "title": "Error"
             },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
+            },
             "preview": {
               "anyOf": [
                 {},
@@ -2526,9 +3051,11 @@
     {
       "annotations": {
         "destructiveHint": true,
+        "idempotentHint": false,
         "openWorldHint": false,
         "readOnlyHint": false
       },
+      "auth_method": "local_only",
       "description": "Reboot an Access hardware device (hub, reader, relay, intercom). The device will be temporarily offline during reboot. Requires confirm=true to execute. Only available via local proxy session.",
       "name": "access_reboot_device",
       "permission_action": "update",
@@ -2541,7 +3068,7 @@
               "type": "boolean"
             },
             "device_id": {
-              "description": "Device UUID (from access_list_devices)",
+              "description": "Device identifier returned as 'id' by access_list_devices. This is a MAC address on the Integration API path and an Access topology unique ID on the local proxy path.",
               "type": "string"
             }
           },
@@ -2577,6 +3104,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -2624,9 +3164,11 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "either",
       "description": "Get recent events from the in-memory websocket buffer. Fast (no API call). Supports filtering by event type and door. Use for real-time monitoring; use access_list_events for historical queries.",
       "name": "access_recent_events",
       "permission_action": "read",
@@ -2639,7 +3181,7 @@
               "type": "string"
             },
             "event_type": {
-              "description": "Filter by event type: door_open, door_close, access_granted, access_denied, door_alarm.",
+              "description": "Filter by event type, matched exactly against the controller's own dotted event names as delivered over the websocket - e.g. 'access.door.unlock', 'access.dps.status.update', 'access.logs.add', 'access.hw.door_bell', 'access.data.device.remote_unlock'. Omit to return every buffered event.",
               "type": "string"
             },
             "limit": {
@@ -2676,6 +3218,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -2724,9 +3279,11 @@
     {
       "annotations": {
         "destructiveHint": true,
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": false
       },
+      "auth_method": "local_only",
       "description": "Revoke (delete) an access credential. This permanently removes the credential from the system. Requires confirm=true to execute. Only available via local proxy session.",
       "name": "access_revoke_credential",
       "permission_action": "delete",
@@ -2776,6 +3333,19 @@
               "description": "Actionable error message for handled failures.",
               "title": "Error"
             },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
+            },
             "preview": {
               "anyOf": [
                 {},
@@ -2822,9 +3392,11 @@
     },
     {
       "annotations": {
+        "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "either",
       "description": "Returns instructions for subscribing to real-time Access events. Provides the MCP resource URI for the event stream and guidance on polling intervals. Use this to set up continuous event monitoring.",
       "name": "access_subscribe_events",
       "permission_action": "read",
@@ -2861,6 +3433,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -2913,7 +3498,8 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Discover UniFi Access tools (door locks, access readers, credentials, visitors, access policies, and entry events) through the manifest-backed tool index. Standard MCP clients should prefer tools/list when it exposes the needed tools.",
+      "auth_method": "local_only",
+      "description": "Discover UniFi Access tools (door locks, access readers, credentials, visitors, access policies, and entry events) through the compact tool index. The catalog is manifest-backed in lazy mode; in meta-only mode it starts with registered meta-tools and expands after domain modules execute. Standard MCP clients should prefer tools/list when it exposes the needed tools.",
       "name": "access_tool_index",
       "schema": {
         "input": {
@@ -2924,8 +3510,12 @@
             },
             "include_schemas": {
               "default": false,
-              "description": "Include full input/output schemas per tool. Defaults to false \u2014 set true with a category or search filter to get parameter details for specific tools.",
+              "description": "Include full input/output schemas per tool. Defaults to false \u2014 set true with a name, category or search filter to get parameter details for specific tools.",
               "type": "boolean"
+            },
+            "name": {
+              "description": "Exact, case-sensitive tool name. Cannot be combined with category or search. Unknown names return an empty index.",
+              "type": "string"
             },
             "search": {
               "description": "Case-insensitive token search over tool names and descriptions. Ignores common words and one-character terms; multi-word queries require at least half of usable terms (minimum two). Terms of four or more characters also match token prefixes. Results are ranked by exact phrase and name matches, with at most 20 returned. An empty string applies no filter; a non-empty query with no usable terms returns no tools.",
@@ -2948,7 +3538,7 @@
               "type": "integer"
             },
             "filtered": {
-              "description": "True when category or search filter was applied",
+              "description": "True when name, category or search filter was applied",
               "type": "boolean"
             },
             "tools": {
@@ -2964,9 +3554,11 @@
     {
       "annotations": {
         "destructiveHint": true,
+        "idempotentHint": false,
         "openWorldHint": false,
         "readOnlyHint": false
       },
+      "auth_method": "either",
       "description": "Unlock a door for a specified duration. This is a physical real-world action. Requires confirm=true to execute. Default duration is 2 seconds.",
       "name": "access_unlock_door",
       "permission_action": "update",
@@ -3020,6 +3612,19 @@
               "description": "Actionable error message for handled failures.",
               "title": "Error"
             },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
+            },
             "preview": {
               "anyOf": [
                 {},
@@ -3071,6 +3676,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
+      "auth_method": "local_only",
       "description": "Update a device's settings (its configs[] entries), e.g. the reader voice greeting. Pass 'updates' as a {key: value} map; only keys the device already exposes may be set (call access_get_device_configs first to discover them), and credential/secret keys are refused. Requires confirm=true to execute; confirm=false returns a preview of the current\u2192proposed change. Only available via local proxy session.",
       "name": "access_update_device_config",
       "permission_action": "update",
@@ -3083,7 +3689,7 @@
               "type": "boolean"
             },
             "device_id": {
-              "description": "Device UUID (from access_list_devices)",
+              "description": "Device identifier returned as 'id' by access_list_devices. This is a MAC address on the Integration API path and an Access topology unique ID on the local proxy path.",
               "type": "string"
             },
             "is_camera": {
@@ -3128,6 +3734,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [
@@ -3175,10 +3794,12 @@
     },
     {
       "annotations": {
+        "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": false
       },
+      "auth_method": "local_only",
       "description": "Update an access policy's configuration. Supported fields include name, door_ids, schedule_id, user_group_ids, and enabled. Requires confirm=true to apply. Only available via local proxy session.",
       "name": "access_update_policy",
       "permission_action": "update",
@@ -3232,6 +3853,19 @@
               "default": null,
               "description": "Actionable error message for handled failures.",
               "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
             },
             "preview": {
               "anyOf": [

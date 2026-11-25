@@ -5,9 +5,18 @@ from typing import Any, Dict, List, Optional
 from aiounifi.models.api import ApiRequest
 from aiounifi.models.device import Device
 
-from unifi_core.exceptions import UniFiNotFoundError
+from unifi_core.exceptions import UniFiNotFoundError, UniFiValidationError
+from unifi_core.mac import looks_like_mac, mac_equal, normalize_mac
 from unifi_core.network.managers.connection_manager import ConnectionManager
-from unifi_core.network.models.devices import normalize_radio_channel, normalize_radio_ht
+from unifi_core.network.models.devices import (
+    OUTDOOR_MODES,
+    antenna_change,
+    ip_settings_change,
+    ip_settings_view,
+    normalize_radio_channel,
+    normalize_radio_ht,
+)
+from unifi_core.request_paths import object_id
 
 logger = logging.getLogger("unifi-network-mcp")
 
@@ -15,6 +24,7 @@ CACHE_PREFIX_DEVICES = "devices"
 CACHE_PREFIX_ROGUE_APS = "rogue_aps"
 CACHE_PREFIX_RF_SCAN = "rf_scan"
 CACHE_PREFIX_CHANNELS = "available_channels"
+_ANTENNA_KEYS = ("id", "name", "default")
 
 
 class DeviceManager:
@@ -28,8 +38,12 @@ class DeviceManager:
         """
         self._connection = connection_manager
 
-    async def get_devices(self) -> List[Device]:
+    async def get_devices(self) -> List[Device | dict[str, Any]]:
         """Get list of devices for the current site."""
+        if getattr(self._connection, "has_api_key", False) is True:
+            await self._connection.initialize()
+            if self._connection.integration_inventory_only:
+                return await self._connection.public_inventory("devices")
         if not await self._connection.ensure_connected() or not self._connection.controller:
             raise ConnectionError("Not connected to controller")
         cache_key = f"{CACHE_PREFIX_DEVICES}_{self._connection.site}"
@@ -38,12 +52,12 @@ class DeviceManager:
             return cached_data
 
         try:
-            await self._connection.controller.devices.update()
+            await self._connection.refresh_handler("devices")
             devices: List[Device] = list(self._connection.controller.devices.values())
             self._connection._update_cache(cache_key, devices)
             return devices
         except Exception as e:
-            logger.error("Error getting devices: %s", e)
+            logger.error("Error getting devices: %s", type(e).__name__)
             raise
 
     async def get_device_details(self, device_mac: str) -> Device:
@@ -52,11 +66,38 @@ class DeviceManager:
         Raises:
             UniFiNotFoundError: If the device does not exist.
         """
+        device_mac = normalize_mac(device_mac) or device_mac
         devices = await self.get_devices()
-        device: Optional[Device] = next((d for d in devices if d.mac == device_mac), None)
+        if getattr(self._connection, "integration_inventory_only", False) is True:
+            from unifi_core.exceptions import UniFiAuthError
+
+            raise UniFiAuthError(
+                "Full device details and device mutations require Network session authentication on this controller."
+            )
+        device: Optional[Device] = next((d for d in devices if mac_equal(d.mac, device_mac)), None)
         if device is None:
             raise UniFiNotFoundError("device", device_mac)
         return device
+
+    async def get_device_by_identifier(self, identifier: str) -> Device:
+        """Get a device by MAC address or by the ``_id`` the device list reports.
+
+        A MAC-shaped identifier takes :meth:`get_device_details` unchanged.
+        Anything else is matched exactly against each listed device's ``_id``
+        (an ObjectId, or a UUID on Network 11) and then looked up by that
+        device's MAC, so both forms return the same record.
+
+        Raises:
+            UniFiNotFoundError: No device has this MAC or ``_id``; the error
+                names the identifier as given.
+        """
+        if looks_like_mac(identifier):
+            return await self.get_device_details(identifier)
+        for device in await self.get_devices():
+            raw = getattr(device, "raw", device)
+            if isinstance(raw, dict) and raw.get("_id") == identifier and raw.get("mac"):
+                return await self.get_device_details(raw["mac"])
+        raise UniFiNotFoundError("device", identifier)
 
     async def reboot_device(self, device_mac: str) -> bool:
         """Reboot a device by MAC address.
@@ -64,6 +105,7 @@ class DeviceManager:
         Raises:
             UniFiNotFoundError: If the device does not exist.
         """
+        device_mac = normalize_mac(device_mac) or device_mac
         await self.get_device_details(device_mac)  # existence check; raises on miss
         try:
             api_request = ApiRequest(
@@ -72,11 +114,11 @@ class DeviceManager:
                 data={"mac": device_mac, "cmd": "restart"},
             )
             await self._connection.request(api_request)
-            logger.info("Reboot command sent for device %s", device_mac)
+            logger.info("Reboot command sent for device [redacted]")
             self._connection._invalidate_cache(CACHE_PREFIX_DEVICES)
             return True
         except Exception as e:
-            logger.error("Error rebooting device %s: %s", device_mac, e)
+            logger.error("Error rebooting device [redacted]: %s", type(e).__name__)
             raise
 
     async def rename_device(self, device_mac: str, name: str) -> bool:
@@ -85,20 +127,23 @@ class DeviceManager:
         Raises:
             UniFiNotFoundError: If the device does not exist.
         """
+        device_mac = normalize_mac(device_mac) or device_mac
         try:
             device = await self.get_device_details(device_mac)  # raises on miss
             if "_id" not in device.raw:
-                logger.error("Cannot rename device %s: missing _id in raw payload.", device_mac)
+                logger.error("Cannot rename device [redacted]: missing _id in raw payload.")
                 return False
             device_id = device.raw["_id"]
 
-            api_request = ApiRequest(method="put", path=f"/rest/device/{device_id}", data={"name": name})
+            api_request = ApiRequest(
+                method="put", path=f"/rest/device/{object_id(device_id, 'device')}", data={"name": name}
+            )
             await self._connection.request(api_request)
-            logger.info("Rename command sent for device %s to '%s'", device_mac, name)
+            logger.info("Rename command sent for device [redacted] to '[redacted]'")
             self._connection._invalidate_cache(CACHE_PREFIX_DEVICES)
             return True
         except Exception as e:
-            logger.error("Error renaming device %s to '%s': %s", device_mac, name, e)
+            logger.error("Error renaming device [redacted] to '[redacted]': %s", type(e).__name__)
             raise
 
     async def adopt_device(self, device_mac: str) -> bool:
@@ -107,6 +152,7 @@ class DeviceManager:
         Raises:
             UniFiNotFoundError: If the device does not exist.
         """
+        device_mac = normalize_mac(device_mac) or device_mac
         await self.get_device_details(device_mac)  # existence check; raises on miss
         try:
             api_request = ApiRequest(
@@ -115,11 +161,11 @@ class DeviceManager:
                 data={"mac": device_mac, "cmd": "adopt"},
             )
             await self._connection.request(api_request)
-            logger.info("Adopt command sent for device %s", device_mac)
+            logger.info("Adopt command sent for device [redacted]")
             self._connection._invalidate_cache(CACHE_PREFIX_DEVICES)
             return True
         except Exception as e:
-            logger.error("Error adopting device %s: %s", device_mac, e)
+            logger.error("Error adopting device [redacted]: %s", type(e).__name__)
             raise
 
     async def upgrade_device(self, device_mac: str) -> bool:
@@ -128,6 +174,7 @@ class DeviceManager:
         Raises:
             UniFiNotFoundError: If the device does not exist.
         """
+        device_mac = normalize_mac(device_mac) or device_mac
         await self.get_device_details(device_mac)  # existence check; raises on miss
         try:
             api_request = ApiRequest(
@@ -136,11 +183,11 @@ class DeviceManager:
                 data={"mac": device_mac, "cmd": "upgrade"},
             )
             await self._connection.request(api_request)
-            logger.info("Upgrade command sent for device %s", device_mac)
+            logger.info("Upgrade command sent for device [redacted]")
             self._connection._invalidate_cache(CACHE_PREFIX_DEVICES)
             return True
         except Exception as e:
-            logger.error("Error upgrading device %s: %s", device_mac, e)
+            logger.error("Error upgrading device [redacted]: %s", type(e).__name__)
             raise
 
     async def locate_device(self, device_mac: str, enabled: bool = True) -> bool:
@@ -153,6 +200,7 @@ class DeviceManager:
         Returns:
             True on success, False on failure.
         """
+        device_mac = normalize_mac(device_mac) or device_mac
         try:
             cmd = "set-locate" if enabled else "unset-locate"
             api_request = ApiRequest(
@@ -161,10 +209,10 @@ class DeviceManager:
                 data={"cmd": cmd, "mac": device_mac},
             )
             await self._connection.request(api_request)
-            logger.info("Locate %s for device %s", "enabled" if enabled else "disabled", device_mac)
+            logger.info("Locate %s for device [redacted]", "enabled" if enabled else "disabled")
             return True
         except Exception as e:
-            logger.error("Error setting locate mode on device %s: %s", device_mac, e)
+            logger.error("Error setting locate mode on device [redacted]: %s", type(e).__name__)
             raise
 
     async def force_provision(self, device_mac: str) -> bool:
@@ -176,6 +224,7 @@ class DeviceManager:
         Returns:
             True on success, False on failure.
         """
+        device_mac = normalize_mac(device_mac) or device_mac
         try:
             api_request = ApiRequest(
                 method="post",
@@ -183,10 +232,10 @@ class DeviceManager:
                 data={"cmd": "force-provision", "mac": device_mac},
             )
             await self._connection.request(api_request)
-            logger.info("Force provision command sent for device %s", device_mac)
+            logger.info("Force provision command sent for device [redacted]")
             return True
         except Exception as e:
-            logger.error("Error force provisioning device %s: %s", device_mac, e)
+            logger.error("Error force provisioning device [redacted]: %s", type(e).__name__)
             raise
 
     async def get_device_radio(self, device_mac: str) -> Optional[Dict[str, Any]]:
@@ -197,6 +246,7 @@ class DeviceManager:
         Raises:
             UniFiNotFoundError: If the device does not exist.
         """
+        device_mac = normalize_mac(device_mac) or device_mac
         device = await self.get_device_details(device_mac)  # raises on miss
         if "radio_table" not in device.raw:
             return None
@@ -220,6 +270,8 @@ class DeviceManager:
                 "is_11ax": radio.get("is_11ax", False),
                 "is_11be": radio.get("is_11be", False),
             }
+            if "antenna_id" in radio:
+                entry["antenna_id"] = radio.get("antenna_id")
             if stats := stats_by_name.get(radio.get("name", "")):
                 entry["current_tx_power"] = stats.get("tx_power")
                 entry["current_channel"] = normalize_radio_channel(stats.get("channel"))
@@ -232,12 +284,36 @@ class DeviceManager:
                 entry["tx_packets"] = stats.get("tx_packets")
             radios.append(entry)
 
-        return {
+        result: Dict[str, Any] = {
             "mac": device_mac,
             "name": device.raw.get("name", device.raw.get("model", "Unknown")),
             "model": device.raw.get("model", ""),
             "radios": radios,
         }
+        antennas = [option for option in device.raw.get("antenna_table") or [] if isinstance(option, dict)]
+        if antennas:
+            # Each option's gain is keyed per radio (wifi0_gain, ...); keep them all.
+            result["antennas"] = [
+                {key: value for key, value in option.items() if key in _ANTENNA_KEYS or key.endswith("_gain")}
+                for option in antennas
+            ]
+        return result
+
+    async def preview_radio_antenna(self, device_mac: str, antenna_id: int) -> Dict[str, Any]:
+        """Check a device-wide antenna choice and describe it, without writing.
+
+        Returns :func:`antenna_change` for the device's current record.
+
+        Raises:
+            UniFiNotFoundError: If the device does not exist.
+            UniFiValidationError: The device has no antenna_table, or the id is
+                not one of its antennas.
+        """
+        device = await self.get_device_details(device_mac)  # raises on miss
+        try:
+            return antenna_change(device.raw, antenna_id)
+        except ValueError as e:
+            raise UniFiValidationError(str(e)) from None
 
     async def update_device_radio(self, device_mac: str, radio_id: str, updates: Dict[str, Any]) -> bool:
         """Update radio settings for a specific band on a device with radios.
@@ -247,16 +323,30 @@ class DeviceManager:
             radio_id: Radio identifier -- either the band code ("na", "ng", "6e")
                       or the internal name ("wifi0", "wifi1").
             updates: Dict of radio_table fields to update (e.g. tx_power_mode, channel).
+                ``antenna_id`` is device-wide: it is checked against the
+                device's antenna_table and written to every radio, and left
+                alone when every radio already uses that antenna.
 
         Returns:
-            True on success, False on failure.
+            True on success (including an antenna-only update that changes
+            nothing, which sends no request), False on failure.
         """
+        device_mac = normalize_mac(device_mac) or device_mac
         try:
             device = await self.get_device_details(device_mac)  # raises on miss
             if "_id" not in device.raw:
-                logger.error("Cannot update radio for %s: missing _id in raw payload.", device_mac)
+                logger.error("Cannot update radio for [redacted]: missing _id in raw payload.")
                 return False
             device_id = device.raw["_id"]
+
+            updates = dict(updates)
+            antenna = None
+            if "antenna_id" in updates:
+                try:
+                    change = antenna_change(device.raw, updates.pop("antenna_id"))
+                except ValueError as e:
+                    raise UniFiValidationError(str(e)) from None
+                antenna = None if change["unchanged"] else change["antenna_id"]
 
             radio_table = copy.deepcopy(device.raw.get("radio_table", []))
             matched = False
@@ -267,20 +357,28 @@ class DeviceManager:
                     break
 
             if not matched:
-                logger.error("Radio '%s' not found on device %s.", radio_id, device_mac)
+                logger.error("Radio '%s' not found on device [redacted].", radio_id)
                 return False
+            if not updates and antenna is None:
+                logger.info("Radio '%s' on device [redacted] already uses the requested antenna.", radio_id)
+                return True
+            if antenna is not None:
+                # The controller keeps one antenna selection on every radio.
+                for entry in radio_table:
+                    entry["antenna_id"] = antenna
+                updates["antenna_id"] = antenna
 
             api_request = ApiRequest(
                 method="put",
-                path=f"/rest/device/{device_id}",
+                path=f"/rest/device/{object_id(device_id, 'device')}",
                 data={"radio_table": radio_table},
             )
             await self._connection.request(api_request)
-            logger.info("Radio '%s' updated on device %s: %s", radio_id, device_mac, list(updates.keys()))
+            logger.info("Radio '%s' updated on device [redacted]: %s", radio_id, list(updates.keys()))
             self._connection._invalidate_cache(CACHE_PREFIX_DEVICES)
             return True
         except Exception as e:
-            logger.error("Error updating radio '%s' on device %s: %s", radio_id, device_mac, e)
+            logger.error("Error updating radio '%s' on device [redacted]: %s", radio_id, type(e).__name__)
             raise
 
     async def trigger_speedtest(self, gateway_mac: str) -> bool:
@@ -292,6 +390,7 @@ class DeviceManager:
         Returns:
             True on success, False on failure.
         """
+        gateway_mac = normalize_mac(gateway_mac) or gateway_mac
         try:
             api_request = ApiRequest(
                 method="post",
@@ -299,10 +398,10 @@ class DeviceManager:
                 data={"mac": gateway_mac, "cmd": "speedtest"},
             )
             await self._connection.request(api_request)
-            logger.info("Speedtest triggered on gateway %s", gateway_mac)
+            logger.info("Speedtest triggered on gateway [redacted]")
             return True
         except Exception as e:
-            logger.error("Error triggering speedtest on %s: %s", gateway_mac, e)
+            logger.error("Error triggering speedtest on [redacted]: %s", type(e).__name__)
             raise
 
     async def get_speedtest_status(self, gateway_mac: str) -> Dict[str, Any]:
@@ -314,6 +413,7 @@ class DeviceManager:
         Returns:
             Dict with speedtest status fields, or empty dict on failure.
         """
+        gateway_mac = normalize_mac(gateway_mac) or gateway_mac
         try:
             api_request = ApiRequest(
                 method="post",
@@ -323,7 +423,7 @@ class DeviceManager:
             response = await self._connection.request(api_request)
             return response if isinstance(response, dict) else {}
         except Exception as e:
-            logger.error("Error getting speedtest status for %s: %s", gateway_mac, e)
+            logger.error("Error getting speedtest status for [redacted]: %s", type(e).__name__)
             raise
 
     async def list_rogue_aps(self, within_hours: int = 24) -> List[Dict[str, Any]]:
@@ -351,7 +451,7 @@ class DeviceManager:
             self._connection._update_cache(cache_key, result, timeout=300)
             return result
         except Exception as e:
-            logger.error("Error listing rogue APs: %s", e)
+            logger.error("Error listing rogue APs: %s", type(e).__name__)
             raise
 
     async def trigger_rf_scan(self, ap_mac: str) -> bool:
@@ -363,6 +463,7 @@ class DeviceManager:
         Returns:
             True on success, False on failure.
         """
+        ap_mac = normalize_mac(ap_mac) or ap_mac
         try:
             api_request = ApiRequest(
                 method="post",
@@ -370,10 +471,10 @@ class DeviceManager:
                 data={"cmd": "spectrum-scan", "mac": ap_mac},
             )
             await self._connection.request(api_request)
-            logger.info("RF scan triggered on AP %s", ap_mac)
+            logger.info("RF scan triggered on AP [redacted]")
             return True
         except Exception as e:
-            logger.error("Error triggering RF scan on %s: %s", ap_mac, e)
+            logger.error("Error triggering RF scan on [redacted]: %s", type(e).__name__)
             raise
 
     async def get_rf_scan_results(self, ap_mac: str) -> List[Dict[str, Any]]:
@@ -385,6 +486,7 @@ class DeviceManager:
         Returns:
             List of scan result dicts, or empty list on failure.
         """
+        ap_mac = normalize_mac(ap_mac) or ap_mac
         cache_key = f"{CACHE_PREFIX_RF_SCAN}_{ap_mac}_{self._connection.site}"
         cached_data: Optional[List[Dict[str, Any]]] = self._connection.get_cached(cache_key)
         if cached_data is not None:
@@ -393,14 +495,14 @@ class DeviceManager:
         try:
             api_request = ApiRequest(
                 method="get",
-                path=f"/stat/spectrum-scan/{ap_mac}",
+                path=f"/stat/spectrum-scan/{object_id(ap_mac, 'AP MAC')}",
             )
             response = await self._connection.request(api_request)
             result = response if isinstance(response, list) else []
             self._connection._update_cache(cache_key, result, timeout=60)
             return result
         except Exception as e:
-            logger.error("Error getting RF scan results for %s: %s", ap_mac, e)
+            logger.error("Error getting RF scan results for [redacted]: %s", type(e).__name__)
             raise
 
     async def list_available_channels(self) -> List[Dict[str, Any]]:
@@ -424,7 +526,7 @@ class DeviceManager:
             self._connection._update_cache(cache_key, result, timeout=3600)
             return result
         except Exception as e:
-            logger.error("Error listing available channels: %s", e)
+            logger.error("Error listing available channels: %s", type(e).__name__)
             raise
 
     async def set_device_led_override(self, device_mac: str, led_override: str) -> bool:
@@ -437,24 +539,188 @@ class DeviceManager:
         Returns:
             True on success, False on failure.
         """
+        device_mac = normalize_mac(device_mac) or device_mac
         try:
             device = await self.get_device_details(device_mac)
             if not device or "_id" not in device.raw:
-                logger.error("Cannot set LED override for %s: Not found or missing ID.", device_mac)
+                logger.error("Cannot set LED override for [redacted]: Not found or missing ID.")
                 return False
             device_id = device.raw["_id"]
 
             api_request = ApiRequest(
                 method="put",
-                path=f"/rest/device/{device_id}",
+                path=f"/rest/device/{object_id(device_id, 'device')}",
                 data={"led_override": led_override},
             )
             await self._connection.request(api_request)
-            logger.info("LED override set to '%s' for device %s", led_override, device_mac)
+            logger.info("LED override set to '%s' for device [redacted]", led_override)
             self._connection._invalidate_cache(CACHE_PREFIX_DEVICES)
             return True
         except Exception as e:
-            logger.error("Error setting LED override on device %s: %s", device_mac, e)
+            logger.error("Error setting LED override on device [redacted]: %s", type(e).__name__)
+            raise
+
+    async def _outdoor_mode_device(self, device_mac: str) -> Device:
+        device = await self.get_device_details(device_mac)  # raises on miss
+        if "outdoor_mode_override" not in device.raw:
+            raise UniFiValidationError(
+                "This device does not report outdoor_mode_override; outdoor mode applies only to "
+                "access points that support it."
+            )
+        return device
+
+    async def get_device_outdoor_mode(self, device_mac: str) -> Dict[str, Any]:
+        """Return a device's outdoor mode override as ``{mac, name, model, outdoor_mode_override}``.
+
+        Raises:
+            UniFiNotFoundError: If the device does not exist.
+            UniFiValidationError: The device does not report
+                ``outdoor_mode_override`` (not an access point, or a model
+                without the setting).
+        """
+        device = await self._outdoor_mode_device(device_mac)
+        return {
+            "mac": device.raw.get("mac", device_mac),
+            "name": device.raw.get("name") or device.raw.get("model"),
+            "model": device.raw.get("model"),
+            "outdoor_mode_override": device.raw.get("outdoor_mode_override"),
+        }
+
+    async def set_device_outdoor_mode(self, device_mac: str, mode: str) -> bool:
+        """Set an access point's outdoor mode override, which decides the channels it may use.
+
+        Args:
+            device_mac: MAC address of the access point.
+            mode: "default" (the model's own setting), "on" or "off".
+
+        Returns:
+            True on success, including when the mode is already set (no
+            request is sent then), False when the record has no ``_id``.
+
+        Raises:
+            UniFiNotFoundError: If the device does not exist.
+            UniFiValidationError: ``mode`` is not a valid value, or the device
+                does not report ``outdoor_mode_override``.
+        """
+        if mode not in OUTDOOR_MODES:
+            raise UniFiValidationError(f"Invalid outdoor mode '{mode}'. Must be one of: {', '.join(OUTDOOR_MODES)}")
+        device = await self._outdoor_mode_device(device_mac)
+        if device.raw.get("outdoor_mode_override") == mode:
+            logger.info("Outdoor mode override on device [redacted] is already '%s'", mode)
+            return True
+        if "_id" not in device.raw:
+            logger.error("Cannot set outdoor mode for [redacted]: missing _id in raw payload.")
+            return False
+        try:
+            api_request = ApiRequest(
+                method="put",
+                path=f"/rest/device/{object_id(device.raw['_id'], 'device')}",
+                data={"outdoor_mode_override": mode},
+            )
+            await self._connection.request(api_request)
+            logger.info("Outdoor mode override set to '%s' for device [redacted]", mode)
+            self._connection._invalidate_cache(CACHE_PREFIX_DEVICES)
+            return True
+        except Exception as e:
+            logger.error("Error setting outdoor mode on device [redacted]: %s", type(e).__name__)
+            raise
+
+    async def get_device_ip_settings(self, device_mac: str) -> Dict[str, Any]:
+        """Return a device's IP settings as ``{mac, name, model, ip, ip_settings}``.
+
+        ``ip`` is the address the controller sees the device at; ``ip_settings``
+        is :func:`ip_settings_view` of its ``config_network``.
+
+        Raises:
+            UniFiNotFoundError: If the device does not exist.
+            UniFiValidationError: The device reports no ``config_network``.
+        """
+        device = await self.get_device_details(device_mac)  # raises on miss
+        config = device.raw.get("config_network")
+        if not isinstance(config, dict):
+            raise UniFiValidationError("This device reports no IP settings (config_network).")
+        return {
+            "mac": device.raw.get("mac", device_mac),
+            "name": device.raw.get("name") or device.raw.get("model"),
+            "model": device.raw.get("model"),
+            "ip": device.raw.get("ip"),
+            "ip_settings": ip_settings_view(config),
+        }
+
+    async def _ip_settings_change(self, device_mac: str, mode: str, fields: Dict[str, Any]) -> tuple[Device, Dict]:
+        device = await self.get_device_details(device_mac)  # raises on miss
+        try:
+            change = ip_settings_change(device.raw, mode, **fields)
+        except ValueError as e:
+            raise UniFiValidationError(str(e)) from None
+        address = change["requested"].get("ip")
+        if address and address != change["current"].get("ip"):
+            own_mac = normalize_mac(device.raw.get("mac")) or device.raw.get("mac")
+            for other in await self.get_devices():
+                raw = other.raw if hasattr(other, "raw") else other
+                if raw.get("ip") == address and not mac_equal(raw.get("mac"), own_mac):
+                    raise UniFiValidationError(
+                        f"ip {address} is already the address of another adopted device "
+                        f"({raw.get('name') or raw.get('model') or 'unnamed'})."
+                    )
+        return device, change
+
+    async def preview_device_ip_settings(self, device_mac: str, mode: str, **fields: Any) -> Dict[str, Any]:
+        """Check a device IP settings change and describe it, without writing.
+
+        Takes the ``ip``, ``netmask``, ``gateway``, ``dns1`` and ``dns2``
+        keywords of :func:`ip_settings_change`. Returns its result plus the
+        device's ``mac``, ``name``, ``model`` and current address ``ip``.
+
+        Raises:
+            UniFiNotFoundError: If the device does not exist.
+            UniFiValidationError: :func:`ip_settings_change` refuses the change,
+                or the requested static ip is another adopted device's address.
+        """
+        device, change = await self._ip_settings_change(device_mac, mode, fields)
+        return {
+            "mac": device.raw.get("mac", device_mac),
+            "name": device.raw.get("name") or device.raw.get("model"),
+            "model": device.raw.get("model"),
+            "ip": device.raw.get("ip"),
+            **change,
+        }
+
+    async def set_device_ip_settings(self, device_mac: str, mode: str, **fields: Any) -> bool:
+        """Set a device's IP settings (``config_network``): DHCP, or a static address.
+
+        A wrong static address can leave the device unreachable until it is
+        reset, so callers should preview first. Takes the same arguments as
+        :meth:`preview_device_ip_settings`.
+
+        Returns:
+            True on success, including when nothing changes (no request is
+            sent then), False when the record has no ``_id``.
+
+        Raises:
+            UniFiNotFoundError: If the device does not exist.
+            UniFiValidationError: The change is refused; see
+                :meth:`preview_device_ip_settings`.
+        """
+        device, change = await self._ip_settings_change(device_mac, mode, fields)
+        if change["unchanged"]:
+            logger.info("IP settings on device [redacted] are already as requested")
+            return True
+        if "_id" not in device.raw:
+            logger.error("Cannot set IP settings for [redacted]: missing _id in raw payload.")
+            return False
+        try:
+            api_request = ApiRequest(
+                method="put",
+                path=f"/rest/device/{object_id(device.raw['_id'], 'device')}",
+                data={"config_network": change["config_network"]},
+            )
+            await self._connection.request(api_request)
+            logger.info("IP settings set to '%s' for device [redacted]", change["requested"].get("mode"))
+            self._connection._invalidate_cache(CACHE_PREFIX_DEVICES)
+            return True
+        except Exception as e:
+            logger.error("Error setting IP settings on device [redacted]: %s", type(e).__name__)
             raise
 
     async def set_device_disabled(self, device_mac: str, disabled: bool) -> bool:
@@ -467,24 +733,25 @@ class DeviceManager:
         Returns:
             True on success, False on failure.
         """
+        device_mac = normalize_mac(device_mac) or device_mac
         try:
             device = await self.get_device_details(device_mac)
             if not device or "_id" not in device.raw:
-                logger.error("Cannot set disabled state for %s: Not found or missing ID.", device_mac)
+                logger.error("Cannot set disabled state for [redacted]: Not found or missing ID.")
                 return False
             device_id = device.raw["_id"]
 
             api_request = ApiRequest(
                 method="put",
-                path=f"/rest/device/{device_id}",
+                path=f"/rest/device/{object_id(device_id, 'device')}",
                 data={"disabled": disabled},
             )
             await self._connection.request(api_request)
-            logger.info("Device %s %s", device_mac, "disabled" if disabled else "enabled")
+            logger.info("Device [redacted] %s", "disabled" if disabled else "enabled")
             self._connection._invalidate_cache(CACHE_PREFIX_DEVICES)
             return True
         except Exception as e:
-            logger.error("Error setting disabled state on device %s: %s", device_mac, e)
+            logger.error("Error setting disabled state on device [redacted]: %s", type(e).__name__)
             raise
 
     @staticmethod
@@ -519,6 +786,7 @@ class DeviceManager:
         Raises:
             UniFiNotFoundError: If the device does not exist.
         """
+        device_mac = normalize_mac(device_mac) or device_mac
         device = await self.get_device_details(device_mac)  # raises on miss
         if not self._is_pdu(device.raw):
             return None
@@ -583,13 +851,14 @@ class DeviceManager:
         Raises:
             UniFiNotFoundError: If the device does not exist.
         """
+        device_mac = normalize_mac(device_mac) or device_mac
         if outlet_index < 1:
             raise ValueError("outlet_index must be >= 1.")
         device = await self.get_device_details(device_mac)  # raises on miss
         if not self._is_pdu(device.raw):
             return None
         if "_id" not in device.raw:
-            logger.error("Cannot set outlet state on %s: missing _id in raw payload.", device_mac)
+            logger.error("Cannot set outlet state on [redacted]: missing _id in raw payload.")
             return None
         device_id = device.raw["_id"]
 
@@ -599,7 +868,7 @@ class DeviceManager:
             None,
         )
         if sensed is None:
-            logger.error("Outlet index %s not found on PDU %s.", outlet_index, device_mac)
+            logger.error("Outlet index %s not found on PDU [redacted].", outlet_index)
             return None
         if sensed.get("has_relay") is False:
             raise ValueError(
@@ -630,14 +899,13 @@ class DeviceManager:
 
         api_request = ApiRequest(
             method="put",
-            path=f"/rest/device/{device_id}",
+            path=f"/rest/device/{object_id(device_id, 'device')}",
             data={"outlet_overrides": overrides},
         )
         await self._connection.request(api_request)
         logger.info(
-            "Outlet %s on PDU %s set to relay_state=%s cycle_enabled=%s (preserved %d sibling overrides)",
+            "Outlet %s on PDU [redacted] set to relay_state=%s cycle_enabled=%s (preserved %d sibling overrides)",
             outlet_index,
-            device_mac,
             relay_state,
             target.get("cycle_enabled"),
             max(len(overrides) - 1, 0),
@@ -670,5 +938,5 @@ class DeviceManager:
             logger.info("Site LEDs %s", "enabled" if enabled else "disabled")
             return True
         except Exception as e:
-            logger.error("Error setting site LED state: %s", e)
+            logger.error("Error setting site LED state: %s", type(e).__name__)
             raise

@@ -1,15 +1,18 @@
 unifi:
-  host: ${oc.env:UNIFI_HOST,""}
-  username: ${oc.env:UNIFI_USERNAME,""}
-  password: ${oc.env:UNIFI_PASSWORD,""}
-  port: ${oc.env:UNIFI_PORT,443}
-  site: ${oc.env:UNIFI_SITE,default}
-  verify_ssl: ${oc.env:UNIFI_VERIFY_SSL,false}
-  controller_type: ${oc.env:UNIFI_CONTROLLER_TYPE,auto}
-  api_key: ${oc.env:UNIFI_API_KEY,""}
+  host: ${oc.env:UNIFI_NETWORK_HOST,""}
+  username: ${oc.env:UNIFI_NETWORK_USERNAME,""}
+  password: ${oc.env:UNIFI_NETWORK_PASSWORD,""}
+  port: ${oc.env:UNIFI_NETWORK_PORT,443}
+  site: ${oc.env:UNIFI_NETWORK_SITE,default}
+  verify_ssl: ${oc.env:UNIFI_NETWORK_VERIFY_SSL,false}
+  # SHA-256 of the certificate on the console's port; pins it and overrides verify_ssl.
+  # Prefer UNIFI_NETWORK_SSL_FINGERPRINT or UNIFI_SSL_FINGERPRINT.
+  ssl_fingerprint: ""
+  controller_type: ${oc.env:UNIFI_NETWORK_CONTROLLER_TYPE,auto}
+  api_key: ${oc.env:UNIFI_NETWORK_API_KEY,""}
 
 server:
-  host: ${oc.env:UNIFI_MCP_HOST,0.0.0.0}
+  host: ${oc.env:UNIFI_MCP_HOST,127.0.0.1}
   port: ${oc.env:UNIFI_MCP_PORT,3000}
   log_level: INFO
 
@@ -19,6 +22,8 @@ server:
   # - lazy: Register meta-tools, load others on-demand - RECOMMENDED for LLMs
   # - meta_only: Register only meta-tools, manual discovery - Maximum context savings
   tool_registration_mode: ${oc.env:UNIFI_TOOL_REGISTRATION_MODE,lazy}
+  defer_controller_init: ${oc.env:UNIFI_DEFER_CONTROLLER_INIT,false}
+  meta_tools_enabled: ${oc.env:UNIFI_META_TOOLS_ENABLED,true}
 
   # Tool filtering (optional, for eager mode)
   # Use these to limit which tools are registered for automation/n8n workflows
@@ -37,6 +42,7 @@ server:
   #     - oon            # OON policies (internet scheduling, app blocking, QoS, routing)
   #     - hotspot        # Vouchers for guest network
   #     - network        # Network/VLAN management
+  #     - nat            # V2 NAT rule reads
   #     - port_forwards  # Port forwarding rules
   #     - qos            # QoS/traffic shaping rules
   #     - routing        # Static routes (V1 API)
@@ -56,14 +62,23 @@ server:
   enabled_tools: ${oc.env:UNIFI_ENABLED_TOOLS,null}
 
   http:
-    enabled: ${oc.env:UNIFI_MCP_HTTP_ENABLED,true}
+    enabled: ${oc.env:UNIFI_MCP_HTTP_ENABLED,false}
     force: ${oc.env:UNIFI_MCP_HTTP_FORCE,false}
     transport: ${oc.env:UNIFI_MCP_HTTP_TRANSPORT,streamable-http}
+    # Bearer token every HTTP request must carry; empty leaves HTTP unauthenticated.
+    # UNIFI_<SERVER>_MCP_HTTP_AUTH_TOKEN and the _FILE/_COMMAND spellings take precedence.
+    auth_token: ${oc.env:UNIFI_MCP_HTTP_AUTH_TOKEN,""}
   diagnostics:
     enabled: ${oc.env:UNIFI_MCP_DIAGNOSTICS,false}
     log_tool_args: ${oc.env:UNIFI_MCP_DIAG_LOG_TOOL_ARGS,true}
     log_tool_result: ${oc.env:UNIFI_MCP_DIAG_LOG_TOOL_RESULT,true}
     max_payload_chars: ${oc.env:UNIFI_MCP_DIAG_MAX_PAYLOAD,2000}
+
+network:
+  events:
+    buffer_size: ${oc.env:UNIFI_NETWORK_EVENT_BUFFER_SIZE,100}
+    buffer_ttl_seconds: ${oc.env:UNIFI_NETWORK_EVENT_BUFFER_TTL,300}
+    websocket_enabled: ${oc.env:UNIFI_NETWORK_WEBSOCKET_ENABLED,true}
 
 policy:
   response:
@@ -72,6 +87,7 @@ policy:
 
 # Permissions are controlled via environment variables:
 #   UNIFI_TOOL_PERMISSION_MODE=confirm|bypass (default: confirm)
+#   UNIFI_REQUIRE_PREVIEW_TOKEN=true|false (default: false; confirm=true needs the preview's token)
 #   UNIFI_POLICY_<ACTION>=true|false (global policy gates)
 #   UNIFI_POLICY_<SERVER>_<ACTION>=true|false (per-server)
 #   UNIFI_POLICY_<SERVER>_<CATEGORY>_<ACTION>=true|false (per-category)

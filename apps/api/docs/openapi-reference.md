@@ -4,6 +4,28 @@
 > Regenerate with `python -m unifi_api.graphql.docgen`.
 
 
+## Site Manager connection
+
+### `DELETE /v1/sitemanager/connection` — Delete
+
+### `GET /v1/sitemanager/connection` — Get
+
+
+**Returns:** `SiteManagerConnectionOut`
+
+### `PATCH /v1/sitemanager/connection` — Patch
+
+
+**Returns:** `SiteManagerConnectionOut`
+
+### `POST /v1/sitemanager/connection` — Create
+
+### `POST /v1/sitemanager/connection/probe` — Probe
+
+
+**Returns:** `SiteManagerProbeOut`
+
+
 ## access/credentials
 
 ### `GET /v1/sites/{site_id}/credentials` — List Credentials
@@ -154,6 +176,7 @@ DoorManager.get_door_status raises UniFiNotFoundError on miss → 404.
 - `site_id` (path) (required)
 - `limit` (query)
 - `cursor` (query)
+- `topic` (query)
 - `controller` (query)
 
 
@@ -323,6 +346,159 @@ Get a UniFi Access Developer API visitor by a UUID returned from the visitor fam
 
 - `site_id` (path) (required)
 - `visitor_id` (path) (required)
+- `controller` (query)
+
+
+**Returns:** `object`
+
+
+## innerspace/devices
+
+### `GET /v1/sites/{site_id}/innerspace/access-points` — List InnerSpace access points
+
+
+Access points with position, height, azimuth and mount. The path site_id is ignored; filter by InnerSpace site with innerspace_site_id. Read-only, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+
+
+**Parameters:**
+
+- `site_id` (path) (required)
+- `innerspace_site_id` (query)
+- `unit` (query)
+- `controller` (query)
+
+
+**Returns:** `object`
+
+### `GET /v1/sites/{site_id}/innerspace/floor-plans/{plan_id}/devices` — List the devices placed on an InnerSpace floor plan
+
+
+Devices placed on one floor plan with position and height. The result reports limit, total and whether the list was cut. The path site_id is ignored; filter by InnerSpace site with innerspace_site_id. Read-only, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+
+
+**Parameters:**
+
+- `site_id` (path) (required)
+- `plan_id` (path) (required)
+- `limit` (query)
+- `unit` (query)
+- `controller` (query)
+
+
+**Returns:** `object`
+
+### `GET /v1/sites/{site_id}/innerspace/inventory` — List unplaced InnerSpace inventory
+
+
+Devices the console has adopted that are not yet placed on a floor plan. The path site_id is ignored; filter by InnerSpace site with innerspace_site_id. Read-only, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+
+
+**Parameters:**
+
+- `site_id` (path) (required)
+- `innerspace_site_id` (query)
+- `controller` (query)
+
+
+**Returns:** `object`
+
+### `GET /v1/sites/{site_id}/innerspace/switches` — List InnerSpace switches
+
+
+Switches with position. The path site_id is ignored; filter by InnerSpace site with innerspace_site_id. Read-only, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+
+
+**Parameters:**
+
+- `site_id` (path) (required)
+- `innerspace_site_id` (query)
+- `unit` (query)
+- `controller` (query)
+
+
+**Returns:** `object`
+
+
+## innerspace/floor-plans
+
+### `GET /v1/sites/{site_id}/innerspace/floor-plans` — List InnerSpace floor plans
+
+
+Floor plans with scale, image size, image file name and image scale and offset. The path site_id is ignored; filter by InnerSpace site with innerspace_site_id. Read-only, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+
+
+**Parameters:**
+
+- `site_id` (path) (required)
+- `innerspace_site_id` (query)
+- `controller` (query)
+
+
+**Returns:** `object`
+
+### `GET /v1/sites/{site_id}/innerspace/floor-plans/{plan_id}/asset` — Get InnerSpace plan image metadata
+
+
+Image metadata of one floor plan: file name, type, pixel size and scale. The API never returns the image; read it through the InnerSpace MCP server's plan image resources. The path site_id is ignored; filter by InnerSpace site with innerspace_site_id. Read-only, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+
+
+**Parameters:**
+
+- `site_id` (path) (required)
+- `plan_id` (path) (required)
+- `controller` (query)
+
+
+**Returns:** `object`
+
+
+## innerspace/project
+
+### `GET /v1/sites/{site_id}/innerspace/floor-plans/{plan_id}/walls` — List the walls of an InnerSpace floor plan
+
+
+Walls of one floor plan with end points in the plan's own frame. The result reports limit, total and whether the list was cut. The path site_id is ignored; filter by InnerSpace site with innerspace_site_id. Read-only, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+
+
+**Parameters:**
+
+- `site_id` (path) (required)
+- `plan_id` (path) (required)
+- `limit` (query)
+- `unit` (query)
+- `controller` (query)
+
+
+**Returns:** `object`
+
+### `GET /v1/sites/{site_id}/innerspace/project` — Get the InnerSpace project
+
+
+The project's title, its floor plans with their scale, and its wall types; every shape with include_shapes (large). The path site_id is ignored; filter by InnerSpace site with innerspace_site_id. Read-only, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+
+
+**Parameters:**
+
+- `site_id` (path) (required)
+- `include_shapes` (query)
+- `unit` (query)
+- `controller` (query)
+
+
+**Returns:** `object`
+
+
+## innerspace/status
+
+### `GET /v1/sites/{site_id}/innerspace/status` — Get InnerSpace status
+
+
+Whether the InnerSpace application is installed and running on the UniFi OS console, with its version. The path site_id is ignored. Read-only, through the console session.
+
+
+**Parameters:**
+
+- `site_id` (path) (required)
 - `controller` (query)
 
 
@@ -568,6 +744,22 @@ Get a UniFi Access Developer API visitor by a UUID returned from the visitor fam
 
 **Returns:** `Page_LegacyFirewallRuleModel_`
 
+### `GET /v1/sites/{site_id}/firewall/policy-order` — Get the V2 firewall policy order for a zone pair
+
+
+Returns the order of the user-defined firewall policies for a source/destination zone pair, read through the V2 API with Network session credentials. These IDs are scoped to the V2 firewall policy tool family — do not pass them to the Integration API ordering queries or actions.
+
+
+**Parameters:**
+
+- `site_id` (path) (required)
+- `source_zone_id` (query) (required)
+- `destination_zone_id` (query) (required)
+- `controller` (query)
+
+
+**Returns:** `Detail_FirewallPolicyOrderModel_`
+
 ### `GET /v1/sites/{site_id}/firewall/policy-ordering` — Get firewall policy ordering for a zone pair (integration API)
 
 
@@ -715,6 +907,35 @@ Returns the user-defined firewall policy ordering for a source/destination zone 
 **Returns:** `Detail_UserGroupModel_`
 
 
+## network/incident_evidence
+
+### `GET /v1/sites/{site_id}/incident-evidence/network` — Get Network Incident Evidence
+
+
+Collect bounded, read-only Network event evidence for one incident window. Returns a unifi-incident-evidence-view by default: every source's coverage, failures and budget usage plus bounded record citations, with omitted records counted; detail=full returns the whole unifi-incident-evidence document. The read stops at the first spent budget and says so; check coverage_complete before treating an empty result as an all-clear.
+
+
+**Parameters:**
+
+- `site_id` (path) (required)
+- `start` (query) (required)
+- `end` (query) (required)
+- `device_macs` (query)
+- `location_id` (query)
+- `max_window_seconds` (query)
+- `max_events` (query)
+- `max_calls` (query)
+- `max_elapsed_ms` (query)
+- `mappings` (query)
+- `detail` (query)
+- `max_records_returned` (query)
+- `resume_after` (query)
+- `controller` (query)
+
+
+**Returns:** `Detail_dict_`
+
+
 ## network/lldp
 
 ### `GET /v1/sites/{site_id}/lldp-neighbors` — List Lldp Neighbors
@@ -745,6 +966,68 @@ Returns the user-defined firewall policy ordering for a source/destination zone 
 
 
 **Returns:** `object`
+
+
+## network/mdns
+
+### `GET /v1/sites/{site_id}/mdns-settings` — Get Mdns Settings
+
+
+**Parameters:**
+
+- `site_id` (path) (required)
+- `controller` (query)
+
+
+**Returns:** `Detail_MdnsSettingsModel_`
+
+
+## network/mgmt
+
+### `GET /v1/sites/{site_id}/mgmt-settings` — Get Mgmt Settings
+
+
+**Parameters:**
+
+- `site_id` (path) (required)
+- `controller` (query)
+
+
+**Returns:** `object`
+
+
+## network/nat
+
+### `GET /v1/sites/{site_id}/nat-rules` — List Nat Rules
+
+
+List V2 NAT rules in descending controller ID order. These IDs are scoped to the V2 NAT tool family — do not pass them to port-forward or Integration API tools.
+
+
+**Parameters:**
+
+- `site_id` (path) (required)
+- `limit` (query)
+- `cursor` (query)
+- `controller` (query)
+
+
+**Returns:** `Page_NatRuleModel_`
+
+### `GET /v1/sites/{site_id}/nat-rules/{rule_id}` — Get Nat Rule
+
+
+Get a NAT rule by its V2 NAT-family ID; port-forward and Integration API IDs are not portable.
+
+
+**Parameters:**
+
+- `site_id` (path) (required)
+- `rule_id` (path) (required)
+- `controller` (query)
+
+
+**Returns:** `Detail_NatRuleModel_`
 
 
 ## network/networks
@@ -891,7 +1174,7 @@ TIMESERIES; calls stats_manager.get_device_stats (PR4).
 ### `GET /v1/sites/{site_id}/stats/dpi` — Get Dpi Stats
 
 
-DETAIL kind currently; manager method is stats_manager.get_dpi_stats.
+DPI restriction rules and groups (configuration, not traffic); stats_manager.get_dpi_stats.
 
 
 **Parameters:**
@@ -1277,7 +1560,7 @@ DETAIL kind currently; manager method is stats_manager.get_dpi_stats.
 ### `GET /v1/sites/{site_id}/event-types` — Get Event Types
 
 
-DETAIL — event_manager.get_event_type_prefixes (sync method, returns list).
+DETAIL — event_manager.get_event_types (async method, returns list).
 
 
 **Parameters:**
@@ -1338,6 +1621,38 @@ LIST kind per Phase 4A — manager returns multi-element list of subsystems.
 
 
 **Returns:** `object`
+
+
+## network/threat_management
+
+### `GET /v1/sites/{site_id}/threat-management-settings` — Get Threat Management Settings
+
+
+**Parameters:**
+
+- `site_id` (path) (required)
+- `controller` (query)
+
+
+**Returns:** `Detail_ThreatManagementSettingsModel_`
+
+
+## network/threat_posture
+
+### `GET /v1/sites/{site_id}/threat-posture` — Get Threat Posture
+
+
+Read CyberSecure posture. Gateway device IDs belong to the legacy Network device family.
+
+
+**Parameters:**
+
+- `site_id` (path) (required)
+- `period` (query)
+- `controller` (query)
+
+
+**Returns:** `Detail_ThreatPostureModel_`
 
 
 ## network/traffic-flows
@@ -1402,6 +1717,17 @@ LIST kind per Phase 4A — manager returns multi-element list of subsystems.
 
 
 ## network/vpn
+
+### `GET /v1/sites/{site_id}/teleport-settings` — Get Teleport Settings
+
+
+**Parameters:**
+
+- `site_id` (path) (required)
+- `controller` (query)
+
+
+**Returns:** `Detail_TeleportSettingsModel_`
 
 ### `GET /v1/sites/{site_id}/vpn-clients` — List Vpn Clients
 
@@ -1554,6 +1880,18 @@ LIST kind per Phase 4A — manager returns multi-element list of subsystems.
 **Returns:** `Detail_CameraModel_`
 
 ### `GET /v1/sites/{site_id}/cameras/{camera_id}/analytics` — Get Camera Analytics
+
+
+**Parameters:**
+
+- `site_id` (path) (required)
+- `camera_id` (path) (required)
+- `controller` (query)
+
+
+**Returns:** `object`
+
+### `GET /v1/sites/{site_id}/cameras/{camera_id}/detection-areas` — List Camera Detection Areas
 
 
 **Parameters:**
@@ -1737,6 +2075,35 @@ raises 404 via UniFiNotFoundError if the camera is unknown.
 **Returns:** `object`
 
 
+## protect/incident_evidence
+
+### `GET /v1/sites/{site_id}/incident-evidence/protect` — Get Protect Incident Evidence
+
+
+Collect bounded, read-only Protect event evidence for one incident window. Returns a unifi-incident-evidence-view by default: every source's coverage, failures and budget usage plus bounded record citations, with omitted records counted; detail=full returns the whole unifi-incident-evidence document. Each camera ID is its own source. The read stops at the first spent budget and says so; check coverage_complete before treating an empty result as an all-clear.
+
+
+**Parameters:**
+
+- `site_id` (path) (required)
+- `start` (query) (required)
+- `end` (query) (required)
+- `camera_ids` (query)
+- `location_id` (query)
+- `max_window_seconds` (query)
+- `max_events` (query)
+- `max_calls` (query)
+- `max_elapsed_ms` (query)
+- `mappings` (query)
+- `detail` (query)
+- `max_records_returned` (query)
+- `resume_after` (query)
+- `controller` (query)
+
+
+**Returns:** `Detail_dict_`
+
+
 ## protect/lights
 
 ### `GET /v1/sites/{site_id}/lights` — List Lights
@@ -1908,6 +2275,9 @@ No native ``protect_get_sensor`` tool exists — filter from LIST.
 ### `GET /v1/sites/{site_id}/alarm-profiles` — Alarm List Profiles
 
 
+List configured alarm profiles, including each profile's state and state_set_at timestamp. Use arm_compatible to determine whether a profile id can be passed to the arm and disarm actions.
+
+
 **Parameters:**
 
 - `site_id` (path) (required)
@@ -1976,12 +2346,138 @@ No native ``protect_get_sensor`` tool exists — filter from LIST.
 **Returns:** `object`
 
 
+## sitemanager/inventory
+
+### `GET /v1/sitemanager/devices` — List Sitemanager Devices
+
+
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+
+
+**Parameters:**
+
+- `host_ids` (query)
+- `updated_since` (query)
+- `page_size` (query)
+- `cursor` (query)
+
+
+**Returns:** `Page_SiteManagerHostDevicesModel_`
+
+### `GET /v1/sitemanager/hosts` — List Sitemanager Hosts
+
+
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+
+
+**Parameters:**
+
+- `page_size` (query)
+- `cursor` (query)
+
+
+**Returns:** `Page_SiteManagerHostModel_`
+
+### `GET /v1/sitemanager/hosts/{host_id}` — Get Sitemanager Host
+
+
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+
+
+**Parameters:**
+
+- `host_id` (path) (required)
+- `include_reported_state` (query)
+
+
+**Returns:** `Detail_SiteManagerHostModel_`
+
+### `GET /v1/sitemanager/sites` — List Sitemanager Sites
+
+
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+
+
+**Parameters:**
+
+- `page_size` (query)
+- `cursor` (query)
+
+
+**Returns:** `Page_SiteManagerSiteModel_`
+
+
+## sitemanager/isp-metrics
+
+### `GET /v1/sitemanager/isp-metrics` — Get Sitemanager Isp Metrics
+
+
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+
+
+**Parameters:**
+
+- `metric_type` (query)
+- `duration` (query)
+- `begin_timestamp` (query)
+- `end_timestamp` (query)
+- `period_limit` (query)
+
+
+**Returns:** `SiteManagerIspMetricsModel`
+
+### `POST /v1/sitemanager/isp-metrics/query` — Query Sitemanager Isp Metrics
+
+
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+
+
+**Returns:** `SiteManagerIspMetricsQueryResultModel`
+
+
+## sitemanager/sdwan
+
+### `GET /v1/sitemanager/sd-wan-configs` — List Sitemanager Sdwan Configs
+
+
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+
+
+**Returns:** `Page_SiteManagerSdwanConfigSummaryModel_`
+
+### `GET /v1/sitemanager/sd-wan-configs/{config_id}` — Get Sitemanager Sdwan Config
+
+
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+
+
+**Parameters:**
+
+- `config_id` (path) (required)
+
+
+**Returns:** `Detail_SiteManagerSdwanConfigModel_`
+
+### `GET /v1/sitemanager/sd-wan-configs/{config_id}/status` — Get Sitemanager Sdwan Config Status
+
+
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+
+
+**Parameters:**
+
+- `config_id` (path) (required)
+
+
+**Returns:** `Detail_SiteManagerSdwanConfigStatusModel_`
+
+
 ## untagged
 
 ### `POST /v1/actions/{tool_name}` — Preview or execute a catalog action
 
 
-Read actions execute immediately. Mutations with `confirm=false` validate the request and return a non-mutating preview with `requires_confirmation=true`; no mutation manager is invoked. Send the same request with `confirm=true` to execute it. Capability and argument checks apply to both paths.
+Read actions execute immediately. Mutations with `confirm=false` validate the request and return a non-mutating partial request preview with `requires_confirmation=true`; no mutation manager is invoked. It does not show freshly merged controller state. Send the same request with `confirm=true` to execute it; Manager-level validation runs during execution. Capability and argument checks apply to both paths.
 
 
 **Parameters:**
@@ -1997,6 +2493,7 @@ Read actions execute immediately. Mutations with `confirm=false` validate the re
 **Parameters:**
 
 - `controller` (query)
+- `sitemanager_connection` (query)
 - `outcome` (query)
 - `since` (query)
 - `until` (query)
@@ -2135,6 +2632,16 @@ template under /v1/sites/{site_id}/.
 
 
 **Returns:** `object`
+
+### `POST /v1/sitemanager/actions/{tool_name}` — Post Sitemanager Action
+
+
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+
+
+**Parameters:**
+
+- `tool_name` (path) (required)
 
 ### `GET /v1/streams/access/doors/{door_id}/events` — Stream Access Door Events
 

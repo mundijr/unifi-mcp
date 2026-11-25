@@ -3,13 +3,16 @@
 # ============================================================================
 # Builder stage — install dependencies into an isolated venv
 # ============================================================================
-FROM python:3.13-slim AS builder
+FROM python:3.15-slim AS builder
 
 WORKDIR /build
 
 # Version passed from CI/CD (used by hatch-vcs when git is unavailable)
 ARG VERSION=0.0.0.dev0
 ENV SETUPTOOLS_SCM_PRETEND_VERSION=${VERSION}
+# unifi-core carries its own release version, not the image's
+ARG CORE_VERSION=0.0.0.dev0
+ENV SETUPTOOLS_SCM_PRETEND_VERSION_FOR_UNIFI_CORE=${CORE_VERSION}
 
 RUN pip install --no-cache-dir uv
 
@@ -38,7 +41,7 @@ RUN uv sync --frozen --no-dev --package unifi-api-server
 # ============================================================================
 # Runtime stage — slim image with just the venv + app source
 # ============================================================================
-FROM python:3.13-slim AS runtime
+FROM python:3.15-slim AS runtime
 
 # curl is needed for the HEALTHCHECK; ca-certificates for HTTPS to controllers
 RUN apt-get update \

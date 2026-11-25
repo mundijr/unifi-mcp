@@ -18,35 +18,21 @@ from unifi_core.exceptions import UniFiConnectionError, UniFiNotFoundError
 @pytest.fixture
 def cm_proxy():
     """ConnectionManager with proxy available."""
-    cm = AccessConnectionManager(host="192.168.1.1", username="admin", password="secret")
+    cm = AccessConnectionManager(host="192.0.2.1", username="admin", password="secret")
     cm._proxy_available = True
     cm._proxy_session = MagicMock()
     return cm
 
 
 @pytest.fixture
-def cm_api():
-    """ConnectionManager with API client available."""
-    cm = AccessConnectionManager(host="192.168.1.1", username="", password="", api_key="test-key")
-    cm._api_client_available = True
-    cm._api_client = AsyncMock()
-    return cm
-
-
-@pytest.fixture
 def cm_none():
     """ConnectionManager with no auth paths."""
-    return AccessConnectionManager(host="192.168.1.1", username="", password="")
+    return AccessConnectionManager(host="192.0.2.1", username="", password="")
 
 
 @pytest.fixture
 def event_mgr_proxy(cm_proxy):
     return EventManager(cm_proxy)
-
-
-@pytest.fixture
-def event_mgr_api(cm_api):
-    return EventManager(cm_api)
 
 
 @pytest.fixture
@@ -70,6 +56,13 @@ class TestEventBufferExtended:
         events = buf.get_recent()
         assert events[0]["seq"] == 4
         assert events[-1]["seq"] == 2
+
+    def test_buffer_limit_zero_returns_empty(self):
+        """An explicit limit=0 means zero results, not unlimited."""
+        buf = EventBuffer(max_size=10, ttl_seconds=300)
+        for i in range(5):
+            buf.add({"type": "test", "seq": i})
+        assert buf.get_recent(limit=0) == []
 
     def test_buffer_ttl_expiration(self):
         """Buffer skips events older than TTL."""
@@ -124,22 +117,10 @@ class TestEventManagerBuffer:
 
 class TestEventManagerWebsocket:
     @pytest.mark.asyncio
-    async def test_start_listening_with_api_client(self, event_mgr_api, cm_api):
-        """start_listening starts websocket via API client."""
-        cm_api.start_websocket = MagicMock()
-        await event_mgr_api.start_listening()
-        cm_api.start_websocket.assert_called_once()
-
-    @pytest.mark.asyncio
     async def test_start_listening_without_api_client(self, event_mgr_proxy):
         """start_listening logs warning when no API client."""
         # Should not raise
         await event_mgr_proxy.start_listening()
-
-    def test_on_event_dict(self, event_mgr_proxy):
-        """_on_event buffers dict events."""
-        event_mgr_proxy._on_event({"type": "door_open", "door_id": "d1"})
-        assert event_mgr_proxy.buffer_size == 1
 
     def test_on_event_object(self, event_mgr_proxy):
         """_on_event converts object events to dict."""
@@ -183,7 +164,7 @@ class TestEventManagerREST:
 
     @pytest.mark.asyncio
     async def test_list_events_with_filters(self, event_mgr_proxy, cm_proxy):
-        """list_events passes filters and topic in the POST body."""
+        """list_events translates start/end to since/until RFC3339 and omits ignored keys."""
         with patch.object(cm_proxy, "proxy_request", new_callable=AsyncMock) as mock_req:
             mock_req.return_value = {"data": {"events": []}}
             await event_mgr_proxy.list_events(
@@ -198,11 +179,23 @@ class TestEventManagerREST:
         call_args = mock_req.call_args
         body = call_args[1]["json"]
         assert body["topic"] == "admin_activity"
-        assert body["door_id"] == "d1"
-        assert body["user_id"] == "u1"
-        assert body["start"] == "2026-03-01"
-        assert body["end"] == "2026-03-17"
-        assert "page_size=10" in call_args[0][1]
+        assert body["since"] == "2026-03-01T00:00:00Z"
+        assert body["until"] == "2026-03-17T00:00:00Z"
+        assert "door_id" not in body
+        assert "user_id" not in body
+        assert "start" not in body
+        assert "end" not in body
+        assert "page_size=100" in call_args[0][1]
+
+    @pytest.mark.asyncio
+    async def test_list_events_limit_zero_returns_empty_without_calling_controller(self, event_mgr_proxy, cm_proxy):
+        """An explicit limit=0 means zero results locally; page_size=0 is not trustworthy
+        across controllers (the reference Access controller treats it as uncapped)."""
+        with patch.object(cm_proxy, "proxy_request", new_callable=AsyncMock) as mock_req:
+            events = await event_mgr_proxy.list_events(limit=0)
+
+        assert events == []
+        mock_req.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_list_events_no_proxy(self, event_mgr_none):
@@ -266,18 +259,6 @@ class TestEventManagerREST:
         assert "until=" in path
         assert "interval=3600" in path
         assert "door_id=d1" in path
-
-    @pytest.mark.asyncio
-    async def test_get_activity_summary_default_days(self, event_mgr_proxy, cm_proxy):
-        """get_activity_summary uses correct time range for default 7 days."""
-        with patch.object(cm_proxy, "proxy_request", new_callable=AsyncMock) as mock_req:
-            mock_req.return_value = {"data": {}}
-            await event_mgr_proxy.get_activity_summary()
-
-        path = mock_req.call_args[0][1]
-        # The 'since' parameter should be approximately 7 days ago
-        assert "since=" in path
-        assert "until=" in path
 
     @pytest.mark.asyncio
     async def test_get_activity_summary_no_proxy(self, event_mgr_none):

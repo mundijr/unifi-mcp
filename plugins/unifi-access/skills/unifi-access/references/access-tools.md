@@ -1,4 +1,4 @@
-# Access Server Tool Reference (36 tools)
+# Access Server Tool Reference (38 tools)
 
 Complete reference for `access_*` tools. All read tools are always available. All mutations are **disabled by default** — the user must explicitly enable them because Access controls physical door locks and building entry.
 
@@ -24,8 +24,9 @@ Always available, regardless of registration mode.
 |------|---------|
 | `access_tool_index` | Discover tools (names+descriptions by default; pass `include_schemas` for full schemas) |
 | `access_execute` | Execute any tool by name (essential in lazy mode) |
-| `access_batch` | Run multiple tools in parallel |
-| `access_batch_status` | Check status of an async batch job |
+| `access_batch` | Run several tools as jobs: writes one at a time in submission order, reads concurrently up to a cap |
+| `access_batch_status` | Check job status: `queued` (with its `position` among the writes ahead), `running`, `done`, `error` or `cancelled` |
+| `access_batch_cancel` | Cancel jobs that are still `queued`; a running or finished job is reported, not cancelled |
 
 ---
 
@@ -244,27 +245,27 @@ If mutations fail with auth errors, the user likely needs to set `UNIFI_ACCESS_U
 
 ### "Security audit — who has access?"
 ```
-access_batch(tools=[
+access_batch(operations=[
     {"tool": "access_list_users"},
     {"tool": "access_list_credentials"},
     {"tool": "access_list_policies"},
     {"tool": "access_list_doors"},
-    {"tool": "access_get_activity_summary", "args": {"days": 30}}
+    {"tool": "access_get_activity_summary", "arguments": {"days": 30}}
 ])
 ```
 
 ### "A door reader seems offline"
 1. `access_list_devices` → check device connection state
 2. `access_get_device(device_id="...")` → detailed status including IP/MAC
-3. Cross-reference with Network: `unifi_lookup_by_ip(ip="<reader IP>")` → check network connectivity
+3. Cross-reference with Network: `unifi_lookup_by_ip(ip_address="<reader IP>")` → check network connectivity
 4. If needed: `access_reboot_device(device_id="...", confirm=true)` → reboot (requires permission)
 
 ### "Lock everything down"
 1. `access_list_doors` → get all door IDs
 2. Lock each door via batch:
 ```
-access_batch(tools=[
-    {"tool": "access_lock_door", "args": {"door_id": "door-1-uuid", "confirm": true}},
-    {"tool": "access_lock_door", "args": {"door_id": "door-2-uuid", "confirm": true}}
+access_batch(operations=[
+    {"tool": "access_lock_door", "arguments": {"door_id": "door-1-uuid", "confirm": true}},
+    {"tool": "access_lock_door", "arguments": {"door_id": "door-2-uuid", "confirm": true}}
 ])
 ```

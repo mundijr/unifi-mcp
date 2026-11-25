@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from uiprotect.data import EventType, ModelType, SmartDetectObjectType, WSAction
+from uiprotect.data import Event, EventType, ModelType, SmartDetectObjectType, WSAction
 
 from unifi_core.exceptions import UniFiNotFoundError
 from unifi_core.protect.managers.event_manager import EventManager
@@ -48,6 +48,7 @@ def _make_connection_manager(events=None) -> MagicMock:
     cm.client.get_event = AsyncMock()
     cm.client.get_event_thumbnail = AsyncMock()
     cm.client.api_request = AsyncMock(return_value={"groups": []})
+    cm.client.api_request_raw = AsyncMock(return_value=b"")
     cm.client.subscribe_websocket = MagicMock(return_value=MagicMock())  # unsub callable
     return cm
 
@@ -294,15 +295,47 @@ class TestEventManagerListEvents:
         assert call_kwargs["limit"] == 10
 
     @pytest.mark.asyncio
-    async def test_list_with_time_range(self):
+    async def test_untyped_time_range_is_one_raw_request(self):
+        # uiprotect's get_events pages through the whole range when types is
+        # missing, so an untyped range must go to the events endpoint directly.
+        cm = _make_connection_manager()
+        cm.client.api_request_list = AsyncMock(return_value=[])
+        mgr = EventManager(cm)
+        start = datetime(2026, 3, 15, tzinfo=timezone.utc)
+        end = datetime(2026, 3, 16, tzinfo=timezone.utc)
+        await mgr.list_events(start=start, end=end, limit=150)
+        cm.client.get_events.assert_not_awaited()
+        cm.client.api_request_list.assert_awaited_once()
+        params = cm.client.api_request_list.call_args.kwargs["params"]
+        assert params["start"] == int(start.timestamp() * 1000)
+        assert params["end"] == int(end.timestamp() * 1000)
+        assert params["limit"] == 150
+        assert "types" not in params
+
+    @pytest.mark.asyncio
+    async def test_start_without_end_keeps_the_sdk(self):
+        # The NVR rejects a start without an end when limit is above 100.
+        cm = _make_connection_manager()
+        cm.client.api_request_list = AsyncMock(return_value=[])
+        mgr = EventManager(cm)
+        start = datetime(2026, 3, 15, tzinfo=timezone.utc)
+        await mgr.list_events(start=start, limit=150)
+        cm.client.api_request_list.assert_not_awaited()
+        call_kwargs = cm.client.get_events.call_args.kwargs
+        assert call_kwargs["start"] == start
+        assert "end" not in call_kwargs
+
+    @pytest.mark.asyncio
+    async def test_typed_time_range_uses_the_sdk(self):
         cm = _make_connection_manager()
         mgr = EventManager(cm)
         start = datetime(2026, 3, 15, tzinfo=timezone.utc)
         end = datetime(2026, 3, 16, tzinfo=timezone.utc)
-        await mgr.list_events(start=start, end=end)
+        await mgr.list_events(start=start, end=end, event_type="motion")
         call_kwargs = cm.client.get_events.call_args.kwargs
         assert call_kwargs["start"] == start
         assert call_kwargs["end"] == end
+        assert call_kwargs["types"] == [EventType.MOTION]
 
     @pytest.mark.asyncio
     async def test_empty_results(self):
@@ -603,7 +636,39 @@ class TestEventManagerAcknowledgeEvent:
         result = await mgr.apply_acknowledge_event("evt-1")
         assert result["acknowledged"] is True
         assert result["is_favorite"] is True
-        event.save_device.assert_awaited_once()
+        cm.client.api_request_raw.assert_awaited_once_with("favorite-events/evt-1", method="post")
+
+    @pytest.mark.asyncio
+    async def test_apply_is_a_noop_when_already_acknowledged(self):
+        event = _make_event(id="evt-1", is_favorite=True)
+        cm = _make_connection_manager()
+        cm.client.get_event = AsyncMock(return_value=event)
+        mgr = EventManager(cm)
+
+        result = await mgr.apply_acknowledge_event("evt-1")
+
+        assert result["acknowledged"] is True
+        cm.client.api_request_raw.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_apply_does_not_use_unsupported_sdk_event_save(self):
+        event = Event(
+            id="evt-1",
+            type=EventType.MOTION,
+            start=datetime(2026, 3, 16, 12, 0, tzinfo=timezone.utc),
+            is_favorite=False,
+        )
+        cm = _make_connection_manager()
+        cm.client.get_event = AsyncMock(return_value=event)
+        mgr = EventManager(cm)
+
+        with patch.object(Event, "save_device", autospec=True) as save_device:
+            result = await mgr.apply_acknowledge_event("evt-1")
+
+        assert result["acknowledged"] is True
+        assert result["is_favorite"] is True
+        save_device.assert_not_awaited()
+        cm.client.api_request_raw.assert_awaited_once_with("favorite-events/evt-1", method="post")
 
     @pytest.mark.asyncio
     async def test_apply_not_found(self):

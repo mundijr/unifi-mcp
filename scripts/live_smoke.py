@@ -30,17 +30,28 @@ from typing import Any
 
 from dotenv import load_dotenv
 from mcp.types import CallToolResult
+from unifi_mcp_shared.meta_tools import is_meta_tool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 API_ACTION_CATALOG = REPO_ROOT / "apps/api/src/unifi_api/action_catalog.json"
 RUN_PREFIX = "codex-smoke"
+# Drive write tools whose preview arguments come from Drive reads.
+DRIVE_PREVIEW_TOOLS = frozenset({"drive_set_file_service", "drive_add_nfs_connection", "drive_update_nfs_connection"})
+# A documentation address (TEST-NET-1): no real host can mount with it.
+DRIVE_SMOKE_NFS_CLIENT = "192.0.2.123"
 
 
 SERVER_PACKAGES = {
     "network": "unifi-network-mcp",
     "protect": "unifi-protect-mcp",
     "access": "unifi-access-mcp",
+    "sitemanager": "unifi-sitemanager-mcp",
+    "innerspace": "unifi-innerspace-mcp",
+    "drive": "unifi-drive-mcp",
 }
+
+# Servers that ship a support-bundle service. Site Manager, InnerSpace and Drive have none.
+SUPPORT_BUNDLE_SERVERS = ("network", "protect", "access")
 
 
 SERVER_CONFIGS = {
@@ -81,7 +92,77 @@ SERVER_CONFIGS = {
         "server_label": "UniFi Access",
         "close": "close",
     },
+    "sitemanager": {
+        "main": "unifi_sitemanager_mcp.main",
+        "runtime": "unifi_sitemanager_mcp.runtime",
+        "bootstrap": "unifi_sitemanager_mcp.bootstrap",
+        "categories": "unifi_sitemanager_mcp.categories",
+        "jobs": "unifi_sitemanager_mcp.jobs",
+        "tool_index": "unifi_sitemanager_mcp.tool_index",
+        "base_package": "unifi_sitemanager_mcp.tools",
+        "manifest": REPO_ROOT / "apps/sitemanager/src/unifi_sitemanager_mcp/tools_manifest.json",
+        "prefix": "sitemanager",
+        "server_label": "UniFi Site Manager",
+        "close": "close",
+    },
+    "innerspace": {
+        "main": "unifi_innerspace_mcp.main",
+        "runtime": "unifi_innerspace_mcp.runtime",
+        "bootstrap": "unifi_innerspace_mcp.bootstrap",
+        "categories": "unifi_innerspace_mcp.categories",
+        "jobs": "unifi_innerspace_mcp.jobs",
+        "tool_index": "unifi_innerspace_mcp.tool_index",
+        "base_package": "unifi_innerspace_mcp.tools",
+        "manifest": REPO_ROOT / "apps/innerspace/src/unifi_innerspace_mcp/tools_manifest.json",
+        "prefix": "innerspace",
+        "server_label": "UniFi InnerSpace",
+        "close": "close",
+    },
+    "drive": {
+        "main": "unifi_drive_mcp.main",
+        "runtime": "unifi_drive_mcp.runtime",
+        "bootstrap": "unifi_drive_mcp.bootstrap",
+        "categories": "unifi_drive_mcp.categories",
+        "jobs": "unifi_drive_mcp.jobs",
+        "tool_index": "unifi_drive_mcp.tool_index",
+        "base_package": "unifi_drive_mcp.tools",
+        "manifest": REPO_ROOT / "apps/drive/src/unifi_drive_mcp/tools_manifest.json",
+        "prefix": "drive",
+        "server_label": "UniFi Drive",
+        "close": "close",
+        # No startup login: the first read logs in, so it is the connection check.
+        "connect_probe": "drive_get_system_info",
+    },
 }
+
+
+# Site Manager reads one cloud account, so every list is one small page and
+# every detail argument comes from that family's own list results.
+SITEMANAGER_KEY_VAR = "UNIFI_SITEMANAGER_API_KEY"
+SITEMANAGER_PAGE_SIZE = 5
+SITEMANAGER_BASE_READS: dict[str, dict[str, Any]] = {
+    "sitemanager_list_hosts": {"page_size": SITEMANAGER_PAGE_SIZE},
+    "sitemanager_list_sites": {"page_size": SITEMANAGER_PAGE_SIZE},
+    "sitemanager_list_sdwan_configs": {},
+    "sitemanager_list_devices": {"page_size": SITEMANAGER_PAGE_SIZE},
+    "sitemanager_get_isp_metrics": {"metric_type": "5m", "duration": "24h", "period_limit": 1},
+}
+# Detail tool -> the read its arguments come from.
+SITEMANAGER_DETAIL_SOURCES = {
+    "sitemanager_get_host": "sitemanager_list_hosts",
+    "sitemanager_get_sdwan_config": "sitemanager_list_sdwan_configs",
+    "sitemanager_get_sdwan_config_status": "sitemanager_list_sdwan_configs",
+    "sitemanager_query_isp_metrics": "sitemanager_list_sites",
+}
+SITEMANAGER_DOMAIN_READS = (*SITEMANAGER_BASE_READS, *SITEMANAGER_DETAIL_SOURCES)
+SITEMANAGER_NO_KEY_REASON = (
+    "No Site Manager API key configured (UNIFI_SITEMANAGER_API_KEY, _FILE or _COMMAND); "
+    "target skipped and not validated"
+)
+
+
+class SiteManagerSetupError(ConnectionError):
+    """Site Manager setup failed; the reason is already recorded in the report."""
 
 
 STREAM_OR_HEAVY_READS = {
@@ -96,6 +177,8 @@ KNOWN_CONTROLLER_ISSUE_READS = {
 
 KNOWN_CONTROLLER_ISSUE_MARKERS = {
     "access_get_activity_summary": ("CODE_SYSTEM_ERROR", r"API code -3\b"),
+    # Network 11 no longer serves anomalies; the tool says so instead of an empty success.
+    "unifi_get_anomalies": (r"Anomalies are unavailable on this controller",),
     "unifi_create_firewall_policy": (
         "FirewallPolicyCreateRespondTrafficPolicyNotAllowed",
         "Firewall policy create respond traffic not allowed",
@@ -104,6 +187,7 @@ KNOWN_CONTROLLER_ISSUE_MARKERS = {
 
 
 RISKY_OPERATION_NAMES = {
+    "unifi_update_threat_management_settings",
     "access_lock_door",
     "access_reboot_device",
     "access_revoke_credential",
@@ -164,7 +248,7 @@ def measure_tool_result_sizes(raw: Any) -> dict[str, int]:
     """Measure content and structured result sizes without altering the result."""
     if isinstance(raw, CallToolResult):
         content = raw.content
-        structured = raw.structuredContent
+        structured = raw.structured_content
     elif isinstance(raw, tuple) and len(raw) == 2:
         content, structured = raw
     else:
@@ -178,6 +262,14 @@ def measure_tool_result_sizes(raw: Any) -> dict[str, int]:
         "structured_bytes": structured_bytes,
         "combined_response_bytes": content_bytes + structured_bytes,
     }
+
+
+# InnerSpace plan image resources: one template per image type, and the file header each must start with.
+INNERSPACE_IMAGE_TEMPLATES = {
+    "image/png": "innerspace://plans/{plan_id}/image",
+    "image/jpeg": "innerspace://plans/{plan_id}/image.jpg",
+}
+INNERSPACE_IMAGE_MAGIC = {"image/png": b"\x89PNG\r\n\x1a\n", "image/jpeg": b"\xff\xd8\xff"}
 
 
 @dataclass
@@ -211,7 +303,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run live smoke checks against UniFi MCP tools.")
     parser.add_argument(
         "--server",
-        choices=["network", "protect", "access", "all"],
+        choices=["network", "protect", "access", "sitemanager", "innerspace", "drive", "all"],
         required=False,
         help="Required for MCP-direct phases. Ignored for --phase api-actions / api-resources / api-streams.",
     )
@@ -224,6 +316,7 @@ def parse_args() -> argparse.Namespace:
             "lifecycle",
             "approved",
             "safe",
+            "support",
             "api-actions",
             "api-resources",
             "api-streams",
@@ -231,6 +324,8 @@ def parse_args() -> argparse.Namespace:
         default="safe",
         help=(
             "'safe' runs readonly, preview, and named safe lifecycles. "
+            "'support' explicitly authorizes read-only support connectivity probes over stdio "
+            "in all registration modes. "
             "'approved' runs explicitly approved mutations. "
             "'api-actions' is a manual-only phase: spins up unifi-api-server locally, "
             "registers the .env-configured controllers, exercises read-only tools "
@@ -249,7 +344,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--tool", action="append", default=[], help="Restrict to one or more tool names.")
     parser.add_argument("--include-heavy-reads", action="store_true")
     parser.add_argument("--interactive-risky", action="store_true")
+    parser.add_argument(
+        "--support-plugin-root",
+        type=Path,
+        help="For support only: marketplace checkout root; launch its pinned plugin commands.",
+    )
     args = parser.parse_args()
+    if args.support_plugin_root and args.phase != "support":
+        parser.error("--support-plugin-root requires --phase support")
+    if args.phase == "support" and (args.tool or args.include_heavy_reads or args.interactive_risky):
+        parser.error("support runs its complete fixed read-only matrix; tool/risky/heavy filters are not supported")
     if args.phase not in {"api-actions", "api-resources", "api-streams"} and not args.server:
         parser.error(
             "--server is required unless --phase api-actions, --phase api-resources, or --phase api-streams is used"
@@ -306,6 +410,34 @@ def configure_environment() -> None:
     os.environ["UNIFI_AUTO_CONFIRM"] = "false"
     os.environ["UNIFI_MCP_LOG_LEVEL"] = "WARNING"
     os.environ["UNIFI_MCP_DIAGNOSTICS"] = "false"
+
+
+def sitemanager_credential_state() -> tuple[str, str]:
+    """Whether a Site Manager key is configured, without resolving it.
+
+    Returns ``("absent", reason)``, ``("present", "")`` or ``("failed", reason)``.
+    Call after :func:`configure_environment`. The settings file named by
+    ``UNIFI_SETTINGS_FILE`` is applied first, as the server does, so a key kept
+    only there counts. The spellings checked are exactly those the server's own
+    resolver reads; no value is read and no ``_FILE``/``_COMMAND`` provider is
+    run. Resolving and validating a present key is left to the server.
+    """
+    from unifi_mcp_shared import bootstrap as shared_bootstrap
+
+    shared_bootstrap.load_process_env()
+    spellings = [SITEMANAGER_KEY_VAR] + [
+        f"{SITEMANAGER_KEY_VAR}{suffix}" for suffix, _reader in shared_bootstrap._SECRET_READERS
+    ]
+    if any(os.getenv(name) for name in spellings):
+        return "present", ""
+    settings = shared_bootstrap._SETTINGS_REPORT
+    if settings is not None and settings.state in {"missing", "ignored"}:
+        return (
+            "failed",
+            "UNIFI_SETTINGS_FILE is set but could not be applied, so whether a Site Manager key is "
+            "configured is unknown; fix the settings file",
+        )
+    return "absent", SITEMANAGER_NO_KEY_REASON
 
 
 def required_params(tool: dict[str, Any]) -> list[str]:
@@ -464,8 +596,21 @@ class LiveSmokeRunner:
 
     async def setup(self) -> None:
         configure_environment()
-        main_mod = importlib.import_module(self.config["main"])
-        runtime_mod = importlib.import_module(self.config["runtime"])
+        if self.server_key == "sitemanager":
+            # Importing the server resolves its key with the server's own
+            # resolver, which exits on a key it cannot resolve.
+            try:
+                main_mod = importlib.import_module(self.config["main"])
+                runtime_mod = importlib.import_module(self.config["runtime"])
+            except SystemExit as exc:
+                self.setup_failed(
+                    "Site Manager API key is configured but could not be resolved "
+                    f"(exit code {exc.code}); the server's [credentials] log names the cause"
+                )
+                raise SiteManagerSetupError(self.report.records[-1].error) from None
+        else:
+            main_mod = importlib.import_module(self.config["main"])
+            runtime_mod = importlib.import_module(self.config["runtime"])
         bootstrap_mod = importlib.import_module(self.config["bootstrap"])
         categories_mod = importlib.import_module(self.config["categories"])
         jobs_mod = importlib.import_module(self.config["jobs"])
@@ -474,21 +619,11 @@ class LiveSmokeRunner:
 
         self.server = runtime_mod.server
         self.connection_manager = runtime_mod.connection_manager
-        self.report.connected = await self.connection_manager.initialize()
-        if not self.report.connected:
-            detail = getattr(self.connection_manager, "last_connection_error", None)
-            suffix = f": {detail}" if detail else ""
-            error = "Live smoke could not connect or authenticate; aborting before tool execution" + suffix
-            self.report.records.append(
-                SmokeRecord(
-                    tool="__setup__",
-                    phase="setup",
-                    status="failed",
-                    success=False,
-                    error=error,
-                )
-            )
-            raise ConnectionError(error)
+        probe = self.config.get("connect_probe")
+        if not probe:
+            self.report.connected = await self.connection_manager.initialize()
+            if not self.report.connected:
+                self.abort_unconnected()
 
         kwargs = {
             "mode": bootstrap_mod.UNIFI_TOOL_REGISTRATION_MODE,
@@ -504,10 +639,40 @@ class LiveSmokeRunner:
             "config": runtime_mod.config,
             "logger": bootstrap_mod.logger,
         }
+        support_service = getattr(runtime_mod, "support_bundle_service", None)
+        if support_service is not None:
+            kwargs["support_bundle_handler"] = support_service.generate
         if self.config.get("prefix"):
             kwargs["prefix"] = self.config["prefix"]
             kwargs["server_label"] = self.config["server_label"]
         await registration_mod.register_tools_for_mode(**kwargs)
+        if self.server_key == "innerspace" and await main_mod.plan_image_resource_enabled():
+            # Registered by the server's startup, not by the shared tool registration.
+            importlib.import_module("unifi_innerspace_mcp.resources.plan_image").register_plan_image_resource()
+        if probe:
+            await self.call(probe, {}, "seed")
+            self.report.connected = bool(self.connection_manager.is_connected)
+            if not self.report.connected:
+                self.abort_unconnected()
+
+    def abort_unconnected(self) -> None:
+        detail = getattr(self.connection_manager, "last_connection_error", None)
+        suffix = f": {detail}" if detail else ""
+        error = "Live smoke could not connect or authenticate; aborting before tool execution" + suffix
+        self.setup_failed(error)
+        raise ConnectionError(error)
+
+    def setup_failed(self, error: str) -> None:
+        self.report.records.append(
+            SmokeRecord(tool="__setup__", phase="setup", status="failed", success=False, error=error)
+        )
+
+    def scrub(self, text: str) -> str:
+        """Remove the Site Manager key from text bound for the report."""
+        if self.server_key != "sitemanager" or not self.connection_manager:
+            return text
+        key = getattr(self.connection_manager, "_api_key", "")
+        return text.replace(key, "***REDACTED***") if key else text
 
     async def close(self) -> None:
         if not self.connection_manager:
@@ -533,8 +698,10 @@ class LiveSmokeRunner:
             record.status = "ok" if record.success is not False else "failed"
             if isinstance(data, dict):
                 if data.get("error"):
-                    record.error = str(data["error"])
+                    record.error = self.scrub(str(data["error"]))
                 record.summary = summarize_payload(data)
+                if "error" in record.summary:
+                    record.summary["error"] = self.scrub(str(record.summary["error"]))
                 self.cache.remember(tool, data)
                 if self.expected_fixture_miss(tool, record.error) or self.expected_known_controller_issue(
                     tool, record.error
@@ -545,7 +712,9 @@ class LiveSmokeRunner:
             record.duration_ms = int((time.perf_counter() - started) * 1000)
             record.status = "exception"
             record.success = False
-            record.error = str(exc)
+            # Site Manager transport exceptions can carry request headers, InnerSpace and Drive ones console values.
+            by_class = self.server_key in ("sitemanager", "innerspace", "drive")
+            record.error = f"unexpected {type(exc).__name__}" if by_class else str(exc)
         self.report.records.append(record)
         print(f"{self.server_key} {phase} {record.status}: {tool} ({record.duration_ms}ms)", flush=True)
         if self.args.delay:
@@ -567,9 +736,9 @@ class LiveSmokeRunner:
 
     def unwrap_result(self, raw: Any) -> dict[str, Any]:
         if isinstance(raw, CallToolResult):
-            if isinstance(raw.structuredContent, dict):
-                meta_result = raw.structuredContent.get("result")
-                return meta_result if isinstance(meta_result, dict) else raw.structuredContent
+            if isinstance(raw.structured_content, dict):
+                meta_result = raw.structured_content.get("result")
+                return meta_result if isinstance(meta_result, dict) else raw.structured_content
             content = raw.content
         else:
             content = raw[0] if isinstance(raw, tuple) and raw else raw
@@ -590,16 +759,118 @@ class LiveSmokeRunner:
             self.inventory()
             return
 
+        if self.server_key == "sitemanager":
+            # Every Site Manager tool is read-only: preview, lifecycle and
+            # approved phases have nothing to run.
+            if self.args.phase in ("readonly", "safe"):
+                await self.run_sitemanager_reads()
+            return
+
+        if self.server_key == "innerspace" and not await self.innerspace_app_ready():
+            return
+
         await self.seed_read_lists()
 
         if self.args.phase in ("readonly", "safe"):
             await self.run_readonly()
+            if self.server_key == "innerspace" and any(
+                tool["name"] == "innerspace_get_plan_asset" for tool in self.selected_tools()
+            ):
+                await self.run_innerspace_resources()
         if self.args.phase in ("preview", "safe"):
             await self.run_previews()
         if self.args.phase in ("lifecycle", "safe"):
             await self.run_lifecycles()
         if self.args.phase == "approved":
             await self.run_approved()
+
+    async def innerspace_app_ready(self) -> bool:
+        """Read the InnerSpace app status first. Not installed or not running: every other read is skipped.
+
+        A status read that fails, or whose ``installed`` and ``running`` are not both booleans (empty or
+        redacted), is not a verdict on the app, so the reads then run and report their own errors.
+        """
+        record = await self.call("innerspace_get_status", {}, "seed")
+        status = (self.cache.by_tool.get("innerspace_get_status") or {}).get("data")
+        status = status if isinstance(status, dict) else {}
+        known = isinstance(status.get("installed"), bool) and isinstance(status.get("running"), bool)
+        if record.status != "ok" or not known or (status["installed"] and status["running"]):
+            return True
+        state = "not running" if status.get("installed") else "not installed"
+        for tool in self.selected_tools():
+            # Domain tools carry a permission category; the meta-tools do not read the console.
+            if tool["name"] != "innerspace_get_status" and tool.get("permission_category"):
+                self.skip(tool["name"], "readonly", f"InnerSpace is {state} on this console")
+        return False
+
+    async def run_innerspace_resources(self) -> None:
+        """Read every plan's image through the resource its asset names, and check the other type's refuses it.
+
+        Records the template, never the URI with its plan id, and only the MIME type, the byte count and
+        whether the file header matches.
+        """
+        plans = ((self.cache.by_tool.get("innerspace_list_floor_plans") or {}).get("data") or {}).get("floor_plans")
+        if not plans:
+            self.skip("innerspace plan image resource", "resources", "no floor plans listed")
+            return
+        for plan in plans:
+            plan_id = plan.get("id")
+            try:
+                asset = self.unwrap_result(
+                    await self.server.call_tool("innerspace_get_plan_asset", {"plan_id": plan_id})
+                )
+            except Exception as exc:
+                self.report.records.append(
+                    SmokeRecord(
+                        tool="innerspace plan image resource",
+                        phase="resources",
+                        status="exception",
+                        success=False,
+                        error=f"plan asset read raised {type(exc).__name__}",
+                    )
+                )
+                continue
+            data = asset.get("data") if isinstance(asset, dict) else None
+            content_type = data.get("content_type") if isinstance(data, dict) else None
+            if content_type not in INNERSPACE_IMAGE_TEMPLATES or not data.get("resource_uri"):
+                self.skip("innerspace plan image resource", "resources", "no plan image resource for this plan")
+                continue
+            await self.read_innerspace_image(
+                INNERSPACE_IMAGE_TEMPLATES[content_type], data["resource_uri"], content_type
+            )
+            for other_type, template in INNERSPACE_IMAGE_TEMPLATES.items():
+                if other_type != content_type:
+                    await self.read_innerspace_image(template, template.format(plan_id=plan_id), None)
+
+    async def read_innerspace_image(self, template: str, uri: str, expected_type: str | None) -> None:
+        """Read one image resource. ``expected_type`` ``None`` is the negative control: the read must be refused."""
+        started = time.perf_counter()
+        record = SmokeRecord(tool=template, phase="resources", status="error")
+        try:
+            (content, *_rest) = await self.server.read_resource(uri)
+            body = content.content if isinstance(content.content, bytes) else b""
+            if expected_type is None:
+                record.status, record.success = "failed", False
+                record.error = "the other image type's resource served the image"
+            else:
+                magic = INNERSPACE_IMAGE_MAGIC[expected_type]
+                record.summary = {
+                    "mime_type": content.mime_type,
+                    "bytes": len(body),
+                    "magic_ok": body.startswith(magic),
+                }
+                ok = content.mime_type == expected_type and body.startswith(magic)
+                record.status, record.success = ("ok", True) if ok else ("failed", False)
+        except Exception as exc:
+            # Only the type refusal counts: a busy gate, an unreachable console or a missing
+            # plan share the "Failed to read" prefix and must not pass the negative control.
+            refused = expected_type is None and "the image is a" in str(exc)
+            record.status, record.success = ("refused", True) if refused else ("exception", False)
+            if not refused:
+                record.error = f"unexpected {type(exc).__name__}"
+        record.duration_ms = int((time.perf_counter() - started) * 1000)
+        self.report.records.append(record)
+        print(f"{self.server_key} resources {record.status}: {template} ({record.duration_ms}ms)", flush=True)
 
     def selected_tools(self) -> list[dict[str, Any]]:
         tools = list(self.manifest["tools"])
@@ -647,7 +918,7 @@ class LiveSmokeRunner:
         seen: set[str] = set()
         for tool in candidate_tools:
             name = tool["name"]
-            if name in seen:
+            if name in seen or name in self.cache.by_tool:
                 continue
             seen.add(name)
             if not is_read_only(tool) or required_params(tool) or name in STREAM_OR_HEAVY_READS:
@@ -663,6 +934,10 @@ class LiveSmokeRunner:
             "protect_update_chime": {"protect_list_chimes"},
             "protect_update_sensor_settings": {"protect_list_sensors"},
             "protect_update_viewer": {"protect_list_viewers", "protect_list_liveviews"},
+            "unifi_update_traffic_route": {"unifi_list_traffic_routes"},
+            "drive_set_file_service": {"drive_get_file_services"},
+            "drive_add_nfs_connection": {"drive_list_shared_drives", "drive_list_nfs_connections"},
+            "drive_update_nfs_connection": {"drive_list_nfs_connections"},
         }
         seed_names: set[str] = set()
         for tool_name, names in dependencies.items():
@@ -684,10 +959,62 @@ class LiveSmokeRunner:
                 continue
             await self.call(name, args, "readonly")
 
+    async def run_sitemanager_reads(self) -> None:
+        """Run the nine Site Manager reads, each once, as bounded single pages."""
+        manifest_by_name = {tool["name"]: tool for tool in self.manifest["tools"]}
+        selected = {tool["name"] for tool in self.selected_tools()}
+        wanted = [name for name in SITEMANAGER_DOMAIN_READS if name in selected]
+        sources = {SITEMANAGER_DETAIL_SOURCES[name] for name in wanted if name in SITEMANAGER_DETAIL_SOURCES}
+        for name in SITEMANAGER_BASE_READS:
+            if name not in wanted and name not in sources:
+                continue
+            if not is_read_only(manifest_by_name.get(name, {})):
+                self.skip(name, "readonly", "not marked read-only in the manifest; not run")
+                continue
+            phase = "readonly" if name in wanted else "seed"
+            await self.call(name, dict(SITEMANAGER_BASE_READS[name]), phase)
+        for name in wanted:
+            if name not in SITEMANAGER_DETAIL_SOURCES:
+                continue
+            if not is_read_only(manifest_by_name.get(name, {})):
+                self.skip(name, "readonly", "not marked read-only in the manifest; not run")
+                continue
+            args, reason = self.sitemanager_detail_args(name)
+            if args is None:
+                self.skip(name, "readonly", reason)
+                continue
+            await self.call(name, args, "readonly")
+
+    def sitemanager_detail_args(self, name: str) -> tuple[dict[str, Any] | None, str]:
+        source = SITEMANAGER_DETAIL_SOURCES[name]
+        result = self.cache.by_tool.get(source)
+        if not isinstance(result, dict) or result.get("success") is not True:
+            return None, f"{source} did not succeed, so no argument could be taken from it"
+        if source == "sitemanager_list_hosts":
+            host_id = self.cache.id_from_tool(source, "hosts", ("id",))
+            if not host_id:
+                return None, "no host on the account"
+            return {"host_id": host_id}, ""
+        if source == "sitemanager_list_sdwan_configs":
+            config_id = self.cache.id_from_tool(source, "configs", ("id",))
+            if not config_id:
+                return None, "no SD-WAN configuration on the account"
+            return {"config_id": config_id}, ""
+        for site in self.cache.items_from_tool(source, "sites"):
+            host_id, site_id = site.get("host_id"), site.get("site_id")
+            if host_id and site_id:
+                return {"sites": [{"host_id": host_id, "site_id": site_id}], "metric_type": "5m", "period_limit": 1}, ""
+        return None, "no site with both a host id and a site id on the account"
+
     async def run_previews(self) -> None:
         for tool in self.selected_tools():
             name = tool["name"]
             if is_read_only(tool):
+                continue
+            if is_meta_tool(name):
+                # Batch cancel only withdraws this server's queued jobs; it never reaches
+                # the controller, takes no confirm, and is covered by its unit tests.
+                self.skip(name, "preview", "meta tool, not a controller write")
                 continue
             tier = self.safety_tier(tool)
             if tier == "requires_approval":
@@ -732,6 +1059,8 @@ class LiveSmokeRunner:
             await self.approved_protect_physical()
         elif self.server_key == "access":
             await self.approved_access_physical()
+        elif self.server_key == "drive":
+            await self.lifecycle_drive_nfs_connection()
 
     def skip(self, tool: str, phase: str, reason: str) -> None:
         self.report.records.append(SmokeRecord(tool=tool, phase=phase, status="skipped", error=reason))
@@ -775,6 +1104,10 @@ class LiveSmokeRunner:
             return self.cache.device_mac("ap") or self.cache.device_mac("uap")
         if param == "ip_address":
             return self.cache.client_ip()
+        if param == "plan_id":
+            return self.cache.id_from_tool("innerspace_list_floor_plans", "floor_plans", ("id",))
+        if param == "drive_id":
+            return self.cache.id_from_tool("drive_list_shared_drives", "drives", ("id",))
         if param == "camera_id":
             return self.cache.id_from(("cameras",), ("id", "_id"))
         if param == "face_id":
@@ -853,11 +1186,19 @@ class LiveSmokeRunner:
             },
             "unifi_create_client_group": {"name": f"{RUN_PREFIX}-{stamp}", "members": []},
             "unifi_create_firewall_group": {
-                "name": f"{RUN_PREFIX}-{stamp}",
-                "group_type": "address-group",
-                "group_members": ["192.0.2.123"],
+                "group_data": {
+                    "name": f"{RUN_PREFIX}-{stamp}",
+                    "group_type": "address-group",
+                    "members": ["192.0.2.123"],
+                },
             },
             "access_create_visitor": self.visitor_args(stamp),
+            # Every parameter on this tool is optional, so no argument is
+            # discoverable from the schema and the generic builder would call
+            # it empty — which the tool rightly rejects. Name a field so the
+            # preview still exercises the diff; run_previews forces
+            # confirm=False, so nothing is written.
+            "unifi_update_snmp_settings": {"enabled_v3": False},
         }
         if name in simple:
             return dict(simple[name]), ""
@@ -876,9 +1217,23 @@ class LiveSmokeRunner:
                 return None, "could not discover required argument route_id"
             return {"route_id": route_id, "enabled": True}, ""
         if name == "unifi_update_traffic_route":
-            route_id = self.value_for_param(name, "route_id")
-            if not route_id:
+            routes = self.cache.items_from_tool("unifi_list_traffic_routes", "traffic_routes") or self.cache.items(
+                "traffic_routes"
+            )
+            if not routes:
                 return None, "could not discover required argument route_id"
+            # INTERNET routes may target only explicit CLIENTs, so the
+            # ALL_CLIENTS proposal below is only valid for the other route kinds.
+            route_id = next(
+                (
+                    first_value(r, ("_id", "id"))
+                    for r in routes
+                    if str(r.get("matching_target", "")).upper() != "INTERNET"
+                ),
+                None,
+            )
+            if not route_id:
+                return None, "only INTERNET traffic routes found; they reject an ALL_CLIENTS target"
             # Exercise a widened match field (target_devices) in preview. run_previews
             # forces confirm=False, so this only renders a current-vs-proposed diff and
             # runs the tool's client-side target_devices validation — nothing is written.
@@ -906,6 +1261,8 @@ class LiveSmokeRunner:
             face_id = first_value(face, ("id", "_id", "face_id", "uuid"))
             current_name = face.get("name") or face.get("matched_name") or f"{RUN_PREFIX}-preview"
             return {"face_id": face_id, "fields": {"name": current_name}}, ""
+        if name in DRIVE_PREVIEW_TOOLS:
+            return self.drive_preview_args(name)
         if name == "protect_merge_known_faces":
             source, target = self.protect_known_face_pair()
             if not source or not target:
@@ -914,6 +1271,41 @@ class LiveSmokeRunner:
             target_id = first_value(target, ("id", "_id", "face_id", "uuid"))
             return {"source_face_id": source_id, "target_face_id": target_id}, ""
         return self.args_for_tool(name, required_params(next(t for t in self.manifest["tools"] if t["name"] == name)))
+
+    def drive_preview_args(self, name: str) -> tuple[dict[str, Any] | None, str]:
+        """Arguments that preview a real change; run_previews forces confirm=False, so nothing is written."""
+        if name == "drive_set_file_service":
+            payload = self.cache.by_tool.get("drive_get_file_services", {})
+            services = payload.get("data") if isinstance(payload, dict) else None
+            enabled = services.get("nfs_enabled") if isinstance(services, dict) else None
+            if not isinstance(enabled, bool):
+                return None, "drive_get_file_services did not report whether NFS is on"
+            return {"service": "nfs", "enabled": not enabled}, ""
+        if name == "drive_add_nfs_connection":
+            drive_id = self.drive_nfs_drive_id()
+            if not drive_id:
+                return None, "no shared drive to grant"
+            if DRIVE_SMOKE_NFS_CLIENT in self.drive_nfs_clients():
+                return None, f"{DRIVE_SMOKE_NFS_CLIENT} already has an NFS connection"
+            return {"client": DRIVE_SMOKE_NFS_CLIENT, "shared_drives": [{"id": drive_id, "permission": "ro"}]}, ""
+        connection = next(iter(self.cache.items_from_tool("drive_list_nfs_connections", "connections")), None)
+        if not connection or not connection.get("client"):
+            return None, "no NFS connection to preview a change to"
+        return {"client": connection["client"], "async_writes": not bool(connection.get("async_writes"))}, ""
+
+    def drive_nfs_drive_id(self) -> str | None:
+        """A drive NFS can export: a shared drive, not a personal one."""
+        for drive in self.cache.items_from_tool("drive_list_shared_drives", "drives"):
+            if drive.get("id") and drive.get("type") == "shared":
+                return str(drive["id"])
+        return None
+
+    def drive_nfs_clients(self) -> list[str]:
+        return [
+            str(entry.get("client"))
+            for entry in self.cache.items_from_tool("drive_list_nfs_connections", "connections")
+            if entry.get("client")
+        ]
 
     def visitor_args(self, stamp: str) -> dict[str, Any]:
         start = (datetime.now(UTC) + timedelta(minutes=5)).replace(microsecond=0)
@@ -977,7 +1369,7 @@ class LiveSmokeRunner:
 
     def protect_sensor_settings_preview_args(self) -> tuple[dict[str, Any] | None, str]:
         if not self.protect_has_api_key():
-            return None, "requires UNIFI_PROTECT_API_KEY or UNIFI_API_KEY"
+            return None, "requires UNIFI_PROTECT_API_KEY (or UNIFI_API_KEY on the UNIFI_HOST console)"
         sensors = self.cache.items_from_tool("protect_list_sensors", "sensors") or self.cache.items("sensors")
         for sensor in sensors:
             sensor_id = first_value(sensor, ("id", "_id", "sensor_id", "uuid"))
@@ -1023,7 +1415,7 @@ class LiveSmokeRunner:
 
     def protect_viewer_preview_args(self) -> tuple[dict[str, Any] | None, str]:
         if not self.protect_has_api_key():
-            return None, "requires UNIFI_PROTECT_API_KEY or UNIFI_API_KEY"
+            return None, "requires UNIFI_PROTECT_API_KEY (or UNIFI_API_KEY on the UNIFI_HOST console)"
         viewers = self.cache.items_from_tool("protect_list_viewers", "viewers") or self.cache.items("viewers")
         for viewer in viewers:
             viewer_id = first_value(viewer, ("id", "_id", "viewer_id", "uuid"))
@@ -1166,6 +1558,24 @@ class LiveSmokeRunner:
             self.record_check(
                 "unifi_update_gateway_settings", "lifecycle:apply", False, f"apply failed: {apply_rec.error}"
             )
+            # The write may have landed even though apply reported failure (e.g. only
+            # the verifying re-read failed). Put the field back so the gateway isn't left changed.
+            try:
+                current = await mgr.get_gateway_settings()
+            except Exception:
+                current = None
+            if current is None or bool(current.get(field, False)) != original:
+                revert_rec = await self.call(
+                    "unifi_update_gateway_settings",
+                    {"update_data": {field: original}, "confirm": True},
+                    "lifecycle:revert",
+                )
+                self.record_check(
+                    "unifi_update_gateway_settings",
+                    "lifecycle:revert",
+                    bool(revert_rec.success),
+                    f"{field} restored to {original} after failed apply",
+                )
             return
 
         after = copy.deepcopy(await mgr.get_gateway_settings())
@@ -1247,7 +1657,14 @@ class LiveSmokeRunner:
         name = f"{RUN_PREFIX}-fw-group-{stamp}"
         create = await self.call(
             "unifi_create_firewall_group",
-            {"name": name, "group_type": "address-group", "group_members": ["192.0.2.123"], "confirm": True},
+            {
+                "group_data": {
+                    "name": name,
+                    "group_type": "address-group",
+                    "members": ["192.0.2.123"],
+                },
+                "confirm": True,
+            },
             "lifecycle:create",
         )
         group_id = create.summary.get("resource_id")
@@ -1259,14 +1676,32 @@ class LiveSmokeRunner:
             )
             return
         self.report.created_resources.append({"type": "firewall_group", "id": group_id, "name": name})
+        updated_name = f"{name}-updated"
+        updated_members = ["192.0.2.124"]
         await self.call(
             "unifi_update_firewall_group",
             {
                 "group_id": group_id,
-                "group_data": {"name": f"{name}-updated", "group_members": ["192.0.2.124"]},
+                "update_data": {"name": updated_name, "members": updated_members},
                 "confirm": True,
             },
             "lifecycle:update",
+        )
+        await self.call(
+            "unifi_get_firewall_group_details",
+            {"group_id": group_id},
+            "lifecycle:get",
+        )
+        details_payload = self.cache.by_tool.get("unifi_get_firewall_group_details", {})
+        details = details_payload.get("details") if isinstance(details_payload, dict) else None
+        self.record_check(
+            "unifi_update_firewall_group",
+            "lifecycle:verify-update",
+            isinstance(details, dict)
+            and details.get("name") == updated_name
+            and details.get("members") == updated_members
+            and details.get("group_type") == "address-group",
+            "name and members persisted; group_type preserved",
         )
         preview = await self.call(
             "unifi_delete_firewall_group",
@@ -1446,6 +1881,24 @@ class LiveSmokeRunner:
         # SSIDs are capped at 32 bytes; use a compact stamp so the disposable
         # name stays inside the limit while remaining unique and recognizable.
         name = f"{RUN_PREFIX}-ssid-{datetime.now(UTC).strftime('%H%M%S')}-{secrets.token_hex(3)}"
+        initial_schedule = [
+            {
+                "duration_minutes": 60,
+                "name": "smoke window",
+                "start_days_of_week": ["mon"],
+                "start_hour": 1,
+                "start_minute": 0,
+            }
+        ]
+        updated_schedule = [
+            {
+                "duration_minutes": 90,
+                "name": "smoke window updated",
+                "start_days_of_week": ["tue", "thu"],
+                "start_hour": 2,
+                "start_minute": 15,
+            }
+        ]
         create = await self.call(
             "unifi_create_wlan",
             {
@@ -1456,6 +1909,9 @@ class LiveSmokeRunner:
                     "hide_ssid": True,
                     "ap_group_ids": [ap_group_id],
                     "ap_group_mode": "groups",
+                    "schedule_enabled": True,
+                    "schedule_reversed": True,
+                    "schedule_with_duration": initial_schedule,
                 },
                 "confirm": True,
             },
@@ -1506,6 +1962,19 @@ class LiveSmokeRunner:
                 {"wlan_id": wlan_id, "update_data": {"minrate_ng_data_rate_kbps": 6000}, "confirm": True},
                 "approved:update",
             )
+            schedule_update = await self.call(
+                "unifi_update_wlan",
+                {
+                    "wlan_id": wlan_id,
+                    "update_data": {
+                        "schedule": ["mon-fri|0100-0700"],
+                        "schedule_reversed": False,
+                        "schedule_with_duration": updated_schedule,
+                    },
+                    "confirm": True,
+                },
+                "approved:update",
+            )
             await self.call("unifi_get_wlan_details", {"wlan_id": wlan_id}, "approved:verify")
             details_payload = self.cache.by_tool.get("unifi_get_wlan_details", {})
             details = details_payload.get("details", {}) if isinstance(details_payload, dict) else {}
@@ -1514,12 +1983,17 @@ class LiveSmokeRunner:
                 "approved:verify-persisted",
                 visibility_update.success is True
                 and rate_update.success is True
+                and schedule_update.success is True
                 and details.get("name") == name
                 and details.get("enabled") is False
                 and details.get("security") == "open"
                 and details.get("hide_ssid") is False
-                and details.get("minrate_ng_data_rate_kbps") == 6000,
-                "name/security preserved; enabled=false, hide_ssid=false, and minrate=6000 persisted",
+                and details.get("minrate_ng_data_rate_kbps") == 6000
+                and details.get("schedule_enabled") is True
+                and details.get("schedule_reversed") is False
+                and details.get("schedule") == ["mon-fri|0100-0700"]
+                and details.get("schedule_with_duration") == updated_schedule,
+                "name/security preserved; visibility, minrate, and non-default schedule fields persisted",
             )
         finally:
             delete = await self.call(
@@ -1889,6 +2363,98 @@ class LiveSmokeRunner:
         else:
             self.skip("access_reboot_device", "approved", "could not discover device_id")
 
+    async def lifecycle_drive_nfs_connection(self) -> None:
+        """Add, change and remove one NFS client on a documentation address, read-only on one shared drive.
+
+        Every other client must read back exactly as before. File services are
+        never toggled here: turning one off disconnects real clients.
+        """
+        tool = "drive_add_nfs_connection"
+        await self.call("drive_list_shared_drives", {}, "lifecycle:seed")
+        drive_id = self.drive_nfs_drive_id()
+        if not drive_id:
+            self.skip(tool, "lifecycle", "no shared drive to grant")
+            return
+        listed = await self.call("drive_list_nfs_connections", {}, "lifecycle:before")
+        if listed.success is not True:
+            self.skip(tool, "lifecycle", "the NFS connection list could not be read")
+            return
+        before = {
+            entry["client"]: entry
+            for entry in self.cache.items_from_tool("drive_list_nfs_connections", "connections")
+            if entry.get("client")
+        }
+        client = DRIVE_SMOKE_NFS_CLIENT
+        if client in before:
+            self.skip(tool, "lifecycle", f"{client} already has an NFS connection; remove it first")
+            return
+        grant = [{"id": drive_id, "permission": "ro"}]
+        add = await self.call(tool, {"client": client, "shared_drives": grant, "confirm": True}, "lifecycle:create")
+        if add.success is not True:
+            return
+        self.report.created_resources.append({"type": "nfs_connection", "id": client, "name": client})
+
+        def others_unchanged() -> bool:
+            now = {
+                entry["client"]: entry
+                for entry in self.cache.items_from_tool("drive_list_nfs_connections", "connections")
+                if entry.get("client") and entry["client"] != client
+            }
+            return now == before
+
+        def connection() -> dict[str, Any] | None:
+            items = self.cache.items_from_tool("drive_list_nfs_connections", "connections")
+            return next((entry for entry in items if entry.get("client") == client), None)
+
+        await self.call("drive_list_nfs_connections", {}, "lifecycle:list")
+        added = connection()
+        self.record_check(
+            tool,
+            "lifecycle:verify-create",
+            added is not None
+            and [(g.get("id"), g.get("permission")) for g in added.get("shared_drives", [])] == [(drive_id, "ro")]
+            and others_unchanged(),
+            "the new client reads back read-only on one shared drive, and every other client is unchanged",
+        )
+        update = await self.call(
+            "drive_update_nfs_connection", {"client": client, "async_writes": True, "confirm": True}, "lifecycle:update"
+        )
+        if update.success is True:
+            await self.call("drive_list_nfs_connections", {}, "lifecycle:list")
+            updated = connection()
+            self.record_check(
+                "drive_update_nfs_connection",
+                "lifecycle:verify-update",
+                updated is not None
+                and updated.get("async_writes") is True
+                and [(g.get("id"), g.get("permission")) for g in updated.get("shared_drives", [])] == [(drive_id, "ro")]
+                and others_unchanged(),
+                "async writes changed, the grant kept its permission, and every other client is unchanged",
+            )
+        preview = await self.call(
+            "drive_remove_nfs_connection", {"client": client, "confirm": False}, "lifecycle:preview-delete"
+        )
+        self.record_check(
+            "drive_remove_nfs_connection",
+            "lifecycle:verify-preview",
+            preview.success is True
+            and preview.summary.get("action") == "delete"
+            and preview.summary.get("resource_id") == client,
+            "delete preview identifies the disposable NFS client",
+        )
+        remove = await self.call("drive_remove_nfs_connection", {"client": client, "confirm": True}, "lifecycle:delete")
+        if remove.success is True:
+            await self.call("drive_list_nfs_connections", {}, "lifecycle:verify-cleanup")
+            gone = connection() is None and others_unchanged()
+            self.record_check(
+                "drive_remove_nfs_connection",
+                "lifecycle:verify-cleanup-list",
+                gone,
+                "the disposable client is gone and every other client is unchanged",
+            )
+            if gone:
+                self.report.cleaned_resources.append({"type": "nfs_connection", "id": client, "name": client})
+
     async def lifecycle_access_visitor(self) -> None:
         stamp = datetime.now(UTC).strftime("%Y%m%d%H%M%S")
         args = self.visitor_args(stamp)
@@ -2065,11 +2631,38 @@ def find_resource_id(data: Any) -> str | None:
     return None
 
 
+def write_setup_report(server_key: str, args: argparse.Namespace, status: str, reason: str) -> Path:
+    """Write a report holding a single setup record, for a target that never started."""
+    started = datetime.now(UTC).isoformat()
+    report = SmokeReport(server=server_key, started_at=started, finished_at=started, connected=False)
+    success = False if status == "failed" else None
+    report.records.append(SmokeRecord(tool="__setup__", phase="setup", status=status, success=success, error=reason))
+    stamp = started.replace(":", "").replace("+0000", "Z")
+    path = REPO_ROOT / args.report_dir / f"{server_key}-{stamp}.json"
+    write_json(path, asdict(report))
+    print(f"{server_key} setup {status}: {reason}", flush=True)
+    print(f"\nReport: {path}", flush=True)
+    return path
+
+
 async def run_one(args: argparse.Namespace) -> int:
+    if args.server == "sitemanager":
+        # Decide before any server import: an absent key is a skip with no
+        # initialization, provider invocation or request.
+        configure_environment()
+        state, reason = sitemanager_credential_state()
+        if state == "absent":
+            write_setup_report(args.server, args, "skipped_no_credentials", reason)
+            return 0
+        if state == "failed":
+            write_setup_report(args.server, args, "failed", reason)
+            return 1
     runner = LiveSmokeRunner(args.server, args)
     try:
         await runner.setup()
         await runner.run()
+    except SiteManagerSetupError:
+        pass  # Recorded as a failed setup record; the report below carries it.
     finally:
         runner.report.finished_at = datetime.now(UTC).isoformat()
         try:
@@ -2893,7 +3486,14 @@ def run_api_actions_phase(args: argparse.Namespace) -> int:
 # - parity_collection_keys: the keys under the action's data payload that hold
 #   the item collection — we look at each in order and use the first present.
 API_RESOURCES_SAMPLE: list[tuple[str, str, dict[str, Any], str | None, dict[str, Any] | None, tuple[str, ...]]] = [
-    ("network", "/v1/sites/{site}/clients", {"limit": 10}, "unifi_list_clients", {}, ("clients", "items")),
+    (
+        "network",
+        "/v1/sites/{site}/clients",
+        {"limit": 10},
+        "unifi_list_clients",
+        {"limit": 1000},
+        ("clients", "items"),
+    ),
     ("network", "/v1/sites/{site}/devices", {"limit": 10}, "unifi_list_devices", {}, ("devices", "items")),
     ("network", "/v1/sites/{site}/networks", {"limit": 10}, None, None, ()),
     ("network", "/v1/sites/{site}/wlans", {"limit": 10}, None, None, ()),
@@ -2910,6 +3510,15 @@ API_RESOURCES_SAMPLE: list[tuple[str, str, dict[str, Any], str | None, dict[str,
         ("visitors", "items"),
     ),
 ]
+
+# Network resource types intentionally expose MAC addresses as their public
+# identities, while the matching action rows can also carry private controller
+# ``id``/``_id`` values. Comparing the generic identifiers mixes namespaces and
+# reports false parity failures even when both surfaces contain the same device.
+API_RESOURCE_PARITY_ID_KEYS: dict[str, tuple[str, ...]] = {
+    "/v1/sites/{site}/clients": ("mac",),
+    "/v1/sites/{site}/devices": ("mac",),
+}
 
 
 def _items_id_set(items: Any, id_keys: tuple[str, ...] = ("id", "_id", "mac", "uuid")) -> set[str]:
@@ -3142,8 +3751,12 @@ def run_api_resources_phase(args: argparse.Namespace) -> int:
 
                 if a_status == 200 and isinstance(a_response, dict) and a_response.get("success"):
                     action_collection = _action_collection(a_response, parity_keys)
-                    resource_ids = _items_id_set(items)
-                    action_ids = _items_id_set(action_collection)
+                    parity_id_keys = API_RESOURCE_PARITY_ID_KEYS.get(
+                        path_tpl,
+                        ("id", "_id", "mac", "uuid"),
+                    )
+                    resource_ids = _items_id_set(items, parity_id_keys)
+                    action_ids = _items_id_set(action_collection, parity_id_keys)
                     is_subset = resource_ids.issubset(action_ids) if resource_ids else True
                     parity = {
                         "tool": parity_tool,
@@ -3620,6 +4233,25 @@ def run_api_streams_phase(args: argparse.Namespace) -> int:
 
 def main() -> int:
     args = parse_args()
+    if args.phase == "support" and args.server not in (*SUPPORT_BUNDLE_SERVERS, "all"):
+        # No support-bundle service exists for this server; never fabricate one.
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        reason = (
+            f"{args.server} has no support-bundle tool; the support phase covers {', '.join(SUPPORT_BUNDLE_SERVERS)}"
+        )
+        write_json(
+            REPO_ROOT / args.report_dir / f"support-{stamp}.json",
+            {"server": args.server, "phase": "support", "status": "unsupported", "success": None, "reason": reason},
+        )
+        print(f"{args.server} support unsupported: {reason}", flush=True)
+        return 2
+    if args.phase == "support":
+        from support_smoke import run_support_phase
+
+        report = asyncio.run(run_support_phase(args.server, REPO_ROOT, args.support_plugin_root))
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        write_json(REPO_ROOT / args.report_dir / f"support-{stamp}.json", report)
+        return 0 if report["success"] else 1
     if args.phase == "api-actions":
         return run_api_actions_phase(args)
     if args.phase == "api-resources":

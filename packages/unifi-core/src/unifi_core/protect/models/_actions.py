@@ -12,9 +12,10 @@ validate kwargs via ``ToolInput(**kwargs)`` at the top of the body.
 
 from __future__ import annotations
 
-from typing import ClassVar, Literal, Optional
+import re
+from typing import Any, ClassVar, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class PtzMoveInput(BaseModel):
@@ -77,6 +78,19 @@ class ToggleRtspInput(BaseModel):
     )
 
 
+class RenameCameraDetectionAreaInput(BaseModel):
+    """Input for ``protect_rename_camera_detection_area``."""
+
+    __action_input__: ClassVar[bool] = True
+
+    camera_id: str = Field(description="Camera UUID")
+    kind: Literal["line", "zone", "loiter_zone"] = Field(
+        description="Kind of area: line (crossing line), zone (smart-detect zone) or loiter_zone"
+    )
+    area_id: str = Field(description="Area id from protect_list_camera_detection_areas")
+    new_name: str = Field(description="New name for the area")
+
+
 class AlarmArmInput(BaseModel):
     """Input for ``protect_alarm_arm``."""
 
@@ -84,14 +98,19 @@ class AlarmArmInput(BaseModel):
 
     profile_id: Optional[str] = Field(
         default=None,
-        description="Arm profile UUID; omit to use the currently selected profile",
+        description="Arm profile id or name; omit for the only profile (legacy: the selected profile)",
     )
 
 
 class AlarmDisarmInput(BaseModel):
-    """Input for ``protect_alarm_disarm`` (no parameters)."""
+    """Input for ``protect_alarm_disarm``."""
 
     __action_input__: ClassVar[bool] = True
+
+    profile_id: Optional[str] = Field(
+        default=None,
+        description="Arm profile id or name to disarm; omit to disarm every active profile (legacy: system-wide)",
+    )
 
 
 class AlarmGetRuleInput(BaseModel):
@@ -151,6 +170,40 @@ class AlarmDeleteRuleInput(BaseModel):
     __action_input__: ClassVar[bool] = True
 
     rule_id: str = Field(description="Alarm rule (automation) id to delete")
+
+
+# The id becomes one segment of the Integration API path. uiprotect quotes it,
+# but "." and ".." stay whole segments and move the request to another path.
+_NOT_ONE_SEGMENT = re.compile(r"[/\\?#%\x00-\x1f\x7f]")
+_WEBHOOK_ID_RULE = "must not be '.' or '..' or contain / \\ ? # % or control characters"
+
+
+def require_alarm_webhook_id(value: Any) -> str:
+    """Return ``value`` if it is a usable alarm webhook id, else raise ``ValueError`` without echoing it."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("trigger_id is required")
+    if value in (".", "..") or _NOT_ONE_SEGMENT.search(value):
+        raise ValueError(f"trigger_id {_WEBHOOK_ID_RULE}")
+    return value
+
+
+class AlarmFireWebhookInput(BaseModel):
+    """Input for ``protect_alarm_fire_webhook``."""
+
+    __action_input__: ClassVar[bool] = True
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    trigger_id: str = Field(
+        description=(
+            "The alarm rule's own webhook id: the data.webhook value set on its Webhook trigger. "
+            "This is not a trigger_id from protect_alarm_get_catalog such as protect:webhook.webhook."
+        )
+    )
+
+    @field_validator("trigger_id", mode="before")
+    @classmethod
+    def _validate_trigger_id(cls, value: Any) -> str:
+        return require_alarm_webhook_id(value)
 
 
 class TriggerChimeInput(BaseModel):

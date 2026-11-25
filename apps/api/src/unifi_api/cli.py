@@ -7,6 +7,7 @@ from pathlib import Path
 import typer
 import uvicorn
 
+from unifi_api.cli_sitemanager import app as sitemanager_app
 from unifi_api.config import ensure_db_encryption_key, load_config
 from unifi_api.logging import configure_logging
 from unifi_api.server import create_app
@@ -17,10 +18,25 @@ db_app = typer.Typer(no_args_is_help=True, help="Database operations.")
 graphql_typer = typer.Typer(no_args_is_help=True, help="GraphQL schema utilities.")
 app.add_typer(keys_app, name="keys")
 app.add_typer(db_app, name="db")
+app.add_typer(sitemanager_app, name="sitemanager")
 app.add_typer(graphql_typer, name="graphql")
 
 
 _DEFAULT_CONFIG_PATH = Path(__file__).parent / "config.yaml"
+
+
+def _alembic_config_path() -> Path:
+    """Return the packaged or source-tree Alembic configuration."""
+    package_dir = Path(__file__).resolve().parent
+    packaged_config = package_dir / "alembic.ini"
+    if packaged_config.is_file():
+        return packaged_config
+
+    source_config = package_dir.parent.parent / "alembic.ini"
+    if source_config.is_file():
+        return source_config
+
+    raise RuntimeError("Alembic migration assets are missing from the unifi-api-server installation")
 
 
 @app.command()
@@ -34,7 +50,7 @@ def serve(
     configure_logging(cfg.logging.level)
     ensure_db_encryption_key(cfg.db.path)
     app_instance = create_app(cfg)
-    uvicorn.run(app_instance, host=host or cfg.http.host, port=port or cfg.http.port, log_config=None)
+    uvicorn.run(app_instance, host=host or cfg.http.host, port=port or cfg.http.port, log_config=None, access_log=False)
 
 
 @app.command()
@@ -45,6 +61,7 @@ def migrate(
     import asyncio
     import os
     import subprocess
+    import sys
     import uuid
     from datetime import datetime, timezone
 
@@ -56,18 +73,24 @@ def migrate(
     from unifi_api.db.session import get_sessionmaker
 
     cfg = load_config(config_path)
-    ensure_db_encryption_key(cfg.db.path)
+    db_path = Path(cfg.db.path).expanduser().resolve()
+    ensure_db_encryption_key(str(db_path))
 
     env = dict(os.environ)
-    env["UNIFI_API_DB_PATH"] = cfg.db.path
-    alembic_cwd = Path(__file__).parent.parent.parent  # apps/api
-    result = subprocess.run(["alembic", "upgrade", "head"], env=env, cwd=alembic_cwd, check=False)
+    env["UNIFI_API_DB_PATH"] = str(db_path)
+    alembic_config_path = _alembic_config_path()
+    result = subprocess.run(
+        [sys.executable, "-E", "-P", "-m", "alembic", "-c", str(alembic_config_path), "upgrade", "head"],
+        env=env,
+        cwd=alembic_config_path.parent,
+        check=False,
+    )
     if result.returncode != 0:
         raise typer.Exit(code=result.returncode)
 
     # Bootstrap admin key if api_keys is empty
     async def _maybe_bootstrap() -> str | None:
-        engine = create_engine(cfg.db.path)
+        engine = create_engine(str(db_path))
         sm = get_sessionmaker(engine)
         try:
             async with sm() as session:
@@ -92,7 +115,7 @@ def migrate(
 
     plaintext = asyncio.run(_maybe_bootstrap())
     if plaintext:
-        bootstrap_file = Path(cfg.db.path).parent / "bootstrap-admin-key"
+        bootstrap_file = db_path.parent / "bootstrap-admin-key"
         try:
             bootstrap_file.parent.mkdir(parents=True, exist_ok=True)
             bootstrap_file.write_text(plaintext, encoding="utf-8")
@@ -260,7 +283,7 @@ def db_rekey(new_key: str = typer.Argument(..., help="New passphrase")) -> None:
 
 @graphql_typer.command("scaffold-resource")
 def graphql_scaffold_resource(
-    product: str = typer.Argument(..., help="Product: network/protect/access"),
+    product: str = typer.Argument(..., help="Projection family: network/protect/access/sitemanager/innerspace"),
     resource: str = typer.Argument(..., help="Resource name (singular preferred): client, camera, door"),
     out_root: Path = typer.Option(
         Path("."),
@@ -277,7 +300,7 @@ def graphql_scaffold_resource(
     coercion logic by inspecting the existing serializer at
     apps/api/src/unifi_api/serializers/<product>/<resource>.py.
     """
-    if product not in ("network", "protect", "access"):
+    if product not in ("network", "protect", "access", "sitemanager", "innerspace"):
         typer.echo(f"unknown product: {product}", err=True)
         raise typer.Exit(2)
 

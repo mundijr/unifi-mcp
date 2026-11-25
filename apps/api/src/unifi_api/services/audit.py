@@ -22,6 +22,25 @@ _log = logging.getLogger("unifi-api.audit")
 _audit_subscribers: list[Callable[[dict], None]] = []
 
 
+def parse_ts_bound(value: str) -> datetime:
+    """Parse an ISO-8601 ``since``/``until`` filter value for comparison with ``AuditLog.ts``.
+
+    Audit rows are stored as UTC wall-clock time and SQLite drops the tzinfo when
+    binding, so an aware value with a non-UTC offset is converted to UTC first.
+    Offset-free values are left as they are (treated as UTC, as before).
+    Raises ``ValueError`` on a malformed value, and on one whose UTC instant is
+    outside the datetime range (``astimezone`` raises ``OverflowError`` there), so
+    every caller keeps its 400 answer.
+    """
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is not None:
+        try:
+            parsed = parsed.astimezone(timezone.utc)
+        except OverflowError as exc:
+            raise ValueError("timestamp's UTC instant is out of range") from exc
+    return parsed
+
+
 def add_audit_subscriber(cb: Callable[[dict], None]) -> Callable[[], None]:
     """Register a subscriber callback. Returns an unsubscribe callable."""
     _audit_subscribers.append(cb)
@@ -41,6 +60,7 @@ def _row_to_dict(row: AuditLog) -> dict:
         "ts": row.ts.isoformat(),
         "key_id_prefix": row.key_id_prefix,
         "controller": row.controller,
+        "sitemanager_connection": row.sitemanager_connection,
         "target": row.target,
         "outcome": row.outcome,
         "error_kind": row.error_kind,
@@ -55,13 +75,17 @@ async def write_audit(
     controller: str | None,
     target: str,
     outcome: str,
+    sitemanager_connection: str | None = None,
     error_kind: str | None = None,
     detail: str | None = None,
 ) -> None:
+    if controller is not None and sitemanager_connection is not None:
+        raise ValueError("Audit record must select only one connection kind")
     row = AuditLog(
         ts=datetime.now(timezone.utc),
         key_id_prefix=key_id_prefix,
         controller=controller,
+        sitemanager_connection=sitemanager_connection,
         target=target,
         outcome=outcome,
         error_kind=error_kind,

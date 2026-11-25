@@ -20,6 +20,11 @@ from unifi_core.exceptions import UniFiNotFoundError
 
 logger = logging.getLogger(__name__)
 
+DEVICE_ID_DESCRIPTION = (
+    "Device identifier returned as 'id' by access_list_devices. This is a MAC address on the Integration API "
+    "path and an Access topology unique ID on the local proxy path."
+)
+
 
 @server.tool(
     name="access_list_devices",
@@ -27,7 +32,7 @@ logger = logging.getLogger(__name__)
         "Lists all Access hardware devices (hubs, readers, relays, intercoms) "
         "with their name, type, connection state, and firmware version."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
     permission_category="device",
     permission_action="read",
     auth="either",
@@ -60,13 +65,13 @@ async def access_list_devices(
         "Returns detailed information for a single Access device including "
         "name, type, connection state, firmware version, MAC, and IP address."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
     permission_category="device",
     permission_action="read",
     auth="either",
 )
 async def access_get_device(
-    device_id: Annotated[str, Field(description="Device UUID (from access_list_devices)")],
+    device_id: Annotated[str, Field(description=DEVICE_ID_DESCRIPTION)],
 ) -> Dict[str, Any]:
     """Get detailed device information by ID."""
     logger.info("access_get_device tool called for %s", device_id)
@@ -88,13 +93,13 @@ async def access_get_device(
         "The device will be temporarily offline during reboot. "
         "Requires confirm=true to execute. Only available via local proxy session."
     ),
-    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False),
     permission_category="device",
     permission_action="update",
     auth="local_only",
 )
 async def access_reboot_device(
-    device_id: Annotated[str, Field(description="Device UUID (from access_list_devices)")],
+    device_id: Annotated[str, Field(description=DEVICE_ID_DESCRIPTION)],
     confirm: Annotated[
         bool,
         Field(description="When true, executes the reboot. When false (default), returns a preview."),
@@ -117,7 +122,9 @@ async def access_reboot_device(
         return preview_response(
             action="reboot",
             resource_type="access_device",
-            resource_id=device_id,
+            # The resolved identifier, not the caller's string: device_id may
+            # be a MAC, and the preview should name what will actually be acted on.
+            resource_id=preview_data.get("device_id", device_id),
             current_state=preview_data["current_state"],
             proposed_changes=preview_data["proposed_changes"],
             resource_name=preview_data.get("device_name"),
@@ -139,13 +146,13 @@ async def access_reboot_device(
         "Credential-tagged and secret-named values are redacted. Use this to discover the exact keys before "
         "calling access_update_device_config. Only available via local proxy session."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
     permission_category="device",
     permission_action="read",
     auth="local_only",
 )
 async def access_get_device_configs(
-    device_id: Annotated[str, Field(description="Device UUID (from access_list_devices)")],
+    device_id: Annotated[str, Field(description=DEVICE_ID_DESCRIPTION)],
 ) -> Dict[str, Any]:
     """Return a device's config/settings entries, redacting sensitive values."""
     logger.info("access_get_device_configs tool called for %s", device_id)
@@ -185,7 +192,7 @@ async def access_get_device_configs(
     auth="local_only",
 )
 async def access_update_device_config(
-    device_id: Annotated[str, Field(description="Device UUID (from access_list_devices)")],
+    device_id: Annotated[str, Field(description=DEVICE_ID_DESCRIPTION)],
     updates: Annotated[
         Dict[str, str],
         Field(description="Map of config key → new value. Keys must already exist on the device."),

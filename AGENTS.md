@@ -1,5 +1,13 @@
 # Project Rules
 
+## Documentation scope
+
+Commit user-facing documentation and maintained contributor/agent instructions only.
+Keep internal plans, research notes, review/audit reports, execution records, and
+release checklists in Myco or private storage outside the checkout. These working
+documents MUST NOT be committed to Git. Before committing documentation, check its
+audience and remove references to any working documents moved out of the repository.
+
 ## Non-Goals
 
 This project is **not**:
@@ -49,16 +57,16 @@ All state-changing tools MUST implement preview-then-confirm:
 - `confirm=False` (default): validate input, return preview payload
 - `confirm=True`: execute the mutation on the controller
 - Bypass mode injects `confirm=True` automatically
-- **Anchor:** `packages/unifi-mcp-shared/src/unifi_mcp_shared/confirmation.py`
+- **Anchor:** `packages/unifi-core/src/unifi_core/confirmation.py`
 
 ### MCP Tool Annotations
 
 All tools MUST include `annotations=ToolAnnotations(...)` in `@server.tool()`:
-- Read-only: `readOnlyHint=True, openWorldHint=False`
+- Read-only: `readOnlyHint=True, idempotentHint=True, openWorldHint=False`
 - Mutating: `readOnlyHint=False, destructiveHint=<bool>, idempotentHint=<bool>, openWorldHint=False`
 - `destructiveHint=True` for delete, block, reboot, revoke operations
 - `idempotentHint=True` for update/rename (same args = same result)
-- All tools: `openWorldHint=False` (closed UniFi controller domain)
+- All tools: `openWorldHint=False` (closed UniFi domain: the configured controllers, or Ubiquiti's Site Manager API for the Site Manager server)
 
 ### Async
 
@@ -66,24 +74,121 @@ All tools MUST include `annotations=ToolAnnotations(...)` in `@server.tool()`:
 - No synchronous blocking calls in tool implementations or managers
 - `asyncio.run()` MUST NOT be called from within an async context
 
+### Controller Concurrency
+
+- Controller concurrency is owned by the operation gate: confirmed writes run one at a time per controller application, reads are capped. Do not add ad-hoc write locks in managers, tools or meta-tools.
+- Every tool that is not read-only MUST declare `permission_action`, and every create/update/delete tool MUST declare `confirm`: the gate classifies each call from them.
+- Every MCP app MUST pass `gate_provider` (`None` only for a server with no controller) and hand its connection wait over as `connection_decorator`, never pre-wrapped.
+- Every core transport that can carry a write MUST send through `write_request_bound()`, so a sent request marks the write ticket. Logins, connect probes and support probes stay outside it.
+- **Anchor:** `packages/unifi-core/src/unifi_core/operation_gate.py`, `packages/unifi-mcp-shared/src/unifi_mcp_shared/tool_gate.py`
+
 ### Logging
+
+- Network client/device managers and tools log operation context and exception class only; never log MAC/IP addresses, names, update payloads, exception messages, or tracebacks. This is a narrow privacy exception to the ordinary tool `exc_info=True` rule because controller exceptions can embed those values.
+- Network connection authentication/refresh failure logs and system settings update failure logs follow the same operation-and-exception-class pattern. Do not log sanitized exception text or controller response bodies at these boundaries: configured/submitted-secret scrubbing cannot cover controller-only secrets or opaque exception renderers.
+- Carry this privacy rule through the auto-backup settings read/preview/update and DPI refresh caller chains, including manager logs and MCP error responses. Catching a safely logged but re-raised exception must not reintroduce its message or traceback.
+- Cached Network authentication failures contain exception class and fixed guidance only, since later tool calls may log them. ConnectionManager settings request failure logs omit controller text and tracebacks before the exception reaches a domain manager.
+- ConnectionManager translates failed `/get/setting/` and `/set/setting/` requests into a new `RequestError` with fixed operation context and the original exception class, suppressing original traceback context. This protects all settings callers, including those that log the received exception.
+- StatsManager DPI refresh failures use the same safe-error translation before leaving the core manager; REST and GraphQL bypass the MCP tool wrapper.
+- ConnectionManager handler refresh failures are translated to safe RequestError instances after reauthentication/circuit handling. All collection callers, including clients and devices, must receive safe text and suppressed original traceback context.
 
 - All log output MUST go to stderr (stdout is reserved for JSON-RPC in stdio mode)
 - Use `%s` format strings in logger calls, not f-strings, for lazy evaluation
 - Configuration errors SHOULD fail fast at startup with clear guidance
+- Privacy-boundary support-bundle code is the narrow exception to the ordinary tool `exc_info=True` rule: it MUST NOT log the original exception, traceback, arguments, raw collected payload, or returned bundle. It may log only fixed allowlisted fields such as probe enum, normalized error category, duration bucket, and an independently generated correlation ID.
 
 ### Hard Bans
 
 - Hardcoding host, port, credentials, or feature flags in Python source is **banned** — use `config.yaml` with `${oc.env:VAR,default}` or `UNIFI_`-prefixed env vars
+  - Exception: the Site Manager API origin is a constant in `unifi_core/sitemanager/managers/connection_manager.py` and MUST NOT be configurable (see Site Manager credential isolation)
 - Permission category strings MUST be defined in `<app>/categories.py` (`NETWORK_CATEGORY_MAP`, etc.)
 - Tool-to-module mappings MUST be in `TOOL_MODULE_MAP` in `<app>/categories.py`
-- Validation models MUST be pydantic BaseModel classes in `packages/unifi-core/src/unifi_core/<server>/models/<domain>.py` — never inline JSON schema dicts in tool functions or app-local schemas modules
+- Product-specific validation models MUST be pydantic BaseModel classes in `packages/unifi-core/src/unifi_core/<server>/models/<domain>.py` — never inline JSON schema dicts in tool functions or app-local schemas modules
+- Cross-product privacy contracts that use one discriminated schema for Network, Protect, and Access MUST remain a single closed model in a dedicated root `unifi-core` domain module (currently `unifi_core/support_bundle.py`); do not duplicate that contract under each server
 - No monkey-patches in production code
+- Interpolating a caller-supplied id into a Network controller path without `unifi_core.request_paths.object_id` is **banned**. `ConnectionManager.request` also refuses dot-segment, percent-encoded and fragment paths, but that is the backstop, not the check: an id must be exactly one path segment.
+- One-shot support probes MUST use the request-scoped middleware in `unifi_core/support_transport.py` to prevent aiohttp's internal GET retry. Never toggle shared-session retry settings; keep transport behavior out of the pure support-bundle privacy kernel.
 - **Anchor:** `apps/network/src/unifi_network_mcp/config/config.yaml`
 
 ### API Surface Boundaries
 
 UniFi exposes three API surfaces with disjoint ID/auth models: the V2 controller API (session cookie auth, Mongo ObjectIDs, `snake_case` fields), the public Integration API (`X-API-Key` auth, UUIDs, `camelCase` fields), and the UniFi-OS **Alarm Manager v2** service (`/api/v2/alarms/`, session + **SuperAdmin** auth, UUIDs, `snake_case` fields). They are **not interchangeable**.
+
+InnerSpace's `/proxy/innerspace/integration/v1` is session-only; see InnerSpace session isolation.
+
+Authentication credentials and API surfaces are separate concepts. Network 10.6.106
+and 11.1 also accept API keys on verified legacy and V2 GET read endpoints, preserving
+legacy IDs and fields. Add a path to the key-read allowlist only after a live GET with
+the key alone returns it. Detect that capability at runtime; do not assume it on every
+controller or infer write/websocket support from successful reads.
+
+### Site Manager credential isolation
+
+Site Manager is a fourth, cloud-only API surface: Ubiquiti's `api.ui.com`, authenticated by a Site Manager API key, with its own ID family. Its key and a console's local key are different credentials for different destinations.
+
+- The MCP runtime MUST read the Site Manager key only with `resolve_env("api_key", env_prefix="SITEMANAGER", shared_fallback=False)`. Reading it from `config.yaml`, `CONFIG_PATH`, `UNIFI_API_KEY`, or any shared `UNIFI_*` variable is **banned**.
+- The API server stores its Site Manager key encrypted in its own database and passes it directly to the core constructor. API environment/config fallback and importing the MCP runtime are banned. Its separate account factory owns generation leases; cloud connections never enter the console factory or Controller records.
+- The destination MUST stay the fixed constant. Making it configurable from env or config is **banned**; tests pass `base_url` to the constructor.
+- The HTTP session MUST NOT follow redirects or honor proxy environment variables.
+- Transport exceptions MUST NOT be re-raised, wrapped, chained, or logged: they carry request headers. Raise typed errors built from fixed text, the HTTP status, and the upstream trace id.
+- Caller-supplied IDs placed in a Site Manager path MUST pass through `path_segment`.
+- Site Manager host, site, and device IDs are scoped to the Site Manager tool family. Do not pass them to Network, Protect, or Access tools, and do not translate between them.
+- Setup tooling MUST NOT offer to reuse or migrate `UNIFI_API_KEY` as a Site Manager key.
+- **Anchor:** `packages/unifi-core/src/unifi_core/sitemanager/managers/connection_manager.py`
+
+### InnerSpace session isolation
+
+InnerSpace is a separate UniFi OS application under `/proxy/innerspace/` with its own routes and ID family; the Network surface rules above do not apply to it.
+
+- InnerSpace uses the console session only (login on `/api/auth/login`, the `TOKEN` cookie plus its CSRF token). A console's local API key MUST NOT be used for InnerSpace. Do not add the Site Manager cloud-connector key path without its own credential isolation rules.
+- The session client sends only the routes in its route allowlist (`_LOG_ROUTES`), each with the methods listed for it and only from the call that owns it; anything else is refused before sending, including another method on a listed route. The full list:
+  - session code only: `POST /api/auth/login`, `POST /api/auth/logout`;
+  - `GET /api/system` (whether InnerSpace is installed and running);
+  - the documented integration API (`/proxy/innerspace/integration/v1`), `GET` only: `/project`, `/floor_plans`, `/access_points`, `/switches`, `/inventory`, and `/assets/{folder}/{file}` (the plan image, through `request_bytes` only);
+  - the internal routes (`/proxy/innerspace/api`): `GET /project` (the display unit, and the state a write builds on and reads back); `PATCH /project` (unit); `POST /shape/change` in 2D mode (walls, attenuation objects, the plan's scale shape); `POST /project/wall-type` and `POST /project/attenuation-object-type` (create and update); `PATCH /project/plan/{plan_id}` (title or attenuation); `PATCH /project/plan/order`.
+  Any other route or method is **banned** until it is added to the allowlist and to this rule; that includes plan create and delete, map replacement, image upload and `site-migration`.
+- InnerSpace IDs are scoped to the InnerSpace tool family: never pass them to other products' tools or translate between them. Caller-supplied IDs placed in a path MUST pass through `object_id`; a plan image is fetched only from that plan's own `image_url`, never from a caller-supplied filename.
+- Whether InnerSpace is installed and running comes only from the `/api/system` application list, never from a 403 or a 404.
+- The HTTP session MUST NOT follow redirects or honor proxy environment variables.
+- Errors are built from fixed text, the HTTP status and a pattern-checked `errors.*` code, never the response body, console address, request path or exception text. Logs carry the operation, a route template and the exception class.
+- **Anchor:** `packages/unifi-core/src/unifi_core/innerspace/managers/connection_manager.py`
+
+### InnerSpace writes
+
+Layout writes go through the shared write layer in `unifi_core/innerspace/managers/_writes.py`: a `preview_*` method that only reads, and an `apply_*` method that re-reads, writes and verifies by reading back.
+
+- `preview_*` and `apply_*` refuse unless `/api/system` (read uncached) reports InnerSpace installed and running.
+- Confirmed `apply_*` calls run one at a time through the operation gate (see Controller Concurrency); the write layer adds no lock of its own. The gate is per process and does not coordinate other processes or the browser editor: re-read before writing, refuse a shape that changed type or plan or is gone, and state the remaining race in the tool's docstring.
+- Every session-client request except login and logout goes through `write_request_bound()`. A write the hold budget stopped before sending is `mutation_applied: false`; one cut off after sending is a lost answer.
+- No replay: writes call `request(..., replay=False)`. A refused session is renewed without resending; a lost answer is `mutation_applied: None`, never a resend. Applied needs a read-back showing every change; not applied needs a console refusal (a 4xx, or UniFi OS refusing it again) and an unchanged read-back; anything else is unknown.
+- Send whole stored objects from a fresh read, never partial objects or bare ids; a request equal to the stored state sends nothing.
+- New ids are deterministic (`uuid5` of the tool, its canonical arguments and the batch index) and made in `apply_*` only, so a retry finds its own create and sends nothing.
+- No request body carries a `map` shape; only the plan scale write carries a `scale` shape.
+- Never log or return a write's reply body; read back instead.
+- **Anchor:** `packages/unifi-core/src/unifi_core/innerspace/managers/_writes.py`
+
+### Authentication routing golden path
+
+- ConnectionManagers own credential availability and transport selection. Reuse
+  the shared authentication status contract in `unifi_core.auth`; retain each
+  product's SDK/lifecycle implementation.
+- Network preserves working session behavior when both credentials are configured;
+  Access retains its existing per-operation preference. A failed session must not
+  block an independently usable API-key path. Protect public setters still require
+  session bootstrap, so they are not an independent key-only startup path.
+- Choose a route before an operation. Never replay an uncertain mutation using
+  another credential or API surface. Require a session for unvalidated key-backed
+  legacy writes, including direct SDK callers.
+- Keep tool auth metadata accurate (`local_only`, `api_key_only`, `either`, or
+  `both`); describe field-dependent requirements. Metadata is discovery, not
+  enforcement. Core manager checks apply equally to MCP and REST/GraphQL/actions.
+- Public-only inventory must label its source and incomplete field/collection
+  coverage. Do not fabricate legacy IDs or default unknown values to false/zero.
+  Preserve MAC-based identity where verified; public UUIDs are separate fields.
+- Anchors: Access `ConnectionManager.initialize` and `DoorManager.list_doors`;
+  Protect `require_public_api_key` and `validate_public_id_portability`.
+
+### API tool families
 
 - **Tool families share an ID space.** Tools whose returned IDs and accepted IDs are mutually portable form a *family*. Cross-family ID use is prohibited.
 - **Tool descriptions MUST scope IDs** when they could be confused with another family's IDs. Standard formula: *"These IDs are scoped to the <family> tool family — do not pass them to other <resource> tools."* This applies to MCP tool descriptions, GraphQL type/query descriptions, and REST route descriptions alike.
@@ -97,6 +202,13 @@ UniFi exposes three API surfaces with disjoint ID/auth models: the V2 controller
 **Reference family (Integration API):** `unifi_get_firewall_policy_ordering` + `unifi_reorder_firewall_policies` in `apps/network/src/unifi_network_mcp/tools/firewall.py`.
 
 **Skill:** `add-integration-api-tool` (full procedure for contributors).
+
+### Plugin Bundles
+
+- Plugin MCP configs launch the server over stdio only. Never set `UNIFI_MCP_HTTP_ENABLED`, `UNIFI_MCP_HTTP_FORCE` or `UNIFI_MCP_STDIO_ENABLED` in a plugin, and keep `http.force` defaulting to `false` in every app `config.yaml`: forcing HTTP binds a listener from client-launched (non-PID-1) processes.
+- Shell scripts under `plugins/` MUST run on macOS `/bin/bash` 3.2 (no `declare -A`, `mapfile` or `readarray`). Setup scripts ship a PowerShell equivalent for Windows.
+- Declare Claude Code's MCP server inline in `.claude-plugin/plugin.json`; Codex and OpenClaw run `.mcp.codex.json`. Never ship a root `.mcp.json`: OpenClaw merges it into the server it runs, and its `${user_config.*}` templates arrive as literal values.
+- Plugin skill directory names MUST be unique across all bundles and distinct from `.agents/skills/` names: standalone skill installers place skills in one flat directory.
 
 ## Permission System
 
@@ -117,7 +229,7 @@ Actions: `CREATE`, `UPDATE`, `DELETE`. Unset = allowed.
 
 All tools MUST remain visible and discoverable regardless of policy gates. Authorization is checked at call time by the `permissioned_tool` decorator.
 
-- **Anchor:** `packages/unifi-mcp-shared/src/unifi_mcp_shared/policy_gate.py`
+- **Anchor:** `packages/unifi-core/src/unifi_core/policy_gate.py`
 
 ## Golden Paths
 
@@ -125,9 +237,9 @@ All changes MUST follow a golden path. If no path applies, ask before inventing 
 
 ### Add a new tool to an existing category
 
-1. Add manager method in `apps/<server>/src/<pkg>/managers/<domain>_manager.py`
-   - **Anchor (read-only):** `apps/network/src/unifi_network_mcp/managers/client_manager.py`
-   - **Anchor (mutating):** `apps/network/src/unifi_network_mcp/managers/firewall_manager.py`
+1. Add manager method in `packages/unifi-core/src/unifi_core/<server>/managers/<domain>_manager.py`
+   - **Anchor (read-only):** `packages/unifi-core/src/unifi_core/network/managers/client_manager.py`
+   - **Anchor (mutating):** `packages/unifi-core/src/unifi_core/network/managers/firewall_manager.py`
 2. Add tool function in `apps/<server>/src/<pkg>/tools/<category>.py`
    - **Anchor (read-only):** `apps/network/src/unifi_network_mcp/tools/clients.py:lookup_by_ip`
    - **Anchor (mutating):** `apps/network/src/unifi_network_mcp/tools/firewall.py:create_firewall_policy`
@@ -135,12 +247,12 @@ All changes MUST follow a golden path. If no path applies, ask before inventing 
 4. Run `make manifest`
 5. Add tests in `apps/<server>/tests/unit/test_<category>.py`
 6. Add `ToolAnnotations` to the `@server.tool()` decorator
-7. Commit code + manifest + tests together
+7. Commit code + manifest + tests together. Plugin skill counts and generated plugin references follow the server release the plugin pins, so they stay unchanged here and change in the plugin release that moves the pin (a new category needs its reference marker section then).
 
 ### Add a new tool category
 
-1. Create manager: `apps/<server>/src/<pkg>/managers/<domain>_manager.py`
-   - **Anchor:** `apps/network/src/unifi_network_mcp/managers/routing_manager.py`
+1. Create manager: `packages/unifi-core/src/unifi_core/<server>/managers/<domain>_manager.py`
+   - **Anchor:** `packages/unifi-core/src/unifi_core/network/managers/routing_manager.py`
 2. Add `@lru_cache` factory + alias in `<pkg>/runtime.py`
 3. Create tool module: `apps/<server>/src/<pkg>/tools/<category>.py`
    - **Anchor:** `apps/network/src/unifi_network_mcp/tools/clients.py`
@@ -162,14 +274,14 @@ All changes MUST follow a golden path. If no path applies, ask before inventing 
 Update tools MUST use the fetch-merge-put pattern. The manager fetches current state, merges the caller's partial updates, and PUTs the full object. The tool layer accepts a partial dict, validates via the domain's pydantic model (`<Model>.to_controller_update`), and shows a before/after preview.
 
 1. Manager method: fetch existing → copy → merge updates → PUT full object
-   - **Anchor:** `apps/network/src/unifi_network_mcp/managers/network_manager.py:update_network`
+   - **Anchor:** `packages/unifi-core/src/unifi_core/network/managers/network_manager.py:update_network`
 2. Define or extend the pydantic model in `packages/unifi-core/src/unifi_core/<server>/models/<domain>.py`. Mark mutable fields as such (default mutability); read-only fields use `json_schema_extra={"mutable": False}`.
 3. Tool function: validate the caller's partial dict via `<Model>.to_controller_update(fields)`, fetch current state for preview, use `update_preview`.
    - **Anchor (model):** `packages/unifi-core/src/unifi_core/network/models/wlans.py`
-   - **Anchor (tool):** `apps/network/src/unifi_network_mcp/tools/wlans.py:update_wlan`
-5. Tool description MUST include: "Pass only the fields you want to change — current values are automatically preserved."
-6. Run `make manifest`
-7. Add tests covering: partial merge preserves unmentioned fields, not-found returns False, empty update is a no-op
+   - **Anchor (tool):** `apps/network/src/unifi_network_mcp/tools/network.py:update_wlan`
+4. Tool description MUST include: "Pass only the fields you want to change — current values are automatically preserved."
+5. Run `make manifest`
+6. Add tests covering: partial merge preserves unmentioned fields, not-found returns False, empty update is a no-op
 
 ### Add or migrate a domain to shared field models
 
@@ -202,7 +314,7 @@ When a tool domain has list/create/update tools, define a shared pydantic model 
 
 ### Modify the permission system
 
-1. Shared logic: `packages/unifi-mcp-shared/src/unifi_mcp_shared/policy_gate.py`
+1. Shared logic: `packages/unifi-core/src/unifi_core/policy_gate.py`
 2. Server-specific categories: `CATEGORY_MAP` in the app's `categories.py`
 3. Enforcement: `permissioned_tool` decorator in the app's `main.py`
 4. Policy gates configured via `UNIFI_POLICY_*` env vars (no config.yaml section)
@@ -243,10 +355,28 @@ make pre-commit   # format + lint + sync-skills + test
 - [ ] `.env.example` updated
 - [ ] README.md configuration table updated
 
+### Test Isolation
+
+- Tests MUST NOT reach a real controller. Use loopback stubs or mocks.
+- Every pytest suite's `conftest.py` MUST load `testsupport/unifi_test_guard.py` before importing code under test; unittest suites run through `testsupport/run_unittest.py`.
+- Fixture controller hosts MUST use TEST-NET (`192.0.2.0/24`), never private-range or real gateway addresses.
+- Tests that need a real login or reconnect path MUST opt in with `@pytest.mark.real_reconnect` and mock the transport.
+
+### Test Assertions
+
+Branch coverage cannot see a weakened assertion; these rules guard what it misses.
+
+- A test that loops over a returned collection MUST first assert its length (or compare the whole collection), so an empty result fails.
+- An expected value MUST NOT be the same mutable object passed into the code under test; use an independent literal or `copy.deepcopy` taken before the call.
+- A test MAY be deleted only when a kept test asserts the same thing on the same input. A broader end-to-end test, a different input, or empty data does not count.
+- Folding tests into `@pytest.mark.parametrize` MUST keep every original's inputs and every assertion; where one shared body cannot, leave the test unfolded.
+- A pass that deletes or folds tests at scale follows the `test-pruning` skill (`.agents/skills/test-pruning/`).
+
 ### Version and Manifest Rules
 
 - Version is derived from git tags via `hatch-vcs`. MUST NOT manually edit version in `pyproject.toml`.
 - Before release tags, update downstream `pyproject.toml` dependency ranges when a downstream package requires newly tagged `unifi-core` or `unifi-mcp-shared` code; pip only installs versions allowed by the published wheel metadata.
+- Plugins carry independent semantic versions in their Claude/Codex manifests, never in marketplace entries. Every shipped-file change under `plugins/<name>/` MUST bump that plugin in the same PR; a plugin release is that bump merging to `main`. `make check-plugin-versions` and `make check-plugin-tool-refs` enforce versions, pins and tool references against the pinned release. Bump sizes, writebacks, client updates and release rules live in `monorepo-release-pipeline` (Procedure E).
 - Each app's `tools_manifest.json` MUST be regenerated (`make manifest`) and committed before release.
 - The Cloudflare worker lives in `apps/worker/` as a self-contained Node/TypeScript app. It is intentionally excluded from the uv workspace and released from `worker/v*` tags via npm; run `make worker-check` for focused worker changes and root `make check` before merging worker or relay protocol changes.
 

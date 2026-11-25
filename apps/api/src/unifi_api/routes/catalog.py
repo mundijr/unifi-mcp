@@ -8,8 +8,15 @@ from fastapi import APIRouter, Depends, Request
 
 from unifi_api.auth.middleware import require_scope
 from unifi_api.auth.scopes import Scope
+from unifi_api.graphql.types.innerspace.registration import REGISTRATIONS as INNERSPACE_REGISTRATIONS
+from unifi_api.graphql.types.sitemanager.registration import REGISTRATIONS as SITEMANAGER_REGISTRATIONS
 
 router = APIRouter()
+
+
+# Products whose reads are projected by the type registry rather than a serializer:
+# product -> {tool: (resource, projection, kind)}.
+_PROJECTION_REGISTRATIONS = {"sitemanager": SITEMANAGER_REGISTRATIONS, "innerspace": INNERSPACE_REGISTRATIONS}
 
 
 @router.get("/catalog/tools", dependencies=[Depends(require_scope(Scope.READ))])
@@ -19,10 +26,14 @@ async def get_tools(request: Request) -> dict:
     items = []
     for tool_name in manifest.all_tools():
         entry = manifest.resolve(tool_name)
-        try:
-            render_hint = serializer_registry.render_hint_for_tool(tool_name)
-        except Exception:
-            render_hint = {"kind": "empty"}
+        if entry.product in _PROJECTION_REGISTRATIONS:
+            projection, kind = request.app.state.type_registry.lookup_tool(tool_name)
+            render_hint = projection.render_hint(kind)
+        else:
+            try:
+                render_hint = serializer_registry.render_hint_for_tool(tool_name)
+            except Exception:
+                render_hint = {"kind": "empty"}
         items.append(
             {
                 "name": tool_name,
@@ -30,9 +41,12 @@ async def get_tools(request: Request) -> dict:
                 "category": entry.category,
                 "manager": entry.manager,
                 "method": entry.method,
+                "auth_method": entry.auth_method,
                 "render_hint": render_hint,
             }
         )
+        if entry.connection_kind == "sitemanager_account":
+            items[-1]["connection_kind"] = entry.connection_kind
     return {"items": items}
 
 
@@ -74,6 +88,10 @@ async def get_render_hints(request: Request) -> dict:
             continue
         by_kind.setdefault(kind, {"kind": kind, "tools": [], "resources": []})
         by_kind[kind]["resources"].append({"product": product, "path": resource})
+    for product, registrations in _PROJECTION_REGISTRATIONS.items():
+        for resource, _projection, kind in registrations.values():
+            by_kind.setdefault(kind, {"kind": kind, "tools": [], "resources": []})
+            by_kind[kind]["resources"].append({"product": product, "path": resource})
     return {"items": list(by_kind.values())}
 
 
@@ -91,6 +109,10 @@ async def get_resources(request: Request) -> dict:
     seen: set[tuple[str, str]] = set()
 
     def _render_hint(product: str, resource: str) -> dict:
+        registrations = _PROJECTION_REGISTRATIONS.get(product, {})
+        for registered_resource, projection, kind in registrations.values():
+            if registered_resource == resource:
+                return projection.render_hint(kind)
         try:
             type_class = type_registry.lookup(product, resource)
         except Exception:
@@ -113,7 +135,9 @@ async def get_resources(request: Request) -> dict:
         except Exception:
             return {"kind": "empty"}
 
-    def _path_for(resource: str) -> str:
+    def _path_for(product: str, resource: str) -> str:
+        if product == "sitemanager":
+            return f"/v1/sitemanager/{resource}"
         if "{" in resource:
             base, tmpl = resource.split("/", 1)
             return f"/v1/sites/{{site_id}}/{base}/{tmpl}"
@@ -124,7 +148,7 @@ async def get_resources(request: Request) -> dict:
         items.append(
             {
                 "product": product,
-                "resource_path": _path_for(resource),
+                "resource_path": _path_for(product, resource),
                 "render_hint": _render_hint(product, resource),
             }
         )
@@ -144,7 +168,7 @@ async def get_resources(request: Request) -> dict:
             elif resource == "client_lookup":
                 rest_path = "/v1/sites/{site_id}/lookup-by-ip"
             else:
-                rest_path = _path_for(resource)
+                rest_path = _path_for(product, resource)
             items.append(
                 {
                     "product": product,
@@ -156,8 +180,12 @@ async def get_resources(request: Request) -> dict:
         items.append(
             {
                 "product": product,
-                "resource_path": _path_for(resource),
+                "resource_path": _path_for(product, resource),
                 "render_hint": _render_hint(product, resource),
             }
         )
+    for item in items:
+        if item["product"] == "sitemanager":
+            item["connection_kind"] = "sitemanager_account"
+            item["method"] = "POST" if item["resource_path"].endswith("/isp-metrics/query") else "GET"
     return {"items": items}

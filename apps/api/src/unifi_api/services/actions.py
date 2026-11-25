@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import inspect
+import re
+from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Iterable
 
 from jsonschema import Draft202012Validator
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from unifi_core.confirmation import create_preview, delete_preview, preview_response
+from unifi_core.operation_gate import write_request_bound
+from unifi_core.policy import PolicyGateChecker, resolve_read_only
 from unifi_core.redaction import redaction_marker_paths
 
 from unifi_api.services.dispatch_overrides import (
@@ -19,6 +25,7 @@ from unifi_api.services.dispatch_overrides import (
 )
 from unifi_api.services.managers import ManagerFactory
 from unifi_api.services.manifest import ManifestRegistry, ToolEntry
+from unifi_api.services.operation_gate import gate_for
 
 _MUTATING_PERMISSION_ACTIONS = frozenset({"create", "update", "delete"})
 _READ_PERMISSION_ACTIONS = frozenset({"", "read"})
@@ -36,6 +43,10 @@ class DispatchEntryMissing(Exception):
     """Raised when a catalog entry has no callable Core manager binding."""
 
 
+class ReadOnlyModeDenied(Exception):
+    """Raised when read-only mode is on for the action's product and the action is a mutation."""
+
+
 @dataclass(frozen=True)
 class MutationPreview:
     """Validated, non-executed mutation intent for the API response layer."""
@@ -51,7 +62,9 @@ class DispatchEntry:
     method: str
 
 
-def build_dispatch_table(products: Iterable[str] = ("network", "protect", "access")) -> dict[str, DispatchEntry]:
+def build_dispatch_table(
+    products: Iterable[str] = ("network", "protect", "access", "innerspace"),
+) -> dict[str, DispatchEntry]:
     """Return a catalog-derived binding view without inspecting sibling app source."""
     selected = set(products)
     registry = ManifestRegistry.load()
@@ -152,6 +165,10 @@ def _effective_preview_args(
     return effective
 
 
+# A constraint longer than this is a schema dump, not a diagnostic.
+_CONSTRAINT_REPR_MAX = 120
+
+
 def _validate_action_args(entry: ToolEntry, args: dict[str, Any]) -> None:
     """Validate raw REST args against the generated MCP input contract."""
     errors = sorted(
@@ -161,16 +178,85 @@ def _validate_action_args(entry: ToolEntry, args: dict[str, Any]) -> None:
     if not errors:
         return
     error = errors[0]
+    if entry.name in {
+        "unifi_create_nat_rule",
+        "unifi_update_nat_rule",
+        "unifi_delete_nat_rule",
+        "unifi_toggle_nat_rule",
+    }:
+        from unifi_core.network.models.nat import NatFilterWriteInput, NatRuleWriteInput
+
+        allowed = (
+            set(NatRuleWriteInput.model_fields)
+            | set(NatFilterWriteInput.model_fields)
+            | {"rule_data", "update_data", "rule_id", "enabled"}
+        )
+        path = ".".join(str(part) for part in error.absolute_path if str(part) in allowed)
+        location = f" at args.{path}" if path else ""
+        raise ValueError(f"Invalid NAT action arguments{location}: field is missing, invalid or unsupported.")
     path = ".".join(str(part) for part in error.absolute_path)
     location = f" at args.{path}" if path else ""
-    raise ValueError(f"Invalid action arguments for '{entry.name}'{location}: {error.message}")
+    # ``error.message`` embeds the submitted instance, so an operator value —
+    # a credential in the worst case — would enter every sink this message
+    # reaches: the HTTP body, the log and the durable audit row. The
+    # schema-side facts identify the same failure and carry nothing the caller
+    # sent.
+    if error.validator == "required" and isinstance(error.instance, Mapping):
+        # ``required`` carries no path, so it sorts first and is often the only
+        # diagnostic the caller sees. The names come from the schema.
+        missing = [name for name in error.validator_value if name not in error.instance]
+        raise ValueError(f"Invalid action arguments for '{entry.name}': missing argument(s) {', '.join(missing)}")
+    if error.validator == "additionalProperties" and isinstance(error.instance, Mapping):
+        # jsonschema puts the offending key only in ``message``. A key is not
+        # a value: the MCP side names it the same way in its unknown-argument
+        # error.
+        declared = error.schema.get("properties", {}) if isinstance(error.schema, Mapping) else {}
+        patterned = error.schema.get("patternProperties", {}) if isinstance(error.schema, Mapping) else {}
+        unexpected = sorted(
+            key
+            for key in set(error.instance) - set(declared)
+            # A schema can also admit keys by pattern; those are declared, just
+            # not by name, and naming them as unknown would send the caller
+            # after the wrong argument.
+            if not any(re.search(pattern, key) for pattern in patterned)
+        )
+        if unexpected:
+            raise ValueError(
+                f"Invalid action arguments for '{entry.name}'{location}: unknown argument(s) {', '.join(unexpected)}"
+            )
+    # A composite validator's value is the whole subschema tree, which is noise
+    # in a durable audit row; the validator name alone says what failed.
+    constraint = repr(error.validator_value)
+    if error.validator in {"anyOf", "oneOf", "allOf", "not"} or len(constraint) > _CONSTRAINT_REPR_MAX:
+        constraint = ""
+    named = f"{error.validator or 'schema'}"
+    detail = f"does not satisfy {named!r}" + (f": {constraint}" if constraint else "")
+    raise ValueError(f"Invalid action arguments for '{entry.name}'{location}: {detail}")
+
+
+def _value_free_validation_error(tool_name: str, error: ValidationError) -> ValueError:
+    """Restate a pydantic validation failure without the caller's data.
+
+    ``str(ValidationError)`` embeds ``input_value=``, truncated at about fifty
+    characters — so a long credential survives as fragments that no
+    value-matching scrub can find, all the way into the durable audit row.
+    ``errors()`` without input, url or context carries the same diagnostic: the
+    field and the failure. One residue remains — a custom validator writes its
+    own text into ``msg`` as ``Value error, ...`` — which is why the audit
+    sink's scrub stays behind this as a barrier.
+    """
+    details = error.errors(include_url=False, include_input=False, include_context=False)
+    fields = "; ".join(
+        f"{'.'.join(str(part) for part in detail['loc']) or '<root>'}: {detail['msg']}" for detail in details
+    )
+    return ValueError(f"Invalid action arguments for '{tool_name}': {fields}")
 
 
 async def dispatch_action(
     *,
     registry: ManifestRegistry,
     factory: ManagerFactory,
-    session: AsyncSession,
+    session: AsyncSession | None,
     tool_name: str,
     controller_id: str,
     controller_products: list[str],
@@ -178,20 +264,33 @@ async def dispatch_action(
     args: dict,
     confirm: bool,
     dispatch_table: dict[str, DispatchEntry] | None = None,
+    session_factory: Any = None,
 ) -> Any:
     """Resolve one validated catalog action and invoke its Core manager binding.
 
     ``dispatch_table`` remains only as an explicit unit-test seam for narrow
     translator tests. Production calls always use the binding packaged on the
     resolved catalog entry.
+
+    With ``session_factory``, the manager lookup opens a session of its own
+    inside the gate turn, so the caller need hold none while the action waits
+    for it; otherwise ``session`` is used.
     """
     entry = registry.resolve(tool_name)
+    if entry.connection_kind != "controller":
+        raise CapabilityMismatch("Use the Site Manager account action endpoint for this operation.")
     if entry.product not in controller_products:
         raise CapabilityMismatch(
             f"tool '{tool_name}' requires product '{entry.product}', controller supports {controller_products!r}"
         )
 
     action_kind = _classify_action(entry)
+
+    # Read-only mode is resolved per product, exactly as the MCP server for that
+    # product resolves it, and refuses previews as well as confirmed calls.
+    if action_kind == "mutation" and resolve_read_only(entry.product):
+        message = PolicyGateChecker(entry.product).denial_message(entry.category, entry.permission_action)
+        raise ReadOnlyModeDenied(message)
 
     if dispatch_table is None:
         binding = DispatchEntry(entry.manager_attr, entry.manager_method)
@@ -222,12 +321,19 @@ async def dispatch_action(
     manager_args = dict(args)
     translator = DISPATCH_ARG_TRANSLATORS.get(tool_name)
     if translator is not None:
-        positional, keyword = translator(manager_args)
+        try:
+            positional, keyword = translator(manager_args)
+        except ValidationError as e:
+            raise _value_free_validation_error(tool_name, e) from None
     else:
         positional, keyword = (), manager_args
 
     if action_kind == "mutation" and not confirm:
-        preview_args = _effective_preview_args(entry, args, keyword)
+        preview_args = (
+            dict(args)
+            if translator is not None and translator.preserve_public_preview
+            else _effective_preview_args(entry, args, keyword)
+        )
         return _build_mutation_preview(entry, site, preview_args)
 
     direct_adapter = DISPATCH_DIRECT_RESULT_ADAPTERS.get(tool_name)
@@ -236,25 +342,37 @@ async def dispatch_action(
         if handled:
             return direct_result
 
-    manager = await factory.get_domain_manager(
-        session=session,
-        controller_id=controller_id,
-        product=entry.product,
-        attr_name=binding.manager_attr,
-        site=site,
-    )
+    # The controller operation gate, outermost: a confirmed mutation holds the
+    # controller application's write turn (one at a time, in request order),
+    # anything else takes a read slot. Raises ControllerBusyError, with nothing
+    # sent, when the turn does not come in time.
+    gate = gate_for(controller_id, entry.product)
+    enter = gate.write if action_kind == "mutation" else gate.read
+    async with enter(wait_budget=gate.settings.direct_call_wait_seconds, label=tool_name):
+        # Inside a held write the whole operation is bounded by what is left of
+        # the write's hold budget; a no-op for reads.
+        async with write_request_bound():
+            lookup = session_factory() if session_factory is not None else nullcontext(session)
+            async with lookup as lookup_session:
+                manager = await factory.get_domain_manager(
+                    session=lookup_session,
+                    controller_id=controller_id,
+                    product=entry.product,
+                    attr_name=binding.manager_attr,
+                    site=site,
+                )
 
-    method = getattr(manager, binding.method, None)
-    if method is None or not callable(method):
-        raise DispatchEntryMissing(
-            f"manager '{binding.manager_attr}' has no callable method '{binding.method}' for tool '{tool_name}'"
-        )
+            method = getattr(manager, binding.method, None)
+            if method is None or not callable(method):
+                raise DispatchEntryMissing(
+                    f"manager '{binding.manager_attr}' has no callable method '{binding.method}' for tool '{tool_name}'"
+                )
 
-    result = await _resolve_result(method(*positional, **keyword))
-    result_adapter = DISPATCH_RESULT_ADAPTERS.get(tool_name)
-    if result_adapter is not None:
-        result = result_adapter(result, dict(args), manager)
-        result = await _resolve_result(result)
+            result = await _resolve_result(method(*positional, **keyword))
+            result_adapter = DISPATCH_RESULT_ADAPTERS.get(tool_name)
+            if result_adapter is not None:
+                result = result_adapter(result, dict(args), manager)
+                result = await _resolve_result(result)
     if action_kind == "mutation" and (result is None or result is False):
         returned = "None" if result is None else "False"
         raise ValueError(f"tool '{tool_name}' reported failure (Core manager returned {returned})")

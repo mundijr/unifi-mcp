@@ -48,6 +48,23 @@ _RAW_LEGACY = {
     "conditions": [{"type": "motion"}],
     "actions": [{"type": "webhook"}],
 }
+_RAW_V2_PROFILE = {
+    "id": "019e9f9d-59a1-7ee3-8921-27f84a0086ea",
+    "title": "Away",
+    "state": "armed",
+    "state_set_at": "2026-09-04T09:00:00Z",
+    "alarm_ids": ["alarm-1", "alarm-2"],
+    "created_at": "2026-09-01T09:00:00Z",
+    "updated_at": "2026-09-04T09:00:00Z",
+}
+_RAW_LEGACY_PROFILE = {
+    "id": "66a5c92a0022f903e4000401",
+    "name": "Home",
+    "record_everything": False,
+    "activation_delay_ms": 30000,
+    "schedule_count": 1,
+    "automation_count": 3,
+}
 # A legacy automation whose controller-assigned id carries a `_new` suffix, and
 # whose condition has no `type` key (so the canonical trigger_id normalizes to
 # None and is dropped) — the shape that breaks update/create round-trips.
@@ -77,7 +94,7 @@ def _facade(
     # service_err is shorthand for a v2 403; list_exc/get_exc inject other v2 errors.
     # They are mutually exclusive — combining them would silently ignore service_err.
     assert not (service_err and (list_exc or get_exc)), "pass service_err OR list_exc/get_exc, not both"
-    _perm = AlarmManagerPermissionError("x") if service_err else None
+    _perm = AlarmManagerPermissionError("SuperAdmin is required for Alarm Manager v2") if service_err else None
     service.list_rules = AsyncMock(side_effect=list_exc or _perm, return_value=service_list)
     service.get_rule = AsyncMock(side_effect=get_exc or _perm, return_value=service_get)
     service.list_rules_raw = AsyncMock(side_effect=list_exc or _perm, return_value=service_list)
@@ -90,6 +107,8 @@ def _facade(
     legacy.create_rule = AsyncMock(return_value=_RAW_LEGACY)
     legacy.update_rule = AsyncMock(return_value=_RAW_LEGACY)
     legacy.delete_rule = AsyncMock(return_value={"deleted": True, "rule_id": "66a5c92a0022f903e4000400"})
+    service.list_profiles = AsyncMock(side_effect=list_exc or _perm, return_value=service_list)
+    legacy.list_arm_profiles = AsyncMock(return_value=legacy_list)
     return AlarmRulesFacade(service, legacy)
 
 
@@ -103,8 +122,17 @@ async def test_list_rules_prefers_alarm_manager_and_reports_complete():
 
 
 @pytest.mark.asyncio
-async def test_list_rules_falls_back_to_legacy_normalized_and_incomplete():
-    rules, complete = await _facade(service_err=True, legacy_list=[_RAW_LEGACY]).list_rules()
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"service_err": True, "legacy_list": [_RAW_LEGACY]},
+        {"service_list": [], "legacy_list": [_RAW_LEGACY]},
+        {"list_exc": BadRequest("404"), "legacy_list": [_RAW_LEGACY]},
+    ],
+    ids=["v2_permission", "v2_empty", "v2_client_error"],
+)
+async def test_list_rules_falls_back_to_legacy_normalized_and_incomplete(kwargs):
+    rules, complete = await _facade(**kwargs).list_rules()
     assert complete is False
     assert rules[0]["id"] == "66a5c92a0022f903e4000400"
     assert rules[0]["title"] == "Motion"  # normalized to canonical (name -> title)
@@ -119,28 +147,21 @@ async def test_get_rule_prefers_alarm_manager():
 
 
 @pytest.mark.asyncio
-async def test_get_rule_falls_back_to_legacy_normalized():
-    rule, complete = await _facade(service_err=True, legacy_get=_RAW_LEGACY).get_rule("66a5c92a0022f903e4000400")
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"service_err": True, "legacy_get": _RAW_LEGACY},
+        {
+            "get_exc": UniFiNotFoundError("alarm rule", "66a5c92a0022f903e4000400"),
+            "legacy_get": _RAW_LEGACY,
+        },
+    ],
+    ids=["v2_permission", "v2_not_found"],
+)
+async def test_get_rule_falls_back_to_legacy_normalized(kwargs):
+    rule, complete = await _facade(**kwargs).get_rule("66a5c92a0022f903e4000400")
     assert complete is False
     assert rule["title"] == "Motion"
-
-
-@pytest.mark.asyncio
-async def test_list_rules_falls_back_to_legacy_when_v2_empty():
-    # v2 endpoint exists but is unpopulated on this console (e.g. Protect not yet
-    # migrated to /api/v2/alarms) -> [] must fall back to legacy, not report 0 rules.
-    rules, complete = await _facade(service_list=[], legacy_list=[_RAW_LEGACY]).list_rules()
-    assert complete is False
-    assert rules[0]["id"] == "66a5c92a0022f903e4000400"
-    assert rules[0]["title"] == "Motion"
-
-
-@pytest.mark.asyncio
-async def test_list_rules_falls_back_on_v2_client_error():
-    # v2 4xx (e.g. 404 not found, 400 global-alarm-manager) -> BadRequest -> use legacy.
-    rules, complete = await _facade(list_exc=BadRequest("404"), legacy_list=[_RAW_LEGACY]).list_rules()
-    assert complete is False
-    assert rules[0]["title"] == "Motion"
 
 
 @pytest.mark.asyncio
@@ -151,13 +172,74 @@ async def test_list_rules_propagates_v2_server_error():
 
 
 @pytest.mark.asyncio
-async def test_get_rule_falls_back_when_v2_not_found():
-    # v2 unpopulated -> service.get_rule raises NotFound -> fall back to legacy.
-    rule, complete = await _facade(
-        get_exc=UniFiNotFoundError("alarm rule", "66a5c92a0022f903e4000400"), legacy_get=_RAW_LEGACY
-    ).get_rule("66a5c92a0022f903e4000400")
+async def test_list_profiles_prefers_alarm_manager_profiles_and_reports_complete():
+    profiles, complete = await _facade(
+        service_list=[_RAW_V2_PROFILE], legacy_list=[_RAW_LEGACY_PROFILE]
+    ).list_profiles()
+
+    assert complete is True
+    assert profiles == [
+        {
+            "id": "019e9f9d-59a1-7ee3-8921-27f84a0086ea",
+            "name": "Away",
+            "automation_count": 2,
+            "state": "armed",
+            "state_set_at": "2026-09-04T09:00:00Z",
+            "id_family": "alarm_manager_v2",
+            "arm_compatible": True,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"service_list": [], "legacy_list": [_RAW_LEGACY_PROFILE]},
+        {"list_exc": BadRequest("404"), "legacy_list": [_RAW_LEGACY_PROFILE]},
+    ],
+    ids=["v2_empty", "v2_client_error"],
+)
+async def test_list_profiles_falls_back_to_legacy_when_v2_empty(kwargs):
+    profiles, complete = await _facade(**kwargs).list_profiles()
+
     assert complete is False
-    assert rule["title"] == "Motion"
+    assert profiles[0]["id"] == "66a5c92a0022f903e4000401"
+    assert profiles[0]["name"] == "Home"
+    assert profiles[0]["automation_count"] == 3
+    assert profiles[0]["id_family"] == "legacy_arm"
+    assert profiles[0]["arm_compatible"] is True
+    assert "state" not in profiles[0]
+    assert "state_set_at" not in profiles[0]
+
+
+@pytest.mark.asyncio
+async def test_list_profiles_preserves_empty_behavior_when_both_backends_empty():
+    profiles, complete = await _facade(service_list=[], legacy_list=[]).list_profiles()
+
+    assert complete is False
+    assert profiles == []
+
+
+@pytest.mark.asyncio
+async def test_list_profiles_preserves_permission_error_when_legacy_has_no_profiles():
+    with pytest.raises(AlarmManagerPermissionError, match="SuperAdmin"):
+        await _facade(service_err=True, legacy_list=[]).list_profiles()
+
+
+@pytest.mark.asyncio
+async def test_list_profiles_uses_legacy_profiles_after_permission_error_when_available():
+    profiles, complete = await _facade(service_err=True, legacy_list=[_RAW_LEGACY_PROFILE]).list_profiles()
+
+    assert complete is False
+    assert profiles[0]["id_family"] == "legacy_arm"
+    assert profiles[0]["arm_compatible"] is True
+
+
+@pytest.mark.asyncio
+async def test_list_profiles_propagates_v2_server_error():
+    with pytest.raises(NvrError):
+        await _facade(list_exc=NvrError("500"), legacy_list=[_RAW_LEGACY_PROFILE]).list_profiles()
 
 
 @pytest.mark.asyncio
@@ -257,27 +339,6 @@ async def test_create_rule_prefers_v2_when_v2_serves_rules():
 
 
 @pytest.mark.asyncio
-async def test_create_rule_falls_back_to_legacy_when_v2_endpoint_empty():
-    # An empty v2 response (200 []) means the endpoint exists but is not the
-    # active rule store on this console (e.g. Protect not migrated to
-    # /api/v2/alarms). Mirror the read fallback: write to legacy, not v2 — so a
-    # rule read from legacy can be created back on the same backend.
-    facade = _facade(service_list=[])
-
-    result, complete = await facade.create_rule(
-        {
-            "title": "New",
-            "actions": [{"action_id": "webhook", "data": {"type": "webhook"}}],
-        }
-    )
-
-    assert complete is False
-    assert result["id"] == _RAW_LEGACY["id"]
-    facade._service.create_rule.assert_not_called()
-    facade._legacy.create_rule.assert_awaited_once()
-
-
-@pytest.mark.asyncio
 async def test_create_rule_legacy_roundtrip_succeeds_when_v2_empty():
     # The reporter's flow: read a legacy rule, feed its canonical shape straight
     # back into create. The legacy condition has no `type`, so the canonical
@@ -298,8 +359,18 @@ async def test_create_rule_legacy_roundtrip_succeeds_when_v2_empty():
 
 
 @pytest.mark.asyncio
-async def test_create_rule_falls_back_to_legacy_when_v2_write_unavailable():
-    facade = _facade(service_err=True)
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"service_err": True},
+        {"service_list": []},
+    ],
+    ids=["v2_write_unavailable", "v2_endpoint_empty"],
+)
+async def test_create_rule_falls_back_to_legacy_when_v2_write_unavailable(kwargs):
+    # Empty v2 (200 []) means the endpoint exists but is not the active store
+    # (Protect not migrated to /api/v2/alarms). A 403 is the same write fallback.
+    facade = _facade(**kwargs)
 
     result, complete = await facade.create_rule(
         {
@@ -370,17 +441,17 @@ async def test_create_rule_legacy_preserves_license_plate_known_value():
 # --- Bug 1: legacy ids with a `_new` suffix must route, not be rejected --------
 
 
-def test_id_family_routes_v2_uuid_to_v2():
-    assert AlarmRulesFacade._id_family("019e9f9d-59a1-7ee3-8921-27f84a0086ea") == "v2"
-
-
-def test_id_family_routes_plain_object_id_to_legacy():
-    assert AlarmRulesFacade._id_family("66a5c92a0022f903e4000400") == "legacy"
-
-
-def test_id_family_routes_suffixed_legacy_id_to_legacy():
-    # Controller-assigned legacy ids may carry a `_new` suffix; route, don't reject.
-    assert AlarmRulesFacade._id_family(_LEGACY_NEW_ID) == "legacy"
+@pytest.mark.parametrize(
+    "rule_id,family",
+    [
+        ("019e9f9d-59a1-7ee3-8921-27f84a0086ea", "v2"),
+        ("66a5c92a0022f903e4000400", "legacy"),
+        (_LEGACY_NEW_ID, "legacy"),  # controller-assigned `_new` suffix; route, don't reject
+    ],
+    ids=["v2_uuid", "plain_object_id", "suffixed_legacy_id"],
+)
+def test_id_family_routes_v2_uuid_to_v2(rule_id, family):
+    assert AlarmRulesFacade._id_family(rule_id) == family
 
 
 def test_id_family_rejects_blank_id():
@@ -411,3 +482,91 @@ async def test_delete_rule_accepts_legacy_id_with_new_suffix():
     assert complete is False
     facade._service.delete_rule.assert_not_called()
     facade._legacy.delete_rule.assert_awaited_once_with(_LEGACY_NEW_ID)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,armed",
+    [
+        ("armed", True),
+        ("arming", True),
+        ("breached", True),
+        ("future-state", True),
+        ("disarmed", False),
+        ("disabled", False),
+        ("off", False),
+        ("inactive", False),
+    ],
+)
+async def test_global_status_uses_profile_state(status, armed):
+    facade = _facade(service_list=[{**_RAW_V2_PROFILE, "state": status}])
+    state = await facade.get_arm_state()
+    assert state["armed"] is armed
+    assert state["status"] == (status if armed else "disarmed")
+    assert state["armed_at"] == (_RAW_V2_PROFILE["state_set_at"] if status == "armed" else None)
+    assert state["breach_detected_at"] == (_RAW_V2_PROFILE["state_set_at"] if status == "breached" else None)
+    assert state["breach_event_count"] is None
+    assert state["will_be_armed_at"] is None
+    facade._legacy.get_arm_state.assert_not_called()
+    facade._legacy.list_arm_profiles.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_global_status_any_active_and_deterministic_selection():
+    profiles = [
+        {**_RAW_V2_PROFILE, "id": str(i), "state": s}
+        for i, s in enumerate(["disarmed", "armed", "arming", "future-state", "breached"])
+    ]
+    facade = _facade(service_list=profiles)
+    first = await facade.get_arm_state()
+    facade._service.list_profiles.return_value = list(reversed(profiles))
+    second = await facade.get_arm_state()
+    assert first["armed"] is second["armed"] is True
+    assert first["status"] == second["status"] == "breached"
+    assert first["active_profile_id"] == second["active_profile_id"] == "4"
+    assert len(first["profiles"]) == 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [None, "", " "])
+async def test_global_status_missing_state_is_not_disarmed(status):
+    facade = _facade(service_list=[{**_RAW_V2_PROFILE, "state": status}])
+    with pytest.raises(ValueError, match="state is missing"):
+        await facade.get_arm_state()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [None, BadRequest("unsupported"), AlarmManagerPermissionError("requires SuperAdmin")])
+async def test_status_fallback_preserves_legacy_response(error):
+    facade = _facade(service_list=[], legacy_list=[_RAW_LEGACY_PROFILE], list_exc=error)
+    expected = {"armed": True, "status": "breached", "breach_event_count": 7, "profiles": [_RAW_LEGACY_PROFILE]}
+    facade._legacy.get_arm_state = AsyncMock(return_value=expected)
+    assert await facade.get_arm_state() is expected
+    facade._legacy.get_arm_state.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_status_does_not_hide_v2_outage():
+    facade = _facade(list_exc=NvrError("unavailable"))
+    with pytest.raises(NvrError):
+        await facade.get_arm_state()
+    facade._legacy.get_arm_state.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_list_catalog_reads_the_v2_manifest():
+    catalog = {"triggers": [{"trigger_id": "protect:incoming.webhook"}], "actions": [], "scope": {}}
+    service = MagicMock()
+    service.get_catalog = AsyncMock(return_value=catalog)
+    facade = AlarmRulesFacade(service, MagicMock())
+    assert await facade.list_catalog(search="webhook", include_schemas=True) == catalog
+    service.get_catalog.assert_awaited_once_with(search="webhook", include_schemas=True)
+
+
+@pytest.mark.asyncio
+async def test_fire_webhook_goes_to_the_service():
+    service = MagicMock()
+    service.fire_webhook = AsyncMock(return_value={"fired": True, "trigger_id": "door-test"})
+    result = await AlarmRulesFacade(service, MagicMock()).fire_webhook("door-test")
+    service.fire_webhook.assert_awaited_once_with("door-test")
+    assert result == {"fired": True, "trigger_id": "door-test"}

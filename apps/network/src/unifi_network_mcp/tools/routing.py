@@ -24,11 +24,12 @@ logger = logging.getLogger(__name__)
 
 @server.tool(
     name="unifi_list_routes",
+    auth="either",
     description="""List all user-defined static routes for the current site.
 
 Returns route names, destination networks, next-hop addresses, and status.
 These are manually configured routes, not dynamic or system routes.""",
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def list_routes() -> Dict[str, Any]:
     """List all user-defined static routes."""
@@ -53,9 +54,13 @@ async def list_routes() -> Dict[str, Any]:
 Includes both user-defined and system routes currently in effect.
 This shows the actual routing table state on the gateway device.
 
-Note: This endpoint may not be available on all controller versions.
-Returns empty list if unavailable.""",
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+Each route has target_subnet, gateway, interface and distance. Controllers that serve
+the table from the V2 API also report origin (Kernel, Static, DHCP, PBR) and route_type
+(unicast, blackhole), and name the interface by network ID (resolve it with
+unifi_list_networks) instead of by interface name.
+
+Note: Returns an empty list if the controller exposes no routing table.""",
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def list_active_routes() -> Dict[str, Any]:
     """List all active routes from the routing table."""
@@ -75,8 +80,9 @@ async def list_active_routes() -> Dict[str, Any]:
 
 @server.tool(
     name="unifi_get_route_details",
+    auth="either",
     description="Get detailed information about a specific static route by its ID",
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def get_route_details(
     route_id: Annotated[str, Field(description="Unique identifier (_id) of the static route (from unifi_list_routes)")],

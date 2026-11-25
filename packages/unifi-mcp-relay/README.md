@@ -25,7 +25,7 @@ The relay sidecar:
 1. **Discovers** tools from your local MCP servers via the MCP protocol
 2. **Connects** to the Cloudflare Worker via WebSocket with token authentication
 3. **Registers** your location name and full tool catalog (including annotations)
-4. **Forwards** tool calls from cloud agents to the correct local server
+4. **Forwards** tool calls from cloud agents to the correct local server. `*_batch_status` and `*_batch_cancel` are refused unless every job ID is one this relay started through that server's `*_batch`
 5. **Refreshes** the catalog periodically with change detection
 
 ## Quick Start
@@ -81,7 +81,7 @@ Before running the relay, you need:
    ```
    This deploys the relay gateway and generates your authentication tokens.
 
-2. **Local MCP servers** running with HTTP transport enabled (`UNIFI_MCP_HTTP_ENABLED=true`)
+2. **Local MCP servers** running with HTTP transport enabled (`UNIFI_MCP_HTTP_ENABLED=true`). HTTP is unauthenticated: keep the backend on loopback or a trusted container network. Docker Compose publishes backend ports on host loopback while the relay uses service names on the container network. Only the authenticated Worker gateway should be reachable by remote clients; see the [transport security model](../../SECURITY.md#mcp-transport-trust-boundary).
 
 ## Multi-Location Support
 
@@ -90,6 +90,16 @@ The relay + worker architecture supports multiple locations. Each location runs 
 - **Read-only tools** are fanned out to all locations and results aggregated
 - **Write tools** require an explicit `__location` argument to target a specific location
 - **Tool discovery** is deduplicated across locations in the worker's tool index
+
+## Incident evidence
+
+The cloud worker provides `unifi_location_timeline` when a relay is connected;
+the relay does not register or handle it. The relay forwards the product
+evidence tools, `unifi_get_incident_evidence` and
+`protect_get_incident_evidence`, like any other read-only tool, and the worker
+validates and combines what each location returns. Local product servers
+serve the evidence tools directly. See the
+[contract and combine rules](../../docs/incident-evidence.md#relay-and-worker-consumers).
 
 ## Architecture
 

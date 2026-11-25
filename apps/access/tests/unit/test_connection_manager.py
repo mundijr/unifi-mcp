@@ -19,7 +19,7 @@ from unifi_core.exceptions import UniFiAuthError, UniFiConnectionError
 def cm_api_only():
     """ConnectionManager configured with API key only (no username/password)."""
     return AccessConnectionManager(
-        host="192.168.1.1",
+        host="192.0.2.1",
         username="",
         password="",
         port=443,
@@ -33,7 +33,7 @@ def cm_api_only():
 def cm_proxy_only():
     """ConnectionManager configured with credentials only (no API key)."""
     return AccessConnectionManager(
-        host="192.168.1.1",
+        host="192.0.2.1",
         username="admin",
         password="secret",
         port=443,
@@ -47,7 +47,7 @@ def cm_proxy_only():
 def cm_dual():
     """ConnectionManager configured with both API key and credentials."""
     return AccessConnectionManager(
-        host="192.168.1.1",
+        host="192.0.2.1",
         username="admin",
         password="secret",
         port=443,
@@ -123,20 +123,13 @@ class TestApiClientAuth:
             mock_session_cls.return_value.closed = False
             mock_session_cls.return_value.close = AsyncMock()
 
-            # Re-import after patching
-            from importlib import reload
-
-            import unifi_core.access.managers.connection_manager as cm_mod
-
-            reload(cm_mod)
-
-            # Actually test _try_api_client directly
+            # _try_api_client imports the SDK at call time, so the patched
+            # sys.modules entry is what it sees.
             cm_api_only._api_key = "test-key"
             await cm_api_only._try_api_client()
 
-            # The actual test uses the real import, so let's verify the pattern
-            # works via initialize instead
-            assert True  # Placeholder - tested more thoroughly below
+            mock_client.authenticate.assert_awaited_once()
+            assert cm_api_only.has_api_client is True
 
     @pytest.mark.asyncio
     async def test_api_client_skipped_when_no_key(self, cm_proxy_only):
@@ -301,27 +294,6 @@ class TestProxyRequest:
         assert result == expected
 
     @pytest.mark.asyncio
-    async def test_proxy_request_csrf_header(self, cm_proxy_only):
-        """Proxy request includes CSRF token in header."""
-        mock_resp = AsyncMock()
-        mock_resp.status = 200
-        mock_resp.json = AsyncMock(return_value={})
-        mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
-        mock_resp.__aexit__ = AsyncMock(return_value=False)
-
-        mock_session = AsyncMock()
-        mock_session.request = MagicMock(return_value=mock_resp)
-
-        cm_proxy_only._proxy_session = mock_session
-        cm_proxy_only._proxy_available = True
-        cm_proxy_only._csrf_token = "my-csrf-value"
-
-        await cm_proxy_only.proxy_request("GET", "system/info")
-
-        call_args = mock_session.request.call_args
-        assert call_args[1]["headers"]["X-CSRF-Token"] == "my-csrf-value"
-
-    @pytest.mark.asyncio
     async def test_proxy_request_reauth_on_401(self, cm_proxy_only):
         """Proxy request re-authenticates on 401 and retries."""
         # First response: 401
@@ -367,25 +339,6 @@ class TestProxyRequest:
         with pytest.raises(UniFiConnectionError, match="Proxy session is not available"):
             await cm_proxy_only.proxy_request("GET", "doors")
 
-    @pytest.mark.asyncio
-    async def test_proxy_request_non_200_error(self, cm_proxy_only):
-        """Proxy request raises on non-200 non-401 response."""
-        mock_resp = AsyncMock()
-        mock_resp.status = 500
-        mock_resp.text = AsyncMock(return_value="Internal Server Error")
-        mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
-        mock_resp.__aexit__ = AsyncMock(return_value=False)
-
-        mock_session = AsyncMock()
-        mock_session.request = MagicMock(return_value=mock_resp)
-
-        cm_proxy_only._proxy_session = mock_session
-        cm_proxy_only._proxy_available = True
-        cm_proxy_only._csrf_token = "test"
-
-        with pytest.raises(UniFiConnectionError, match="HTTP 500"):
-            await cm_proxy_only.proxy_request("GET", "access/info")
-
 
 # ---------------------------------------------------------------------------
 # ULP proxy request tests
@@ -429,12 +382,18 @@ class TestUlpProxyRequest:
         with pytest.raises(UniFiConnectionError, match="Proxy session is not available"):
             await cm_proxy_only.proxy_request_ulp("POST", "users/search")
 
+    @pytest.mark.parametrize(
+        ("request_method", "status", "path"),
+        [
+            ("proxy_request", 500, "access/info"),
+            ("proxy_request_ulp", 404, "users/search"),
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_ulp_proxy_request_non_200_error(self, cm_proxy_only):
-        """ULP proxy request raises on non-200 non-401 response."""
+    async def test_proxy_request_non_200_error(self, cm_proxy_only, request_method, status, path):
         mock_resp = AsyncMock()
-        mock_resp.status = 404
-        mock_resp.text = AsyncMock(return_value="Not Found")
+        mock_resp.status = status
+        mock_resp.text = AsyncMock(return_value="request failed")
         mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
         mock_resp.__aexit__ = AsyncMock(return_value=False)
 
@@ -445,8 +404,8 @@ class TestUlpProxyRequest:
         cm_proxy_only._proxy_available = True
         cm_proxy_only._csrf_token = "test"
 
-        with pytest.raises(UniFiConnectionError, match="HTTP 404"):
-            await cm_proxy_only.proxy_request_ulp("POST", "users/search")
+        with pytest.raises(UniFiConnectionError, match=f"HTTP {status}"):
+            await getattr(cm_proxy_only, request_method)("POST", path)
 
     @pytest.mark.asyncio
     async def test_ulp_proxy_request_reauth_on_401(self, cm_proxy_only):
@@ -614,11 +573,12 @@ class TestInitialize:
             assert cm_dual.has_proxy is True
 
     @pytest.mark.asyncio
-    async def test_initialize_both_fail_raises(self, cm_dual):
-        """Both paths fail raises UniFiConnectionError."""
+    async def test_initialize_both_fail_returns_false(self, cm_dual):
+        """Both paths failing returns False and records an unreachable reason."""
         with (
             patch.object(cm_dual, "_try_api_client") as mock_api,
             patch.object(cm_dual, "_try_proxy_session") as mock_proxy,
+            patch("unifi_core.retry.asyncio.sleep", AsyncMock()),
         ):
 
             async def api_fail():
@@ -630,11 +590,65 @@ class TestInitialize:
             mock_api.side_effect = api_fail
             mock_proxy.side_effect = proxy_fail
 
-            with pytest.raises(UniFiConnectionError, match="Failed to establish any auth path"):
-                await cm_dual.initialize()
+            assert await cm_dual.initialize() is False
 
             assert cm_dual._initialized is False
             assert cm_dual.is_connected is False
+            assert cm_dual.support_status()["initialized"] is False
+
+    @pytest.mark.asyncio
+    async def test_unreachable_message_names_host_and_tried_paths(self, cm_dual):
+        """Unreachable paths blame reachability, never missing or wrong credentials."""
+        with (
+            patch.object(cm_dual, "_try_api_client", AsyncMock()),
+            patch.object(cm_dual, "_try_proxy_session", AsyncMock()),
+            patch("unifi_core.retry.asyncio.sleep", AsyncMock()),
+        ):
+            assert await cm_dual.initialize() is False
+
+        error = cm_dual.last_connection_error
+        assert error.startswith("Could not connect to UniFi Access (tried ")
+        assert "API key on port 12445" in error
+        assert "username/password on port 443" in error
+        assert "reachable" in error and "credentials" not in error
+        assert "secret" not in error and "test-api-key-123" not in error
+
+    @pytest.mark.asyncio
+    async def test_missing_credentials_message_and_no_retry(self):
+        """No credentials fails immediately with a configuration message."""
+        cm = AccessConnectionManager(host="192.0.2.1", username="", password="", api_key=None)
+        with patch("unifi_core.retry.asyncio.sleep", AsyncMock()) as sleep:
+            assert await cm.initialize() is False
+
+        sleep.assert_not_awaited()
+        assert cm.last_connection_error.startswith("No UniFi Access credentials are configured")
+
+    @pytest.mark.asyncio
+    async def test_success_clears_last_connection_error(self, cm_proxy_only):
+        cm_proxy_only._last_connection_error = "earlier failure"
+
+        async def proxy_succeed():
+            cm_proxy_only._proxy_available = True
+            cm_proxy_only._proxy_session = MagicMock()
+
+        with patch.object(cm_proxy_only, "_try_proxy_session", side_effect=proxy_succeed):
+            assert await cm_proxy_only.initialize() is True
+
+        assert cm_proxy_only.last_connection_error is None
+
+    @pytest.mark.asyncio
+    async def test_unavailable_error_carries_startup_reason(self, cm_proxy_only):
+        assert str(cm_proxy_only.unavailable_error("No proxy session available for x")) == (
+            "No proxy session available for x"
+        )
+        with (
+            patch.object(cm_proxy_only, "_try_proxy_session", AsyncMock()),
+            patch("unifi_core.retry.asyncio.sleep", AsyncMock()),
+        ):
+            await cm_proxy_only.initialize()
+
+        with pytest.raises(UniFiConnectionError, match="Proxy session is not available: Could not connect"):
+            await cm_proxy_only.proxy_request("GET", "doors")
 
     @pytest.mark.asyncio
     async def test_initialize_idempotent(self, cm_dual):
@@ -791,13 +805,14 @@ class TestDeveloperRequest:
 
         assert result == [{"id": "v1"}]
         args, kwargs = session.request.call_args
-        assert args == ("GET", "https://192.168.1.1:12445/api/v1/developer/visitors")
+        assert args == ("GET", "https://192.0.2.1:12445/api/v1/developer/visitors")
         assert kwargs["headers"]["Authorization"] == "Bearer test-api-key-123"
         assert "X-API-Key" not in kwargs["headers"]
         assert kwargs["params"] == {"page_num": 1}
 
     @pytest.mark.asyncio
     async def test_requires_configured_api_key(self, cm_proxy_only):
+        cm_proxy_only.tls_env_prefix = "ACCESS"
         with pytest.raises(UniFiAuthError, match="UNIFI_ACCESS_API_KEY"):
             await cm_proxy_only.developer_request("GET", "visitors", operation="List visitors")
 
@@ -832,6 +847,19 @@ class TestDeveloperRequest:
 
         with pytest.raises(UniFiConnectionError, match="Access API code CODE_NOT_FOUND"):
             await cm_api_only.developer_request("GET", "visitors/missing", operation="Get visitor")
+
+    @pytest.mark.asyncio
+    async def test_timeout_names_the_timeout(self, cm_api_only):
+        session = MagicMock()
+        session.request = MagicMock(side_effect=TimeoutError())
+        cm_api_only._api_session = session
+        cm_api_only._api_client = MagicMock()
+        cm_api_only._api_client_available = True
+
+        with pytest.raises(UniFiConnectionError) as excinfo:
+            await cm_api_only.developer_request("GET", "visitors/v1", operation="Get visitor")
+
+        assert str(excinfo.value) == ("Get visitor failed: timed out after 10s GET /api/v1/developer/visitors/v1")
 
     def test_has_api_key_reports_configuration(self, cm_api_only, cm_proxy_only):
         assert cm_api_only.has_api_key is True

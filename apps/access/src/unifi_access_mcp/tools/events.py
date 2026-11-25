@@ -12,6 +12,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from unifi_access_mcp.runtime import event_manager, server
+from unifi_core.access.managers.event_manager import MAX_EVENT_QUERY_LIMIT
 from unifi_core.access.models.events import (
     activity_summary_from_controller,
     event_from_controller,
@@ -29,7 +30,7 @@ logger = logging.getLogger(__name__)
         "Supports filtering by time range, door, user, and result limit. "
         "For real-time buffer events use access_recent_events."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
     permission_category="event",
     permission_action="read",
     auth="local_only",
@@ -38,7 +39,12 @@ async def access_list_events(
     topic: Annotated[
         str,
         Field(
-            description="Event topic to query: 'admin' (user/account changes) or 'admin_activity' (admin actions). Default: admin."
+            description=(
+                "Event topic, mirroring the Access UI's syslog Category filter: 'unlocks' "
+                "(door grants and open/close), 'access_denial' (refused attempts), 'ring' "
+                "(doorbell), 'updates', 'critical', 'admin' (user/account changes), "
+                "'admin_activity' (admin actions). No other value is accepted. Default: admin."
+            )
         ),
     ] = "admin",
     start: Annotated[
@@ -59,10 +65,12 @@ async def access_list_events(
     ] = None,
     limit: Annotated[
         int,
-        Field(description="Maximum number of events to return (default 30)."),
+        Field(ge=0, le=MAX_EVENT_QUERY_LIMIT, description="Maximum number of events to return (0-5000, default 30)."),
     ] = 30,
 ) -> Dict[str, Any]:
     """List access events."""
+    if limit < 0:
+        return {"success": False, "error": "Failed to list events: limit must be zero or greater"}
     logger.info("access_list_events tool called (topic=%s, door=%s, user=%s, limit=%s)", topic, door_id, user_id, limit)
     try:
         raw_events = await event_manager.list_events(
@@ -86,7 +94,7 @@ async def access_list_events(
         "Returns detailed information for a single access event including "
         "event type, door, user, timestamp, and result."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
     permission_category="event",
     permission_action="read",
     auth="local_only",
@@ -114,7 +122,7 @@ async def access_get_event(
         "Supports filtering by event type and door. "
         "Use for real-time monitoring; use access_list_events for historical queries."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
     permission_category="event",
     permission_action="read",
     auth="either",
@@ -122,7 +130,14 @@ async def access_get_event(
 async def access_recent_events(
     event_type: Annotated[
         Optional[str],
-        Field(description=("Filter by event type: door_open, door_close, access_granted, access_denied, door_alarm.")),
+        Field(
+            description=(
+                "Filter by event type, matched exactly against the controller's own dotted "
+                "event names as delivered over the websocket - e.g. 'access.door.unlock', "
+                "'access.dps.status.update', 'access.logs.add', 'access.hw.door_bell', "
+                "'access.data.device.remote_unlock'. Omit to return every buffered event."
+            )
+        ),
     ] = None,
     door_id: Annotated[
         Optional[str],
@@ -162,7 +177,7 @@ async def access_recent_events(
         "Provides the MCP resource URI for the event stream and guidance on "
         "polling intervals. Use this to set up continuous event monitoring."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
     permission_category="event",
     permission_action="read",
     auth="either",
@@ -197,7 +212,7 @@ async def access_subscribe_events() -> Dict[str, Any]:
         "Shows event counts, breakdowns by type, and trends. Optionally scope to "
         "a single door. Only available via local proxy session."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
     permission_category="event",
     permission_action="read",
     auth="local_only",

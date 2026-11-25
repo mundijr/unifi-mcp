@@ -2,6 +2,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { handleMcpRequest, type RelayStub } from "../src/mcp-handler";
 import type { JsonRpcRequest, ToolInfo } from "../src/types";
+import { FULL_AGENT_SCOPE } from "../src/types";
 
 function mockStub(overrides: Partial<RelayStub> = {}): RelayStub {
   return {
@@ -24,11 +25,11 @@ describe("initialize", () => {
     const stub = mockStub();
     const response = await handleMcpRequest(req("initialize"), stub, "lazy");
 
-    expect(response.jsonrpc).toBe("2.0");
-    expect(response.id).toBe(1);
-    expect(response.error).toBeUndefined();
+    expect(response!.jsonrpc).toBe("2.0");
+    expect(response!.id).toBe(1);
+    expect(response!.error).toBeUndefined();
 
-    const result = response.result as Record<string, unknown>;
+    const result = response!.result as Record<string, unknown>;
     expect(result.protocolVersion).toBe("2025-03-26");
     const serverInfo = result.serverInfo as Record<string, unknown>;
     expect(serverInfo.name).toBe("unifi-mcp-relay");
@@ -48,15 +49,19 @@ describe("initialize", () => {
 // ---------------------------------------------------------------------------
 // notifications/initialized
 // ---------------------------------------------------------------------------
-describe("notifications/initialized", () => {
-  it("returns empty result without calling stub", async () => {
+describe("notifications", () => {
+  it.each(["notifications/initialized", "notifications/cancelled", "notifications/roots/list_changed", "notifications/unknown", "tools/call"])("returns null for idless %s without calling the relay", async (method) => {
     const stub = mockStub();
-    const response = await handleMcpRequest(req("notifications/initialized"), stub, "lazy");
-
-    expect(response.error).toBeUndefined();
-    expect(response.result).toEqual({});
+    const body = { jsonrpc: "2.0" as const, method, params: { requestId: 42, reason: "User cancelled", name: "list_clients" } };
+    expect(await handleMcpRequest(body, stub, "lazy")).toBeNull();
     expect(stub.getToolList).not.toHaveBeenCalled();
     expect(stub.handleToolCall).not.toHaveBeenCalled();
+    expect(stub.isMultiLocation).not.toHaveBeenCalled();
+  });
+
+  it("responds to an unknown request with id zero", async () => {
+    const response = await handleMcpRequest({ ...req("notifications/unknown"), id: 0 }, mockStub(), "lazy");
+    expect(response).toMatchObject({ id: 0, error: { code: -32601 } });
   });
 });
 
@@ -76,11 +81,11 @@ describe("tools/list", () => {
     const response = await handleMcpRequest(req("tools/list"), stub, "eager");
 
     expect(stub.isMultiLocation).toHaveBeenCalled();
-    expect(stub.getToolList).toHaveBeenCalledWith("eager");
+    expect(stub.getToolList).toHaveBeenCalledWith("eager", FULL_AGENT_SCOPE);
 
-    const result = response.result as Record<string, unknown>;
+    const result = response!.result as Record<string, unknown>;
     expect(result.tools).toEqual(tools);
-    expect(response.error).toBeUndefined();
+    expect(response!.error).toBeUndefined();
   });
 
   it("forces lazy mode when multi-location regardless of mode param", async () => {
@@ -91,7 +96,7 @@ describe("tools/list", () => {
 
     await handleMcpRequest(req("tools/list"), stub, "eager");
 
-    expect(stub.getToolList).toHaveBeenCalledWith("lazy");
+    expect(stub.getToolList).toHaveBeenCalledWith("lazy", FULL_AGENT_SCOPE);
   });
 
   it("uses lazy mode when mode param is already lazy (single-location)", async () => {
@@ -101,7 +106,7 @@ describe("tools/list", () => {
 
     await handleMcpRequest(req("tools/list"), stub, "lazy");
 
-    expect(stub.getToolList).toHaveBeenCalledWith("lazy");
+    expect(stub.getToolList).toHaveBeenCalledWith("lazy", FULL_AGENT_SCOPE);
   });
 });
 
@@ -121,10 +126,10 @@ describe("tools/call", () => {
       "lazy",
     );
 
-    expect(stub.handleToolCall).toHaveBeenCalledWith("list_clients", { site: "default" });
-    expect(response.error).toBeUndefined();
+    expect(stub.handleToolCall).toHaveBeenCalledWith("list_clients", { site: "default" }, FULL_AGENT_SCOPE);
+    expect(response!.error).toBeUndefined();
 
-    const result = response.result as Record<string, unknown>;
+    const result = response!.result as Record<string, unknown>;
     const content = result.content as Array<Record<string, unknown>>;
     expect(content).toHaveLength(1);
     expect(content[0].type).toBe("text");
@@ -140,7 +145,19 @@ describe("tools/call", () => {
       "lazy",
     );
 
-    expect(stub.handleToolCall).toHaveBeenCalledWith("list_clients", {});
+    expect(stub.handleToolCall).toHaveBeenCalledWith("list_clients", {}, FULL_AGENT_SCOPE);
+  });
+
+  it("passes the caller's scope to the stub", async () => {
+    const stub = mockStub();
+    const scope = { readOnly: true, locations: ["loc-1"] };
+
+    await handleMcpRequest(req("tools/list"), stub, "eager", scope);
+    await handleMcpRequest(req("tools/call", { name: "list_clients" }), stub, "lazy", scope);
+
+    expect(stub.isMultiLocation).toHaveBeenCalledWith(scope);
+    expect(stub.getToolList).toHaveBeenCalledWith("eager", scope);
+    expect(stub.handleToolCall).toHaveBeenCalledWith("list_clients", {}, scope);
   });
 
   it("returns -32000 error when stub throws", async () => {
@@ -154,8 +171,8 @@ describe("tools/call", () => {
       "lazy",
     );
 
-    expect(response.result).toBeUndefined();
-    const error = response.error as Record<string, unknown>;
+    expect(response!.result).toBeUndefined();
+    const error = response!.error as Record<string, unknown>;
     expect(error.code).toBe(-32000);
     expect(error.message).toBe("Controller unreachable");
   });
@@ -171,7 +188,7 @@ describe("tools/call", () => {
       "lazy",
     );
 
-    const error = response.error as Record<string, unknown>;
+    const error = response!.error as Record<string, unknown>;
     expect(error.code).toBe(-32000);
     expect(error.message).toBe("Unknown error");
   });
@@ -185,8 +202,8 @@ describe("tools/call", () => {
       "lazy",
     );
 
-    expect(response.result).toBeUndefined();
-    const error = response.error as Record<string, unknown>;
+    expect(response!.result).toBeUndefined();
+    const error = response!.error as Record<string, unknown>;
     expect(error.code).toBe(-32602);
     expect(error.message).toBe("Missing tool name");
     expect(stub.handleToolCall).not.toHaveBeenCalled();
@@ -197,7 +214,7 @@ describe("tools/call", () => {
 
     const response = await handleMcpRequest(req("tools/call"), stub, "lazy");
 
-    const error = response.error as Record<string, unknown>;
+    const error = response!.error as Record<string, unknown>;
     expect(error.code).toBe(-32602);
     expect(error.message).toBe("Missing tool name");
   });
@@ -212,8 +229,8 @@ describe("unknown method", () => {
 
     const response = await handleMcpRequest(req("resources/list"), stub, "lazy");
 
-    expect(response.result).toBeUndefined();
-    const error = response.error as Record<string, unknown>;
+    expect(response!.result).toBeUndefined();
+    const error = response!.error as Record<string, unknown>;
     expect(error.code).toBe(-32601);
     expect((error.message as string)).toContain("resources/list");
   });

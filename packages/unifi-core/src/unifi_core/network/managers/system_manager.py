@@ -1,12 +1,34 @@
 import asyncio
 import logging
+import math
+from copy import deepcopy
+from dataclasses import replace
 from typing import Any, Dict, List, Optional
 
 import aiohttp
-from aiounifi.models.api import ApiRequest
+from aiounifi.models.api import ApiRequest, ApiRequestV2
 from aiounifi.models.site import Site  # Import Site model
 
-from unifi_core.network.managers.connection_manager import ConnectionManager
+from unifi_core.network.managers.connection_manager import ConnectionManager, SettingsControllerRejection
+from unifi_core.network.models.ips_suppression import IpsSuppressions, ips_suppressions_from_controller
+from unifi_core.network.models.mdns import (
+    MdnsSettings,
+    mdns_from_controller,
+    mdns_to_controller_update,
+    validate_mdns_service_selection,
+)
+from unifi_core.network.models.threat_management import (
+    ThreatManagementSettings,
+    ThreatManagementValidationError,
+    merge_threat_management_update,
+    threat_management_from_controller,
+    threat_management_to_controller_update,
+)
+from unifi_core.network.models.threat_posture import ThreatPosture, threat_posture_from_controller
+from unifi_core.operation_gate import write_request_bound
+from unifi_core.redaction import collect_secret_values, sanitize_exception
+from unifi_core.request_paths import object_id
+from unifi_core.write_verification import WriteVerificationResult, failed_write, noop_write, verify_write
 
 logger = logging.getLogger("unifi-network-mcp")
 
@@ -14,6 +36,46 @@ CACHE_PREFIX_SYSINFO = "system_info"
 CACHE_PREFIX_SETTINGS = "settings"
 CACHE_PREFIX_SITES = "sites"
 CACHE_PREFIX_ADMINS = "admin_users"
+
+# A restore uploads the whole backup and the controller checks it before it
+# answers, which can outlast the session's five-minute default. It gets an
+# explicit limit of its own, ten minutes, so a dead controller cannot hang it.
+RESTORE_TIMEOUT_SECONDS = 600.0
+
+
+def _console_device(info: Dict[str, Any], devices: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The managed device that hosts this controller, if there is one.
+
+    ``/stat/sysinfo`` names the console's hardware in ``ubnt_device_type`` and its
+    addresses in ``ip_addrs``. A device must match both. A remote site can reuse
+    the controller's address range, so an address alone could report a gateway's
+    CPU and memory as the controller's; a USG or UXG has a model that cannot host
+    Network. A controller that names no hardware has no console to report.
+    """
+    model = info.get("ubnt_device_type")
+    if not model:
+        return None
+    addresses = set(info.get("ip_addrs") or [])
+    for device in devices:
+        if device.get("model") != model:
+            continue
+        for network in device.get("network_table") or []:
+            if isinstance(network, dict) and network.get("ip") in addresses:
+                return device
+    return None
+
+
+def _percent(value: Any) -> Optional[float]:
+    """A ``system-stats`` reading as a finite number; the controller sends them as strings.
+
+    ``float()`` also accepts ``"NaN"``, ``"Infinity"`` and ``"1e1000"``, none of
+    which JSON or a GraphQL ``Float`` can carry.
+    """
+    try:
+        reading = float(value)
+    except (TypeError, ValueError):
+        return None
+    return reading if math.isfinite(reading) else None
 
 
 class SystemManager:
@@ -43,11 +105,50 @@ class SystemManager:
                 info = response
             else:
                 info = {}
+            if info:
+                self._connection.remember_controller_versions(info)
+                info = {**info, **await self._live_system_fields(info)}
             self._connection._update_cache(cache_key, info, timeout=15)
             return info
         except Exception as e:
             logger.error("Error getting system info: %s", e)
             raise
+
+    async def _live_system_fields(self, info: Dict[str, Any]) -> Dict[str, Any]:
+        """Counts and console usage that ``/stat/sysinfo`` does not carry.
+
+        Each comes from a list of its own and is left out when that list cannot be
+        read, so a failed list never costs the caller the rest of the system info.
+        """
+        if getattr(self._connection, "integration_inventory_only", False) is True:
+            return {}
+
+        fields: Dict[str, Any] = {}
+        clients = await self._collection_records("clients")
+        if clients is not None:
+            fields["num_clients"] = len(clients)
+
+        devices = await self._collection_records("devices")
+        if devices is not None:
+            fields["num_devices"] = len(devices)
+            console = _console_device(info, devices)
+            stats = console.get("system-stats") if console else None
+            if isinstance(stats, dict):
+                for field, key in (("cpu_percent", "cpu"), ("memory_percent", "mem")):
+                    reading = _percent(stats.get(key))
+                    if reading is not None:
+                        fields[field] = reading
+        return fields
+
+    async def _collection_records(self, name: str) -> Optional[List[Dict[str, Any]]]:
+        """The raw records of a freshly refreshed collection, or ``None`` if the refresh gave no list."""
+        try:
+            if await self._connection.refresh_handler(name) is False:
+                return None
+            return [item.raw for item in getattr(self._connection.controller, name).values()]
+        except Exception as e:
+            logger.debug("Could not read %s for system info: %s", name, type(e).__name__)
+            return None
 
     async def get_controller_status(self) -> Dict[str, Any]:
         """Get status information about the controller."""
@@ -107,7 +208,15 @@ class SystemManager:
             restore_url = f"{self._connection.url_base}/api/s/{self._connection.site}/cmd/restore"
             logger.info("Attempting to restore backup via POST to %s", restore_url)
 
-            async with self._connection.controller.session.post(restore_url, data=form) as response:
+            # Its own explicit limit, replacing the session's five-minute default.
+            # No tool or action calls this yet. One that does must design its
+            # operation-gate hold explicitly: inside a held write the gate's hold
+            # budget still ends it earlier.
+            restore_timeout = aiohttp.ClientTimeout(total=RESTORE_TIMEOUT_SECONDS)
+            async with (
+                write_request_bound(),
+                self._connection.controller.session.post(restore_url, data=form, timeout=restore_timeout) as response,
+            ):
                 if response.status == 200:
                     logger.info("Backup restoration initiated successfully.")
                     self._connection._invalidate_cache()
@@ -181,7 +290,7 @@ class SystemManager:
                 "autobackup_cloud_enabled": settings.get("autobackup_cloud_enabled", False),
             }
         except Exception as e:
-            logger.error("Error getting auto-backup settings: %s", e, exc_info=True)
+            logger.error("Error getting auto-backup settings: %s", type(e).__name__)
             raise
 
     async def update_autobackup_settings(self, settings: Dict[str, Any]) -> bool:
@@ -197,8 +306,316 @@ class SystemManager:
             # update_settings handles cache invalidation with correct site-qualified key
             return await self.update_settings("super_mgmt", settings)
         except Exception as e:
-            logger.error("Error updating auto-backup settings: %s", e, exc_info=True)
+            logger.error("Error updating auto-backup settings: %s", type(e).__name__)
             raise
+
+    async def _fresh_mdns_record(self) -> Dict[str, Any]:
+        """Fetch the singleton record without the generic settings cache."""
+        try:
+            response = await self._connection.request(ApiRequest(method="get", path="/get/setting/mdns"))
+            if (
+                not isinstance(response, list)
+                or len(response) != 1
+                or not isinstance(response[0], dict)
+                or not isinstance(response[0].get("_id"), str)
+                or not response[0]["_id"]
+            ):
+                raise ValueError("invalid singleton")
+            return response[0]
+        except Exception as exc:
+            logger.error("Failed to read mDNS settings: %s", type(exc).__name__)
+            raise RuntimeError("Failed to read mDNS settings") from None
+
+    async def get_mdns_settings(self) -> MdnsSettings:
+        """Read site-wide mDNS services and read-only network scope."""
+        record = await self._fresh_mdns_record()
+        try:
+            return mdns_from_controller(record)
+        except Exception as exc:
+            logger.error("Failed to shape mDNS settings: %s", type(exc).__name__)
+            raise RuntimeError("Failed to read mDNS settings") from None
+
+    async def update_mdns_settings(self, update_data: Dict[str, Any]) -> WriteVerificationResult:
+        """Merge service fields into a fresh full record and verify the write."""
+        updates = mdns_to_controller_update(update_data)
+        try:
+            session_ready = await self._connection.ensure_session_connected()
+        except Exception as exc:
+            logger.error("Failed to prepare mDNS session: %s", type(exc).__name__)
+            raise RuntimeError("Updating mDNS settings requires Network session authentication") from None
+        if not session_ready:
+            raise RuntimeError("Updating mDNS settings requires Network session authentication")
+        before = await self._fresh_mdns_record()
+        merged = deepcopy(before)
+        merged.update(updates)
+        try:
+            validate_mdns_service_selection(merged)
+        except ValueError as exc:
+            return failed_write(str(exc), operation="update_mdns_settings")
+        try:
+            public_before = mdns_from_controller(before).model_dump()
+        except Exception as exc:
+            logger.error("Failed to shape mDNS settings: %s", type(exc).__name__)
+            raise RuntimeError("Failed to read mDNS settings") from None
+        if all(before.get(key) == value for key, value in updates.items()):
+            return noop_write(operation="update_mdns_settings", resource=public_before)
+
+        cache_key = f"{CACHE_PREFIX_SETTINGS}_mdns_{self._connection.site}"
+        try:
+            await self._connection.request(ApiRequest(method="put", path="/set/setting/mdns", data=merged))
+        except Exception as exc:
+            logger.error("Failed to update mDNS settings: %s", type(exc).__name__)
+            if isinstance(exc, SettingsControllerRejection):
+                return failed_write(
+                    f"Controller rejected mDNS settings update ({exc.code})",
+                    operation="update_mdns_settings",
+                )
+            return failed_write(
+                "mDNS write outcome uncertain; inspect settings before another update",
+                operation="update_mdns_settings",
+                mutation_applied=None,
+                metadata={"outcome_uncertain": True},
+            )
+        finally:
+            self._connection._invalidate_cache(cache_key)
+
+        # ConnectionManager unwraps V1 responses to body["data"]. Even [] is
+        # a returned write; only the fresh readback can establish persistence.
+        try:
+            after = await self._fresh_mdns_record()
+            public_after = mdns_from_controller(after).model_dump()
+        except Exception:
+            return failed_write(
+                "mDNS write outcome uncertain; readback failed",
+                operation="update_mdns_settings",
+                mutation_applied=None,
+                metadata={"outcome_uncertain": True},
+            )
+
+        scope = {key: before[key] for key in ("enabled_for", "enabled_for_network_ids") if key in before}
+        result = verify_write(
+            operation="update_mdns_settings",
+            requested={**updates, **scope},
+            before=before,
+            after=after,
+        )
+        return replace(result, resource=public_after)
+
+    async def get_threat_management_settings(self) -> ThreatManagementSettings:
+        """Read site-wide threat management (IPS/IDS) and traffic identification (DPI) settings."""
+        try:
+            ips_list = await self.get_settings("ips")
+            dpi_list = await self.get_settings("dpi")
+            ips = ips_list[0] if ips_list and isinstance(ips_list[0], dict) else {}
+            dpi = dpi_list[0] if dpi_list and isinstance(dpi_list[0], dict) else {}
+            return threat_management_from_controller(ips, dpi)
+        except Exception as exc:
+            logger.error("Failed to read threat management settings: %s", type(exc).__name__)
+            raise RuntimeError("Failed to read threat management settings") from None
+
+    async def list_ips_suppressions(self) -> IpsSuppressions:
+        """Read suppressions uncached, so an audit sees a change just made in the UI."""
+        try:
+            response = await self._connection.request(ApiRequest(method="get", path="/get/setting/ips_suppression"))
+            if not isinstance(response, list) or len(response) != 1:
+                raise ValueError("Invalid settings singleton")
+            return ips_suppressions_from_controller(response[0])
+        except Exception as exc:
+            logger.error("Failed to read IPS suppressions: %s", type(exc).__name__)
+            raise RuntimeError("Failed to read IPS suppressions; check controller compatibility") from None
+
+    async def _fresh_threat_record(self, section: str) -> Dict[str, Any]:
+        """Read a known singleton without trusting cached settings for a write."""
+        if section not in {"ips", "dpi"}:
+            raise ValueError("Unsupported threat management section")
+        try:
+            response = await self._connection.request(ApiRequest(method="get", path=f"/get/setting/{section}"))
+            if (
+                not isinstance(response, list)
+                or len(response) != 1
+                or not isinstance(response[0], dict)
+                or not isinstance(response[0].get("_id"), str)
+                or not response[0]["_id"]
+            ):
+                raise ValueError("Invalid settings singleton")
+            return response[0]
+        except Exception as exc:
+            logger.error("Failed to read threat management record: %s", type(exc).__name__)
+            raise RuntimeError("Failed to read threat management settings; check controller compatibility") from None
+
+    async def _prepare_threat_update(self, update_data: Dict[str, Any]) -> tuple[str, Dict[str, Any], Dict[str, Any]]:
+        updates = threat_management_to_controller_update(update_data)
+        try:
+            ready = await self._connection.ensure_session_connected()
+        except Exception as exc:
+            logger.error("Failed to prepare threat management session: %s", type(exc).__name__)
+            raise RuntimeError("Updating threat management requires Network session authentication") from None
+        if not ready:
+            raise RuntimeError("Updating threat management requires Network session authentication")
+        section = "ips" if set(updates) & {"ips_mode", "enabled_categories"} else "dpi"
+        before = await self._fresh_threat_record(section)
+        supported = None
+        if section == "ips" and updates.get("ips_mode", before.get("ips_mode")) != "disabled":
+            memory = before.get("memory_optimized")
+            if type(memory) is not bool:
+                raise ThreatManagementValidationError(
+                    "Cannot validate IPS categories: controller memory optimization state is unknown"
+                )
+            try:
+                rows = await self._connection.request(
+                    ApiRequestV2(
+                        method="get",
+                        path=f"/settings/ips/available-categories?memoryOptimized={str(memory).lower()}",
+                    )
+                )
+                if (
+                    not isinstance(rows, list)
+                    or not rows
+                    or any(
+                        not isinstance(row, dict) or not isinstance(row.get("value"), str) or not row["value"]
+                        for row in rows
+                    )
+                ):
+                    raise ValueError("Invalid category catalog")
+                supported = {row["value"] for row in rows}
+            except Exception as exc:
+                logger.error("Failed to read IPS category catalog: %s", type(exc).__name__)
+                raise RuntimeError("Cannot validate IPS categories; check controller catalog support") from None
+        return section, before, merge_threat_management_update(updates, before, supported)
+
+    @staticmethod
+    def _public_threat_record(section: str, record: Dict[str, Any]) -> Dict[str, Any]:
+        model = threat_management_from_controller(**{section: record}).model_dump()
+        keys = (
+            {"ips_mode", "enabled", "advanced_filtering_preference", "enabled_categories", "enabled_networks"}
+            if section == "ips"
+            else {"traffic_identification_enabled", "device_fingerprinting_enabled"}
+        )
+        return {key: value for key, value in model.items() if key in keys}
+
+    async def preview_threat_management_settings(self, update_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Return validated public before/after state; never write during preview."""
+        section, before, updates = await self._prepare_threat_update(update_data)
+        after = {**before, **updates}
+        return {
+            "section": section,
+            "current": self._public_threat_record(section, before),
+            "after": self._public_threat_record(section, after),
+        }
+
+    async def update_threat_management_settings(self, update_data: Dict[str, Any]) -> WriteVerificationResult:
+        """Merge into one fresh settings record, save once, then verify persistence."""
+        operation = "update_threat_management_settings"
+        if not threat_management_to_controller_update(update_data):
+            return noop_write(operation=operation)
+        section, before, updates = await self._prepare_threat_update(update_data)
+        public_before = self._public_threat_record(section, before)
+        if all(type(before.get(key)) is type(value) and before.get(key) == value for key, value in updates.items()):
+            return noop_write(operation=operation, resource=public_before)
+        merged = deepcopy(before)
+        merged.update(updates)
+        try:
+            await self._connection.request(ApiRequest(method="post", path=f"/set/setting/{section}", data=merged))
+        except Exception as exc:
+            logger.error("Failed to update threat management: %s", type(exc).__name__)
+            if isinstance(exc, SettingsControllerRejection):
+                return failed_write(f"Controller rejected threat management update ({exc.code})", operation=operation)
+            return failed_write(
+                "Threat management write outcome uncertain; inspect settings before another update",
+                operation=operation,
+                mutation_applied=None,
+                metadata={"outcome_uncertain": True},
+            )
+        finally:
+            self._connection._invalidate_cache(f"{CACHE_PREFIX_SETTINGS}_{section}_{self._connection.site}")
+        try:
+            after = await self._fresh_threat_record(section)
+        except Exception:
+            return failed_write(
+                "Threat management write outcome uncertain; readback failed",
+                operation=operation,
+                mutation_applied=None,
+                metadata={"outcome_uncertain": True},
+            )
+        public_after = self._public_threat_record(section, after)
+        public_wanted = self._public_threat_record(section, merged)
+        # Category/network order is not meaningful. Automatic category selection
+        # is controller-owned; protected network membership must still be preserved.
+        if section == "ips" and merged.get("advanced_filtering_preference") == "auto":
+            public_wanted.pop("enabled_categories", None)
+
+        def comparison(record: Dict[str, Any]) -> Dict[str, Any]:
+            return {
+                key: sorted(value)
+                if key in {"enabled_categories", "enabled_networks"} and isinstance(value, list)
+                else value
+                for key, value in record.items()
+            }
+
+        result = verify_write(
+            operation=operation,
+            requested=comparison(public_wanted),
+            before=comparison(public_before),
+            after=comparison(public_after),
+        )
+        targeted = set(updates)
+        if section == "ips":
+            targeted.add("enabled")
+        else:
+            names = {
+                "enabled": "traffic_identification_enabled",
+                "fingerprintingEnabled": "device_fingerprinting_enabled",
+            }
+            targeted = {names[key] for key in updates}
+        collateral = sorted((set(result.dropped_fields) | set(result.coerced_fields)) - targeted)
+        if collateral:
+            result = replace(
+                result,
+                error=(
+                    "Controller accepted the threat management update but also changed preserved field(s): "
+                    + ", ".join(collateral)
+                    + ". The mutation was not rolled back; inspect details_after_attempt before another update."
+                ),
+                metadata={"collateral_changed_fields": collateral},
+            )
+        # Never expose controller secrets or unknown settings, even when redaction is disabled.
+        return replace(result, resource=public_after)
+
+    async def get_threat_posture(self, period: str = "DAY") -> ThreatPosture:
+        """Read a CyberSecure summary and gateway signatures using the Network session."""
+        if period not in ("HOUR", "DAY", "WEEK", "MONTH") or type(period) is not str:
+            raise ValueError("Invalid threat posture period; use HOUR, DAY, WEEK, or MONTH")
+        try:
+            session_ready = await self._connection.ensure_session_connected()
+        except Exception as exc:
+            logger.error("Failed to prepare threat posture session: %s", type(exc).__name__)
+            raise RuntimeError("Failed to prepare Network session for threat posture") from None
+        if not session_ready:
+            raise RuntimeError("Threat posture requires Network session authentication")
+        try:
+            summary = await self._connection.request(
+                ApiRequestV2(method="get", path=f"/cybersecure/summary?period={period}")
+            )
+        except Exception as exc:
+            logger.error("Failed to request threat posture summary: %s", type(exc).__name__)
+            raise RuntimeError("Failed to read threat posture summary; check Network session and controller") from None
+        if not isinstance(summary, list) or len(summary) != 1 or not isinstance(summary[0], dict):
+            logger.error("Failed to read threat posture summary: unexpected envelope")
+            raise RuntimeError("Unexpected threat posture summary response; check controller compatibility")
+        try:
+            if self._connection.controller is None:
+                raise RuntimeError("Network controller session unavailable")
+            await self._connection.refresh_handler("devices")
+            controller = self._connection.controller
+            if controller is None:
+                raise RuntimeError("Network controller session unavailable")
+            devices = list(controller.devices.values())
+            return threat_posture_from_controller(period, summary[0], devices)
+        except Exception as exc:
+            logger.error("Failed to read threat posture: %s", type(exc).__name__)
+            raise RuntimeError(
+                "Failed to read threat posture; check Network session and controller compatibility"
+            ) from None
 
     async def check_firmware_updates(self) -> Dict[str, Any]:
         """Check for firmware updates for devices."""
@@ -270,13 +687,15 @@ class SystemManager:
             return cached_data
 
         try:
-            api_request = ApiRequest(method="get", path=f"/get/setting/{section}")
+            # An empty section reads every section.
+            path = f"/get/setting/{object_id(section, 'settings section')}" if section else "/get/setting/"
+            api_request = ApiRequest(method="get", path=path)
             response = await self._connection.request(api_request)
             settings_list = response if isinstance(response, list) else []
             self._connection._update_cache(cache_key, settings_list)
             return settings_list
         except Exception as e:
-            logger.error("Error getting %s settings: %s", section, e)
+            logger.error("Error getting %s settings: %s", section, type(e).__name__)
             raise
 
     async def update_settings(self, section: str, settings_data: Dict[str, Any]) -> bool:
@@ -310,7 +729,7 @@ class SystemManager:
             if "key" not in settings_data:
                 settings_data["key"] = section
 
-            endpoint = f"/set/setting/{section}"
+            endpoint = f"/set/setting/{object_id(section, 'settings section')}"
 
             api_request = ApiRequest(method="put", path=endpoint, data=settings_data)
             response = await self._connection.request(api_request)
@@ -324,11 +743,16 @@ class SystemManager:
             if success:
                 logger.info("%s settings updated successfully", section)
             else:
-                logger.error("Error updating %s settings: %s", section, response)
+                # Controller-only secrets in a response cannot be scrubbed using
+                # the submitted values. Keep the response out of logs entirely.
+                logger.error("Error updating %s settings: controller rejected update", section)
 
             return success
         except Exception as e:
-            logger.error("Error updating %s settings: %s", section, e)
+            # The transport scrubs its own errors; repeat here so the manager
+            # holds the contract on its own.
+            sanitize_exception(e, collect_secret_values(settings_data))
+            logger.error("Error updating %s settings: %s", section, type(e).__name__)
             raise
 
     async def get_network_health(self) -> List[Dict[str, Any]]:
@@ -802,7 +1226,7 @@ class SystemManager:
                 logger.error("Cannot delete the currently configured admin user for this connection.")
                 return False
 
-            api_request = ApiRequest(method="delete", path=f"/api/stat/admin/{user_id}")
+            api_request = ApiRequest(method="delete", path=f"/api/stat/admin/{object_id(user_id, 'admin user')}")
             response = await self._connection.request(api_request)
 
             success = isinstance(response, dict) and response.get("meta", {}).get("rc") == "ok"

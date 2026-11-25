@@ -112,6 +112,8 @@ def to_controller_update(fields: dict) -> dict:
     return fields
 ```
 
+**Do not conflate same-shaped enums across different fields:** review found the WAN IPv6 validator conflated `wan_type_v6` (connection type; values like `dhcpv6`) with `ipv6_wan_delegation_type` (delegation mode; values like `pd`/`single_network`/`static`) because both are string enums with overlapping vocabularies. When two fields use similarly-shaped enums, validate each against its OWN allowed-value set — never share a validator or constant list between fields just because the value shapes look alike.
+
 ### Step 4 — Create Tool Module
 
 **File:** `apps/{package}/tools/{resource}.py`
@@ -281,7 +283,9 @@ Every type has `kind` (LIST/DETAIL/DIFF/TIMESERIES/EVENT_LOG/EMPTY/STREAM). Opti
 
 **Resource endpoints** (`GET /v1/sites/{id}/{resource}`): Use HTTP status codes. 409 Conflict for capability mismatch.
 
-**Action endpoints** (`POST /v1/actions/{tool}`): Always 200; errors in envelope.
+**Action endpoints** (`POST /v1/actions/{tool}`): 200 with errors in the envelope, except read-only mode (403) and a busy controller (503).
+
+**Busy controller:** the operation gate answers 503 with `Retry-After` on REST routes and actions, and `CONTROLLER_BUSY` in GraphQL; nothing is sent. Do not add locks of your own (see `api-endpoint-serializer-authoring`).
 
 ### Procedure G: ManagerFactory for Multi-Controller
 
@@ -531,6 +535,8 @@ Manager methods: `list_{resource}s()`, `get_{resource}(id)`, `create_{resource}(
 
 **`uv sync --all-packages` required before isolated worktree api tests:** When running api-layer tests in an isolated worktree (outside the full monorepo workspace), cross-package deps are not resolved. Run `uv sync --all-packages` first or tests will import the wrong version of `unifi-core` and fail with import errors or stale-model assertions.
 
+**Partial-update normalizers must not reuse the create-time normalizer unmodified:** review flagged `packages/unifi-core/src/unifi_core/network/managers/oon_manager.py` reusing the create-time secure-config normalizer for partial updates, which silently injected an unrelated field while the caller only intended to toggle one setting, overwriting unrelated policy. Partial-update paths need their own normalizer that touches only explicitly-provided fields; do not assume the create normalizer is safe to reuse for update payloads.
+
 **Update translators must reject unknown fields — never filter silently:** When a dispatch translator handles a tool that uses a nested `rule_data: dict`, check `set(rule_data) - MUTABLE_FIELDS` and raise `ValueError` on unknown fields. Then run `validate_update_fields(rule_data)` on the full dict before returning. Silent filtering (e.g., `{k: v for k, v in rule_data.items() if k in MUTABLE_FIELDS}`) masks caller errors and hides field-name mismatches. Reference: `_translate_acl_update` in `apps/api/src/unifi_api/services/dispatch_overrides.py`.
 
 **`_meta` alarm coverage signal:** When `AlarmRulesFacade` returns `complete=False`, emit `result["_meta"] = {_ALARM_COVERAGE_META: {"complete": False, "reason": notice}}`. The constant `_ALARM_COVERAGE_META = "com.github.sirkirby.unifi-mcp/alarm-coverage"` is defined in `apps/protect/src/unifi_protect_mcp/tools/alarm.py`. Omit `_meta` entirely on v2 success responses.
@@ -540,3 +546,13 @@ Manager methods: `list_{resource}s()`, `get_{resource}(id)`, `create_{resource}(
 **Alarm rule write-schema vocabulary — legacy ≠ v2:** Do not reuse `rule_to_controller` for v2 mutations; it emits legacy vocabulary only. Legacy: `name`/`enable`/`conditions`/`sources`; v2: `title`/`enabled`/`triggers`/scope-nested sources. Implement `alarm_rule_to_legacy_body` in `packages/unifi-core/src/unifi_core/protect/models/alarm_rules.py`. Echo `data` verbatim in the inverse — do not reconstruct nested legacy structures.
 
 **`require_non_empty_actions` guard prevents Protect UI corruption:** Creating/updating an alarm rule with `actions: []` makes the Protect UI non-functional; only API deletion recovers it. Guard defined in `packages/unifi-core/src/unifi_core/protect/models/_validators.py`; applied in the alarm facade before routing. Apply on Create always; on Update only when `actions` is in the change set.
+
+**`isinstance(value, int)` matches `bool` — exclude it explicitly in numeric validators:** Because `bool` is a subclass of `int` in Python, a validator/normalizer that checks `isinstance(value, int)` without also excluding `bool` will silently accept `True`/`False` as valid integer values. Review flagged this gap in the status/epoch normalizers in `packages/unifi-core/src/unifi_core/access/models/visitors.py` (`_status_name`, `_epoch_to_iso`), which coerce with `int(value)`/`isinstance(value, int)` without a bool guard. The correct pattern already used elsewhere is `isinstance(value, int) and not isinstance(value, bool)` (see `packages/unifi-core/src/unifi_core/network/managers/dpi_manager.py`) — apply it to any new numeric-field validator.
+
+**New REST resource routes must explicitly declare the scope dependency — it is not inherited:** Every router in `apps/api/src/unifi_api/routes/resources/<server>/*.py` wires auth itself via `dependencies=[Depends(require_scope(Scope.READ))]` (import `require_scope` from `unifi_api.auth.middleware`); there is no base-router default. Omitting this line on a new resource route leaves the endpoint reachable without scope enforcement — copy the dependency line from a sibling file (e.g., `apps/api/src/unifi_api/routes/resources/network/devices.py`) when scaffolding a new resource route, don't assume it's inherited.
+
+**Assert on the captured payload, not just that the mock was called:** A test that only does `mock_put.assert_called_once()` (or similar call-count-only assertions) will pass even when the payload is wrong — e.g., a field silently dropped or mistranslated. Follow the Regression Test Standard above: capture `call_args` and assert on individual payload keys/values, not call presence alone. A fixture/mock returning a plausible-looking default can mask a real serialization or fetch-merge-put bug.
+
+**DETAIL resolvers must fetch full detail data, not reuse the LIST-shape summary item:** Per Procedure B.5, a `kind=DETAIL` resolver that falls back to returning the cached LIST-summary object (instead of calling `from_manager_output` against the full detail payload) will silently return truncated fields to GraphQL clients. Verify each DETAIL resolver actually fetches/normalizes detail-shaped data rather than passing through the list item it was resolved from.
+
+**Typed domain models silently drop undeclared manager fields — audit field coverage, not just types:** A typed Pydantic model layered over a manager's raw dict only exposes the fields it declares; any manager field not listed is silently dropped from the response, even though the raw data was fetched. Regression found in the Protect `Sensor` model, which reduced a manager-shaped sensor record down to `id`/`name`/`type`/`motion_detected_at` only — dropping `battery`, `connection`, `state`, `last_seen`, and `readings` that the manager actually returns. This is the same class of bug as Step 3's model-field coverage concern; when adding or reviewing a typed domain model, diff the model's declared fields against every key the manager's raw response actually contains, not just against the fields the PR's use case needs.

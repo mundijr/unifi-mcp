@@ -51,6 +51,7 @@ from unifi_api.graphql.types.access.users import (
 from unifi_api.graphql.types.access.visitors import (
     Visitor as AccessVisitorType,
 )
+from unifi_api.graphql.types.incident_evidence import IncidentEvidence as IncidentEvidenceType
 from unifi_api.graphql.types.network.acl import (
     AclRule as NetworkAclRuleType,
 )
@@ -118,6 +119,9 @@ from unifi_api.graphql.types.network.firewall import (
     FirewallGroup as NetworkFirewallGroupType,
 )
 from unifi_api.graphql.types.network.firewall import (
+    FirewallPolicyOrder as NetworkFirewallPolicyOrderType,
+)
+from unifi_api.graphql.types.network.firewall import (
     FirewallPolicyOrdering as NetworkFirewallPolicyOrderingType,
 )
 from unifi_api.graphql.types.network.firewall import (
@@ -131,6 +135,10 @@ from unifi_api.graphql.types.network.firewall import (
 )
 from unifi_api.graphql.types.network.gateway_settings import (
     GatewaySettings as NetworkGatewaySettingsType,
+)
+from unifi_api.graphql.types.network.mdns import MdnsSettings as NetworkMdnsSettingsType
+from unifi_api.graphql.types.network.nat import (
+    NatRule as NetworkNatRuleType,
 )
 from unifi_api.graphql.types.network.network import (
     Network as NetworkNetworkType,
@@ -190,6 +198,9 @@ from unifi_api.graphql.types.network.system import (
     EventTypes as NetworkEventTypesType,
 )
 from unifi_api.graphql.types.network.system import (
+    MgmtSettings as NetworkMgmtSettingsType,
+)
+from unifi_api.graphql.types.network.system import (
     NetworkHealth as NetworkNetworkHealthType,
 )
 from unifi_api.graphql.types.network.system import (
@@ -206,6 +217,13 @@ from unifi_api.graphql.types.network.system import (
 )
 from unifi_api.graphql.types.network.system import (
     TopClient as NetworkTopClientType,
+)
+from unifi_api.graphql.types.network.teleport import TeleportSettings as NetworkTeleportSettingsType
+from unifi_api.graphql.types.network.threat_management import (
+    ThreatManagementSettings as NetworkThreatManagementSettingsType,
+)
+from unifi_api.graphql.types.network.threat_posture import (
+    ThreatPosture as NetworkThreatPostureType,
 )
 from unifi_api.graphql.types.network.traffic_flow import (
     TrafficFlow as NetworkTrafficFlowType,
@@ -226,6 +244,9 @@ from unifi_api.graphql.types.network.wlan import (
     Wlan as NetworkWlanType,
 )
 from unifi_api.graphql.types.protect.alarms import (
+    AlarmCatalog as ProtectAlarmCatalogType,
+)
+from unifi_api.graphql.types.protect.alarms import (
     AlarmProfileList as ProtectAlarmProfileListType,
 )
 from unifi_api.graphql.types.protect.alarms import (
@@ -242,6 +263,9 @@ from unifi_api.graphql.types.protect.cameras import (
 )
 from unifi_api.graphql.types.protect.cameras import (
     CameraAnalytics as ProtectCameraAnalyticsType,
+)
+from unifi_api.graphql.types.protect.cameras import (
+    CameraDetectionAreas as ProtectCameraDetectionAreasType,
 )
 from unifi_api.graphql.types.protect.cameras import (
     CameraStreams as ProtectCameraStreamsType,
@@ -411,6 +435,7 @@ def build_type_registry() -> TypeRegistry:
     reg.register_type("network", "firewall/rules", NetworkFirewallRuleType)
     reg.register_type("network", "firewall/rules/{id}", NetworkFirewallRuleType)
     reg.register_type("network", "firewall/policy-ordering", NetworkFirewallPolicyOrderingType)
+    reg.register_type("network", "firewall/policy-order", NetworkFirewallPolicyOrderType)
     reg.register_tool_type(
         "unifi_list_firewall_policies",
         NetworkFirewallRuleType,
@@ -444,6 +469,11 @@ def build_type_registry() -> TypeRegistry:
     reg.register_tool_type(
         "unifi_get_firewall_policy_ordering",
         NetworkFirewallPolicyOrderingType,
+        "detail",
+    )
+    reg.register_tool_type(
+        "unifi_get_firewall_policy_order",
+        NetworkFirewallPolicyOrderType,
         "detail",
     )
 
@@ -499,6 +529,10 @@ def build_type_registry() -> TypeRegistry:
     )
     reg.register_tool_type("unifi_get_port_forward", NetworkPortForwardType, "detail")
 
+    # network/nat (V2 controller ID family)
+    reg.register_tool_type("unifi_list_nat_rules", NetworkNatRuleType, "list")
+    reg.register_tool_type("unifi_get_nat_rule", NetworkNatRuleType, "detail")
+
     # network/vouchers (tool-keyed only)
     reg.register_tool_type("unifi_list_vouchers", NetworkVoucherType, "list")
     reg.register_tool_type("unifi_get_voucher_details", NetworkVoucherType, "detail")
@@ -545,6 +579,16 @@ def build_type_registry() -> TypeRegistry:
     )
     reg.register_tool_type("unifi_get_site_settings", NetworkSiteSettingsType, "detail")
     reg.register_tool_type("unifi_get_snmp_settings", NetworkSnmpSettingsType, "detail")
+    reg.register_tool_type("unifi_get_mdns_settings", NetworkMdnsSettingsType, "detail")
+    reg.register_tool_type("unifi_get_teleport_settings", NetworkTeleportSettingsType, "detail")
+    reg.register_tool_type(
+        "unifi_get_threat_management_settings",
+        NetworkThreatManagementSettingsType,
+        "detail",
+    )
+    reg.register_tool_type("unifi_get_threat_posture", NetworkThreatPostureType, "detail")
+    reg.register_tool_type("unifi_get_incident_evidence", IncidentEvidenceType, "detail")
+    reg.register_tool_type("unifi_get_mgmt_settings", NetworkMgmtSettingsType, "detail")
     reg.register_tool_type("unifi_get_event_types", NetworkEventTypesType, "detail")
     reg.register_tool_type(
         "unifi_get_autobackup_settings",
@@ -606,6 +650,11 @@ def build_type_registry() -> TypeRegistry:
         "detail",
     )
     reg.register_tool_type(
+        "protect_list_camera_detection_areas",
+        ProtectCameraDetectionAreasType,
+        "detail",
+    )
+    reg.register_tool_type(
         "protect_get_camera_streams",
         ProtectCameraStreamsType,
         "detail",
@@ -620,6 +669,7 @@ def build_type_registry() -> TypeRegistry:
     reg.register_type("protect", "events", ProtectEventType)
     reg.register_tool_type("protect_list_events", ProtectEventType, "event_log")
     reg.register_tool_type("protect_get_event", ProtectEventType, "detail")
+    reg.register_tool_type("protect_get_incident_evidence", IncidentEvidenceType, "detail")
     reg.register_tool_type(
         "protect_get_event_thumbnail",
         ProtectEventThumbnailType,
@@ -660,6 +710,11 @@ def build_type_registry() -> TypeRegistry:
     reg.register_tool_type(
         "protect_alarm_get_rule",
         ProtectAlarmRuleType,
+        "detail",
+    )
+    reg.register_tool_type(
+        "protect_alarm_get_catalog",
+        ProtectAlarmCatalogType,
         "detail",
     )
 
@@ -756,4 +811,9 @@ def build_type_registry() -> TypeRegistry:
     reg.register_tool_type("access_get_system_info", AccessSystemInfoType, "detail")
     reg.register_tool_type("access_get_health", AccessHealthType, "detail")
 
+    from unifi_api.graphql.types.innerspace.registration import register_types as register_innerspace_types
+    from unifi_api.graphql.types.sitemanager.registration import register_types
+
+    register_types(reg)
+    register_innerspace_types(reg)
     return reg

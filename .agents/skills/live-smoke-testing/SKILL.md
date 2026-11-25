@@ -154,7 +154,10 @@ phase inclusion.
 
 **Classification is driven by manifest annotations — not static tier lists.** When in doubt,
 set `destructiveHint: true` on the tool's `ToolAnnotations`. A tool missing `readOnlyHint`
-that does only reads is silently treated as mutating; fix the annotation.
+that does only reads is silently treated as mutating; fix the annotation. Meta tools are the
+exception: the preview phase skips them (`skipped`, "meta tool, not a controller write"),
+because some are not read-only (`*_batch_cancel`) yet never reach the controller or take
+`confirm`. Their behaviour is covered by unit tests, not live smoke.
 
 ## Procedure B: Run the Harness with `--phase` Control
 
@@ -174,8 +177,18 @@ uv run python scripts/live_smoke.py --server protect --phase preview
 # Approved operations — runs all safe lifecycles plus explicitly approved mutations
 uv run python scripts/live_smoke.py --server network --phase approved
 
-# Run all servers at once (requires full .env with Access and Protect creds)
+# Run all servers at once (requires full .env with Access and Protect creds;
+# Site Manager runs last and is skipped when no Site Manager key is set)
 uv run python scripts/live_smoke.py --server all --phase safe
+
+# Site Manager (cloud, key-only) — see Procedure B2
+uv run --all-packages python scripts/live_smoke.py --server sitemanager --phase readonly
+
+# InnerSpace (console login, read-only) — see Procedure B3
+uv run --all-packages python scripts/live_smoke.py --server innerspace --phase readonly
+
+# Drive (NAS login, read-only) — see Procedure B4
+uv run --all-packages python scripts/live_smoke.py --server drive --phase readonly
 
 # Inventory — prints safety_tier classification for every tool; no live calls
 uv run python scripts/live_smoke.py --server network --phase inventory
@@ -193,6 +206,79 @@ uv run python scripts/live_smoke.py --server network --phase inventory
 
 **Expected output:** The harness streams per-tool status to stdout. A passing run exits with
 a summary count. Any `failed` or `exception` status line requires investigation before merge.
+
+## Procedure B2: Site Manager Target (`--server sitemanager`)
+
+Site Manager talks only to Ubiquiti's cloud with one account-wide key. It has no console
+host, no hardware prerequisite and no support-bundle tool.
+
+- **Key:** `UNIFI_SITEMANAGER_API_KEY`, or its `_FILE` / `_COMMAND` form, in `.env`, the
+  environment, or the settings file named by `UNIFI_SETTINGS_FILE`. Never `UNIFI_API_KEY`:
+  that is a console's local key and the harness does not consider it.
+- **Absent key = skip, not validation.** With none of the three spellings set, the target
+  writes one `__setup__` record with status `skipped_no_credentials` and exits 0. It imports
+  no server, runs no key provider and makes no request. A skip proves nothing about Site
+  Manager; never cite it as live evidence. `--server all` still runs the three console
+  servers as before.
+- **Configured but broken = failure.** Two spellings at once, an unreadable `_FILE`, a failing
+  `_COMMAND` (resolved by the server's own resolver) or a `UNIFI_SETTINGS_FILE` that cannot be
+  applied is a failed setup record and exit 1. A wrong key fails at the first read (401).
+- **What runs:** the nine domain tools, all read-only, each once. Lists are one page of 5;
+  ISP metrics use `5m` over `24h` with one period. Detail arguments come only from Site
+  Manager's own lists: `host_id` from `sitemanager_list_hosts`, `config_id` from
+  `sitemanager_list_sdwan_configs`, the `host_id`/`site_id` pair from `sitemanager_list_sites`.
+  An account with no SD-WAN configuration or no usable site skips that tool with a reason.
+  Never feed it Network, Protect or Access IDs.
+- **Phases:** `readonly` and `safe` run the reads; `preview`, `lifecycle` and `approved` have
+  nothing to run. `--phase support --server sitemanager` writes an `unsupported` report and
+  exits 2; the support phase covers network, protect and access only.
+- **Reports** never carry the key, request headers or a traceback: the key is replaced with
+  `***REDACTED***` in error text and transport exceptions are recorded by class name only.
+- Account-wide reads are an explicit operator run; never run them from setup validation.
+
+## Procedure B3: InnerSpace Target (`--server innerspace`)
+
+InnerSpace is read through a console login session. It is a registered harness target
+(`--server innerspace`) with no support-bundle tool; `SUPPORT_BUNDLE_SERVERS` stays network,
+protect and access.
+
+- **Prerequisites:** a console with the InnerSpace application installed and running, and a
+  UniFi OS account that can open it. Credentials are `UNIFI_INNERSPACE_HOST`,
+  `UNIFI_INNERSPACE_USERNAME` and `UNIFI_INNERSPACE_PASSWORD` (or the `_FILE` / `_COMMAND`
+  forms). Never `UNIFI_API_KEY`: a console's local key is not used for InnerSpace.
+- **What runs:** the nine domain tools are all read-only. `innerspace_get_status` runs first;
+  when it reports InnerSpace not installed or not running, the other eight reads are recorded
+  as skipped with that reason. The reads that need `plan_id` (`innerspace_list_walls`,
+  `innerspace_list_placed_devices`, `innerspace_get_plan_asset`) take the first id from the
+  `innerspace_list_floor_plans` result of the seed phase, and are skipped only when that list
+  is empty or failed. Never feed them Network, Protect, Access or Site Manager IDs.
+- **Phases:** `readonly` and `safe` run the reads; `preview`, `lifecycle` and `approved` have
+  nothing to run. `--phase support --server innerspace` is unsupported, as for Site Manager.
+- **Evidence:** a run against a console shows what the console accepted at that version; unit
+  tests cannot. Say which kind of evidence you have, and record the controller and InnerSpace
+  versions. Plan geometry, floor plans and device positions describe a building: keep reports
+  out of the repository.
+- **Negative control:** with the InnerSpace application stopped, a read must fail with the fixed
+  "not running" text (HTTP 502 over the API), never as a missing resource.
+
+## Procedure B4: Drive Target (`--server drive`)
+
+UniFi Drive is read through a login session on the NAS (a UNAS or another console running
+Drive). It is a registered harness target with no support-bundle tool.
+
+- **Credentials:** `UNIFI_DRIVE_HOST`, `UNIFI_DRIVE_USERNAME` and `UNIFI_DRIVE_PASSWORD` (or the
+  `_FILE` / `_COMMAND` forms), a local UniFi OS account on the NAS. They never fall back to the
+  shared `UNIFI_*` connection values.
+- **Connection check:** the server makes no startup login, so the first read
+  (`drive_get_system_info`, run in the `seed` phase after registration) is the connection check.
+  When it leaves no session, setup is a failed record naming the login error and no other tool runs.
+- **What runs:** the seven domain tools are all read-only. `drive_get_shared_drive` takes the first
+  id from the `drive_list_shared_drives` seed result and is skipped only when that list is empty or
+  failed. An empty NFS connection list is a valid result on a NAS with no NFS clients.
+- **Phases:** `readonly` and `safe` run the reads; `preview` only skips the meta-tools, and
+  `lifecycle` and `approved` have nothing to run. `--phase support --server drive` is unsupported.
+- **Evidence:** record the NAS model, UniFi OS version and Drive app version. Disk serials, share
+  names and interface addresses describe the hardware: keep reports out of the repository.
 
 ## Procedure C: Human-in-the-Loop Mutation Gate
 
@@ -231,6 +317,14 @@ created specifically for that run (e.g., a DNS record named `smoke-test-<timesta
 run destructive smoke against a production resource. If a dedicated test resource cannot be
 guaranteed (e.g., hardware-bound resources like camera channels), add the tool to
 `RISKY_OPERATION_NAMES` to exclude it from automated phases and require explicit human approval.
+
+**Pre-existing infrastructure guard (distinct from the disposable-resource rule above):** the
+`safe` phase can mutate settings on pre-existing, non-disposable infrastructure — e.g. a
+gateway's `broadcast_ping` setting — in addition to resources the run itself created. The
+disposable-resource rule only covers destructive ops on run-created resources; it does not
+cover safe-phase writes to settings on hardware that already existed before the run. Safe-phase
+lifecycle methods must reject writes to any resource ID not created by the run itself — verify
+the target ID against the run's own `created_resources` list before mutating.
 
 **VLAN reserved-range bug:** the disposable-network VLAN picker used for approved-phase
 lifecycle testing selected a controller-reserved VLAN (>=4010), causing the lifecycle create to
@@ -505,7 +599,7 @@ in developer workflows; the fourth is automated in the release pipeline.
 
 - **macOS local-network privacy gate — Homebrew Python/uv gets `[Errno 65] No route to host` on RFC1918 addresses.** macOS 15/26.x enforces a per-binary local-network entitlement. Homebrew Python, uv, and other ad-hoc-signed (non-Apple-signed) binaries are denied LAN access by the system firewall even when macOS Privacy & Security shows them as approved — the entitlement check is per binary and resets on Homebrew upgrades. Symptoms: `[Errno 65] No route to host` for any 192.168.x.x / 10.x.x.x connection while `ping` succeeds. **Workaround:** run the smoke harness inside Docker (`docker run --rm ...`) where the container inherits the LAN entitlement from Docker Desktop. Per-binary macOS approval is also possible but resets on the next `brew upgrade`.
 
-- **`UNIFI_NETWORK_HOST` vs `UNIFI_HOST` — `--server all` MCP-direct runs use `UNIFI_HOST` for the Network controller.** These are distinct variables operating at different layers. MCP-direct smoke (`--server all`) bootstraps the Network server using `UNIFI_HOST`, not `UNIFI_NETWORK_HOST`. The API bootstrap path used by REST API phases uses `UNIFI_NETWORK_HOST` when set. If `UNIFI_NETWORK_HOST` is correct but `UNIFI_HOST` is wrong or absent, `--server all` MCP-direct runs connect to the wrong controller (or fail silently) while `--phase api-actions` and `--phase api-resources` continue working. Always verify both variables when debugging unexpected `--server all` connection behavior.
+- **`UNIFI_NETWORK_HOST` vs `UNIFI_HOST` — write them the same way, or give Network its own credentials.** MCP-direct smoke (`--server all`) and the REST API phases both bootstrap the Network server with `UNIFI_NETWORK_HOST` when it is set, else `UNIFI_HOST`. Newer server releases send the shared `UNIFI_USERNAME`, `UNIFI_PASSWORD` and `UNIFI_API_KEY` only when the Network host names the `UNIFI_HOST` console as written apart from letter case, on the same port: an IP in one and a hostname in the other, a scheme, a slash or a different port cuts them, the server logs `UNIFI_PASSWORD is set but not used`, and the first login fails. Either set `UNIFI_NETWORK_HOST` exactly as `UNIFI_HOST`, or set `UNIFI_NETWORK_USERNAME`/`UNIFI_NETWORK_PASSWORD` (or `UNIFI_NETWORK_API_KEY`) too.
 
 - **Enum-hint PRs require explicit non-default MCP tool calls — `--phase safe` alone is insufficient evidence.** The default `--phase safe` run exercises every tool with its default argument values only. A PR that modifies enum hints or filter descriptions on tool arguments is never exercised by the harness defaults — the modified annotation paths are simply not invoked. Required evidence: make an explicit targeted call (e.g., via Docker Compose MCP or a short probe script) that passes the newly-documented enum value and confirms the correct filtered response. `--phase safe` output is necessary background but not sufficient smoke evidence for enum-hint changes.
 
@@ -520,3 +614,5 @@ in developer workflows; the fourth is automated in the release pipeline.
 - **`access_update_device_config` has no `confirm`/preview argument — it does not get the Stage 1 preview safety net.** Because the harness's preview gate only applies to tools with a `confirm` param, this tool is not automatically protected by Procedure C. Treat it as `mutating_requires_review`: verify its classification manually and require explicit human review of arguments before any live call, since there is no preview payload to inspect first.
 
 - **Lab hardware strategy: production controllers are discovery/read-only only — mutation testing uses a dedicated Gateway Ultra.** Never run `safe`/`approved`-phase mutations against a production controller. Point mutation-phase runs at a dedicated lab Gateway Ultra (or equivalent disposable hardware) reserved for this purpose; reserve production hardware for `readonly`/`inventory` discovery passes only.
+
+- **`--server all` is unsafe as evidence that an installed wheel (not repo source) is under test.** `--server all` invokes `uv run --package` per app, which resolves the repo workspace and can silently substitute the published wheel with local source. To verify a published-package version is actually what's running, invoke `--server network` / `--server protect` / `--server access` separately using the isolated env's Python, and assert both `importlib.metadata.version(...)` and the module's `__file__` path resolve under `site-packages` (not the repo checkout). Also run `uv pip install --refresh` first — a freshly published PyPI version can be absent from cached index metadata, so a stale cache silently keeps resolving the prior version.

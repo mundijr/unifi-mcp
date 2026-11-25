@@ -142,6 +142,63 @@ APP_CONFIGS = {
             ),
         ),
     ),
+    "sitemanager": PackageConfig(
+        key="sitemanager",
+        display_name="UniFi Site Manager MCP",
+        pypi_package="unifi-sitemanager-mcp",
+        install_command="uvx unifi-sitemanager-mcp=={version}",
+        path_groups=(
+            PathGroup("Site Manager MCP", ("apps/sitemanager/", "plugins/unifi-sitemanager/")),
+            PathGroup("Shared Libraries", ("packages/unifi-core/", "packages/unifi-mcp-shared/")),
+            PathGroup(
+                "Release Infrastructure",
+                (
+                    ".github/workflows/release-sitemanager.yml",
+                    ".github/workflows/docker-sitemanager.yml",
+                    ".github/workflows/test-sitemanager.yml",
+                    *COMMON_PACKAGE_PATHS,
+                ),
+            ),
+        ),
+    ),
+    "innerspace": PackageConfig(
+        key="innerspace",
+        display_name="UniFi InnerSpace MCP",
+        pypi_package="unifi-innerspace-mcp",
+        install_command="uvx unifi-innerspace-mcp=={version}",
+        path_groups=(
+            PathGroup("InnerSpace MCP", ("apps/innerspace/",)),
+            PathGroup("Shared Libraries", ("packages/unifi-core/", "packages/unifi-mcp-shared/")),
+            PathGroup(
+                "Release Infrastructure",
+                (
+                    ".github/workflows/release-innerspace.yml",
+                    ".github/workflows/docker-innerspace.yml",
+                    ".github/workflows/test-innerspace.yml",
+                    *COMMON_PACKAGE_PATHS,
+                ),
+            ),
+        ),
+    ),
+    "drive": PackageConfig(
+        key="drive",
+        display_name="UniFi Drive MCP",
+        pypi_package="unifi-drive-mcp",
+        install_command="uvx unifi-drive-mcp=={version}",
+        path_groups=(
+            PathGroup("Drive MCP", ("apps/drive/",)),
+            PathGroup("Shared Libraries", ("packages/unifi-core/", "packages/unifi-mcp-shared/")),
+            PathGroup(
+                "Release Infrastructure",
+                (
+                    ".github/workflows/release-drive.yml",
+                    ".github/workflows/docker-drive.yml",
+                    ".github/workflows/test-drive.yml",
+                    *COMMON_PACKAGE_PATHS,
+                ),
+            ),
+        ),
+    ),
     "core": PackageConfig(
         key="core",
         display_name="UniFi Core",
@@ -208,7 +265,7 @@ APP_CONFIGS = {
 
 PRIMARY_PATTERNS_BY_PACKAGE = {config.key: config.path_groups[0].patterns for config in APP_CONFIGS.values()}
 PACKAGE_KEYWORDS = tuple(APP_CONFIGS)
-PRODUCT_KEYS = ("network", "protect", "access", "relay", "worker")
+PRODUCT_KEYS = ("network", "protect", "access", "sitemanager", "innerspace", "drive", "relay", "worker")
 
 
 def run_git(args: list[str]) -> str:
@@ -221,7 +278,7 @@ def parse_release_tag(tag: str) -> ReleaseTag:
     """Parse a package release tag such as ``network/v0.14.12``."""
 
     match = re.match(
-        r"^(?P<key>network|protect|access|core|shared|relay|worker)/v(?P<version>\d+(?:\.\d+)*(?:\S*)?)$",
+        r"^(?P<key>network|protect|access|sitemanager|innerspace|drive|core|shared|relay|worker)/v(?P<version>\d+(?:\.\d+)*(?:\S*)?)$",
         tag,
     )
     if match:

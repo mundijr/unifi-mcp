@@ -1,11 +1,14 @@
-# Protect Server Tool Reference (61 tools)
+# Protect Server Tool Reference (68 tools)
 
 Complete reference for `protect_*` tools. All read tools are always available. All mutations are **disabled by default** — the user must explicitly enable them because Protect controls physical security hardware.
+
+Permission variables use the server's config keys (`CAMERAS`, `LIGHTS`, `CHIMES`, `SENSORS`), not the singular `permission_category` shorthand in `tools_manifest.json` (`camera`, `light`, `chime`). `UNIFI_POLICY_PROTECT_CAMERA_UPDATE` is never read; a denied tool's error names the exact variable to set.
 
 ## Table of Contents
 - [Meta-Tools](#meta-tools)
 - [Cameras](#cameras)
 - [Events](#events)
+- [Incident Evidence](#incident-evidence)
 - [Recordings](#recordings)
 - [Devices: Lights, Sensors, Chimes](#devices-lights-sensors-chimes)
 - [Liveviews](#liveviews)
@@ -25,15 +28,16 @@ Always available, regardless of registration mode.
 |------|---------|
 | `protect_tool_index` | Discover tools (names+descriptions by default; pass `include_schemas` for full schemas) |
 | `protect_execute` | Execute any tool by name (essential in lazy mode) |
-| `protect_batch` | Run multiple tools in parallel |
-| `protect_batch_status` | Check status of an async batch job |
+| `protect_batch` | Run several tools as jobs: writes one at a time in submission order, reads concurrently up to a cap |
+| `protect_batch_status` | Check job status: `queued` (with its `position` among the writes ahead), `running`, `done`, `error` or `cancelled` |
+| `protect_batch_cancel` | Cancel jobs that are still `queued`; a running or finished job is reported, not cancelled |
 
 ---
 
 ## Cameras
 
 <!-- AUTO:tools:cameras -->
-12 tools.
+14 tools.
 
 | Tool | Type | Description |
 |------|------|-------------|
@@ -41,11 +45,13 @@ Always available, regardless of registration mode.
 | `protect_get_camera_analytics` | Read | Returns motion and smart detection analytics for a camera including current detection state, last-detected timestamps for each type (pers... |
 | `protect_get_camera_streams` | Read | Returns RTSP/RTSPS stream URLs for a camera organized by channel (High, Medium, Low). |
 | `protect_get_snapshot` | Read | Fetches a JPEG snapshot from a camera. |
+| `protect_list_camera_detection_areas` | Read | Lists a camera's crossing lines, smart-detect zones and loiter zones, read fresh from the NVR. |
 | `protect_list_cameras` | Read | Lists all cameras adopted by the Protect NVR with their name, model, connection state, recording mode, and whether they are currently rec... |
 | `protect_ptz_move` | Mutate | Moves a PTZ camera using normalized pan/tilt speeds. |
 | `protect_ptz_preset` | Mutate | Moves a PTZ camera to a saved preset position by slot number. |
 | `protect_ptz_zoom` | Mutate | Zooms a PTZ camera using normalized zoom speed. |
 | `protect_reboot_camera` | Mutate | Reboots a camera. |
+| `protect_rename_camera_detection_area` | Mutate | Renames one crossing line, smart-detect zone or loiter zone on a camera, chosen by kind and id (from protect_list_camera_detection_areas). |
 | `protect_toggle_recording` | Mutate | Enables or disables recording on a camera. |
 | `protect_toggle_rtsp` | Mutate | Enables or disables the RTSP/RTSPS stream on a camera channel. |
 | `protect_update_camera_settings` | Mutate | Updates camera settings such as IR LED mode, HDR mode, mic/speaker volume, status light, and motion detection. |
@@ -87,6 +93,18 @@ Always available, regardless of registration mode.
 - `min_confidence` parameter filters out low-confidence detections (default threshold: 50)
 - Event types for filtering: `motion`, `smartDetectZone`, `ring`, `sensorMotion`, `sensorContact`, `sensorDoorbell`
 - Time parameters use ISO 8601 format: `2026-03-17T00:00:00Z`
+
+---
+
+## Incident Evidence
+
+<!-- AUTO:tools:incident_evidence -->
+1 tools.
+
+| Tool | Type | Description |
+|------|------|-------------|
+| `protect_get_incident_evidence` | Read | Collects bounded, read-only Protect event evidence for one incident window. |
+<!-- /AUTO:tools:incident_evidence -->
 
 ---
 
@@ -175,18 +193,20 @@ Always available, regardless of registration mode.
 Controls the UniFi Protect Alarm Manager (Protect 6.1+). Requires arm profiles configured in the Protect web UI. Mutations gated by `UNIFI_POLICY_PROTECT_ALARM_UPDATE=true`.
 
 <!-- AUTO:tools:alarm -->
-9 tools.
+11 tools.
 
 | Tool | Type | Description |
 |------|------|-------------|
+| `protect_alarm_get_catalog` | Read | Returns the triggers and actions a UniFi OS Alarm Manager (Global-mode) console accepts in alarm rules, read from the Alarm Manager manif... |
 | `protect_alarm_get_rule` | Read | Fetches a single UniFi Protect alarm rule by id (normalized: id, title, enabled, triggers, actions, scope, stats), including AI-powered a... |
 | `protect_alarm_get_status` | Read | Returns the current armed/disarmed state of the UniFi Protect Alarm Manager, including the active profile, raw status string, armed-at ti... |
-| `protect_alarm_list_profiles` | Read | Lists all configured UniFi Protect Alarm Manager profiles with their id, name, activation delay, schedule count, and automation count. |
+| `protect_alarm_list_profiles` | Read | Lists all configured UniFi Protect Alarm Manager profiles with their id, name, state, state_set_at timestamp, activation delay, schedule ... |
 | `protect_alarm_list_rules` | Read | Lists every UniFi Protect alarm rule, including AI-powered alarms (e.g. |
-| `protect_alarm_arm` | Mutate | Arms the UniFi Protect Alarm Manager. |
+| `protect_alarm_arm` | Mutate | Arms a UniFi Protect Alarm Manager profile. |
 | `protect_alarm_create_rule` | Mutate | Creates a new alarm rule via POST. |
 | `protect_alarm_delete_rule` | Mutate | Deletes an alarm rule (automation) by id. |
-| `protect_alarm_disarm` | Mutate | Disarms the UniFi Protect Alarm Manager system-wide via POST arm/disable. |
+| `protect_alarm_disarm` | Mutate | Disarms the UniFi Protect Alarm Manager. |
+| `protect_alarm_fire_webhook` | Mutate | Fires every alarm rule whose Webhook trigger has the given trigger_id (the rule's own webhook id, not a catalog trigger_id), as if the we... |
 | `protect_alarm_update_rule` | Mutate | Updates an alarm rule. |
 <!-- /AUTO:tools:alarm -->
 
@@ -242,7 +262,7 @@ Lists and manages UniFi Protect Known Faces / named face recognition groups. Rea
 
 ### "Check NVR health"
 ```
-protect_batch(tools=[
+protect_batch(operations=[
     {"tool": "protect_get_system_info"},
     {"tool": "protect_get_health"},
     {"tool": "protect_get_firmware_status"},
@@ -253,7 +273,7 @@ protect_batch(tools=[
 ### "A camera seems offline"
 1. `protect_list_cameras` → check connection state
 2. `protect_get_camera(camera_id="...")` → detailed status including IP and MAC
-3. Cross-reference with Network: `unifi_lookup_by_ip(ip="<camera IP>")` → network-level status
+3. Cross-reference with Network: `unifi_lookup_by_ip(ip_address="<camera IP>")` → network-level status
 4. If needed: `protect_reboot_camera(camera_id="...", confirm=true)` → reboot (requires permission)
 
 ---

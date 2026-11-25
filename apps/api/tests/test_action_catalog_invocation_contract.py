@@ -20,6 +20,8 @@ PRODUCT_PACKAGES = {
     "network": "unifi_network_mcp",
     "protect": "unifi_protect_mcp",
     "access": "unifi_access_mcp",
+    "sitemanager": "unifi_sitemanager_mcp",
+    "innerspace": "unifi_innerspace_mcp",
 }
 
 
@@ -34,6 +36,11 @@ def _manager_types() -> dict[tuple[str, str], type]:
                 if instruction.opname == "LOAD_DEREF" and instruction.argval in closure
             )
             manager_types[(product, manager_attr)] = closure[target_name].cell_contents
+    from unifi_api.services.sitemanager_managers import _build_sitemanager_managers
+
+    manager_types.update(
+        {("sitemanager", attr): type(manager) for attr, manager in _build_sitemanager_managers(object()).items()}
+    )
     return manager_types
 
 
@@ -98,6 +105,14 @@ def test_every_catalog_action_can_invoke_its_core_manager_signature() -> None:
             )
 
     assert failures == []
+
+
+def test_traffic_route_creation_is_excluded_from_rest_actions() -> None:
+    catalog = json.loads((REPO_ROOT / "apps/api/src/unifi_api/action_catalog.json").read_text())
+    excluded = {item["name"]: item["reason"] for item in catalog["excluded"]}
+
+    assert "unifi_create_traffic_route" in excluded
+    assert "controller-payload" in excluded["unifi_create_traffic_route"]
 
 
 def test_unsupported_action_parameters_are_real_public_contract_fields() -> None:

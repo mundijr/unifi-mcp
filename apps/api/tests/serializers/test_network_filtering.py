@@ -88,6 +88,15 @@ def test_firewall_policy_ordering_detail_shape() -> None:
     assert FirewallPolicyOrdering.render_hint("detail")["kind"] == "detail"
 
 
+def test_firewall_policy_order_detail_shape() -> None:
+    from unifi_api.graphql.types.network.firewall import FirewallPolicyOrder
+
+    sample = {"before_predefined_ids": ["policy-a"], "after_predefined_ids": ["policy-b"]}
+    out = FirewallPolicyOrder.from_manager_output(sample).to_dict()
+    assert out == {"before_predefined_ids": ["policy-a"], "after_predefined_ids": ["policy-b"]}
+    assert FirewallPolicyOrder.render_hint("detail")["kind"] == "detail"
+
+
 # ---- Firewall mutation acks ----
 
 
@@ -99,13 +108,39 @@ def test_firewall_mutation_ack_dispatches_for_all_mutations() -> None:
         "unifi_delete_firewall_policy",
         "unifi_toggle_firewall_policy",
         "unifi_reorder_firewall_policies",
+        "unifi_set_firewall_policy_order",
         "unifi_create_firewall_group",
         "unifi_update_firewall_group",
         "unifi_delete_firewall_group",
+        "unifi_create_firewall_zone",
+        "unifi_update_firewall_zone",
+        "unifi_delete_firewall_zone",
     ):
         s = reg.serializer_for_tool(tool)
         out = s.serialize_action(True, tool_name=tool)
         assert out["render_hint"]["kind"] == "detail"
+
+
+def test_create_firewall_zone_ack_uses_canonical_v2_shape() -> None:
+    serializer = _registry().serializer_for_tool("unifi_create_firewall_zone")
+
+    out = serializer.serialize_action(
+        {
+            "_id": "v2-zone",
+            "external_id": "integration-zone-uuid",
+            "name": "IoT",
+            "network_ids": ["v2-network"],
+            "default_policy": "BLOCK",
+        },
+        tool_name="unifi_create_firewall_zone",
+    )
+
+    assert out["data"] == {
+        "id": "v2-zone",
+        "name": "IoT",
+        "networks": ["v2-network"],
+        "default_policy": "BLOCK",
+    }
 
 
 # ---- QoS rules ----

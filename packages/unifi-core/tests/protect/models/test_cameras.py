@@ -21,7 +21,10 @@ SAMPLE = {
     "is_recording": True,
     "is_motion_detected": False,
     "is_smart_detected": False,
-    "host": "10.0.1.42",
+    "firmware_version": "5.4.132",
+    "ip_address": "192.0.2.42",
+    "smart_detect_types": ["person", "vehicle"],
+    "is_ptz": False,
     "channels": {"0": {"resolution": "3840x2160"}},
     "ir_led_mode": "auto",
     "hdr_mode": "auto",
@@ -46,6 +49,9 @@ class TestCameraModel:
         assert "id" in READ_ONLY_FIELDS
         assert "mac" in READ_ONLY_FIELDS
         assert "is_recording" in READ_ONLY_FIELDS
+        assert "firmware_version" in READ_ONLY_FIELDS
+        assert "smart_detect_types" in READ_ONLY_FIELDS
+        assert "is_ptz" in READ_ONLY_FIELDS
         assert "channels" in READ_ONLY_FIELDS
         assert "name" not in READ_ONLY_FIELDS
 
@@ -59,7 +65,15 @@ class TestCameraModel:
         assert cam.is_recording is True
         assert cam.ir_led_mode == "auto"
         assert cam.mic_volume == 80
+        assert cam.firmware_version == "5.4.132"
+        assert cam.host == "192.0.2.42"
+        assert cam.smart_detect_types == ["person", "vehicle"]
+        assert cam.is_ptz is False
         assert cam.channels == {"0": {"resolution": "3840x2160"}}
+
+    def test_from_controller_accepts_host_fallback(self) -> None:
+        cam = from_controller({"id": "cam-host", "host": "192.0.2.43"})
+        assert cam.host == "192.0.2.43"
 
     def test_from_controller_handles_missing_fields(self) -> None:
         cam = from_controller({"id": "cam002"})
@@ -72,17 +86,18 @@ class TestCameraModel:
         cam = from_controller({"id": "cam003", "channels": "garbage"})
         assert cam.channels is None
 
-    def test_to_controller_update_filters_read_only(self) -> None:
-        out = to_controller_update({"id": "cam001", "name": "New", "mic_volume": 75})
+    @pytest.mark.parametrize(
+        ("fields", "expected"),
+        [
+            ({"id": "cam001", "name": "New", "mic_volume": 75}, {"name": "New", "mic_volume": 75}),
+            ({"name": "New", "mic_volume": None}, {"name": "New"}),
+            ({}, {}),
+        ],
+    )
+    def test_to_controller_update(self, fields: dict, expected: dict) -> None:
+        out = to_controller_update(fields)
         assert "id" not in out
-        assert out == {"name": "New", "mic_volume": 75}
-
-    def test_to_controller_update_drops_none_values(self) -> None:
-        out = to_controller_update({"name": "New", "mic_volume": None})
-        assert out == {"name": "New"}
-
-    def test_to_controller_update_empty_input(self) -> None:
-        assert to_controller_update({}) == {}
+        assert out == expected
 
     def test_mic_volume_constraint_rejects_out_of_range(self) -> None:
         with pytest.raises(Exception):

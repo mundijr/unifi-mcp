@@ -8,9 +8,12 @@
 # tool: protect_alarm_list_profiles
 # tool: protect_alarm_list_rules
 # tool: protect_alarm_get_rule
+# tool: protect_alarm_get_catalog
 """
 
 from __future__ import annotations
+
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -232,7 +235,7 @@ async def test_protect_alarm_status(tmp_path, monkeypatch):
     stub_managers(
         monkeypatch,
         {
-            ("protect", "alarm_manager", "get_arm_state"): {
+            ("protect", "alarm_facade", "get_arm_state"): {
                 "armed": True,
                 "status": "armed_away",
                 "active_profile_id": "prof1",
@@ -264,13 +267,27 @@ async def test_protect_alarm_list_profiles(tmp_path, monkeypatch):
     stub_managers(
         monkeypatch,
         {
-            ("protect", "alarm_manager", "list_arm_profiles"): {
-                "profiles": [
-                    {"id": "prof1", "name": "Away"},
-                    {"id": "prof2", "name": "Home"},
+            ("protect", "alarm_facade", "list_profiles"): (
+                [
+                    {
+                        "id": "prof1",
+                        "name": "Away",
+                        "state": "armed",
+                        "state_set_at": "2026-09-04T12:00:00Z",
+                        "id_family": "alarm_manager_v2",
+                        "arm_compatible": False,
+                    },
+                    {
+                        "id": "prof2",
+                        "name": "Home",
+                        "state": "disarmed",
+                        "state_set_at": "2026-09-04T13:00:00Z",
+                        "id_family": "alarm_manager_v2",
+                        "arm_compatible": False,
+                    },
                 ],
-                "count": 2,
-            },
+                True,
+            ),
         },
     )
     body = await graphql_query(
@@ -280,13 +297,49 @@ async def test_protect_alarm_list_profiles(tmp_path, monkeypatch):
         protect {{ alarmProfiles(controller: "{cid}") {{
             count
             profiles
+            complete
+            coverageNotice
         }} }}
     }}''',
     )
     assert body.get("errors") is None, body
     result = body["data"]["protect"]["alarmProfiles"]
     assert result["count"] == 2
+    assert result["complete"] is True
+    assert result["coverageNotice"] is None
     assert {p["id"] for p in result["profiles"]} == {"prof1", "prof2"}
+    away = next(p for p in result["profiles"] if p["id"] == "prof1")
+    assert away["state"] == "armed"
+    assert away["state_set_at"] == "2026-09-04T12:00:00Z"
+    assert away["id_family"] == "alarm_manager_v2"
+    assert away["arm_compatible"] is False
+
+
+@pytest.mark.asyncio
+async def test_protect_alarm_list_profiles_marks_incomplete_fallback(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    app, key, cid = await bootstrap(tmp_path, product="protect")
+    stub_managers(
+        monkeypatch,
+        {("protect", "alarm_facade", "list_profiles"): ([], False)},
+    )
+
+    body = await graphql_query(
+        app,
+        key,
+        f'''{{
+        protect {{ alarmProfiles(controller: "{cid}") {{
+            count profiles complete coverageNotice
+        }} }}
+    }}''',
+    )
+
+    assert body.get("errors") is None, body
+    result = body["data"]["protect"]["alarmProfiles"]
+    assert result["count"] == 0
+    assert result["profiles"] == []
+    assert result["complete"] is False
+    assert "v2-only profile fields" in result["coverageNotice"]
 
 
 @pytest.mark.asyncio
@@ -357,3 +410,73 @@ async def test_protect_alarm_get_rule(tmp_path, monkeypatch):
     assert result["id"] == "rule1"
     assert result["title"] == "Test Camera Vehicle Arrival"
     assert result["enabled"] is True
+
+
+@pytest.mark.asyncio
+async def test_protect_alarm_get_catalog(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    app, key, cid = await bootstrap(tmp_path, product="protect")
+    stub_managers(
+        monkeypatch,
+        {
+            ("protect", "alarm_facade", "list_catalog"): {
+                "triggers": [{"trigger_id": "protect:incoming.webhook", "title": "Webhook"}],
+                "actions": [{"action_id": "protect:notify", "title": "Notify"}],
+                "scope": {"mode": "include"},
+            },
+        },
+    )
+    body = await graphql_query(
+        app,
+        key,
+        f'''{{
+        protect {{ alarmCatalog(controller: "{cid}") {{
+            triggers
+            actions
+            scope
+        }} }}
+    }}''',
+    )
+    assert body.get("errors") is None, body
+    result = body["data"]["protect"]["alarmCatalog"]
+    assert result["triggers"] == [{"trigger_id": "protect:incoming.webhook", "title": "Webhook"}]
+    assert result["actions"] == [{"action_id": "protect:notify", "title": "Notify"}]
+    assert result["scope"] == {"mode": "include"}
+
+
+@pytest.mark.asyncio
+async def test_protect_alarm_get_catalog_none_is_null(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    app, key, cid = await bootstrap(tmp_path, product="protect")
+    stub_managers(monkeypatch, {("protect", "alarm_facade", "list_catalog"): None})
+    body = await graphql_query(
+        app,
+        key,
+        f'''{{ protect {{ alarmCatalog(controller: "{cid}") {{ triggers }} }} }}''',
+    )
+    assert body.get("errors") is None, body
+    assert body["data"]["protect"]["alarmCatalog"] is None
+
+
+@pytest.mark.asyncio
+async def test_protect_alarm_get_catalog_passes_filters(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    app, key, cid = await bootstrap(tmp_path, product="protect")
+    stub_managers(monkeypatch, {})
+    facade = MagicMock()
+    facade.list_catalog = AsyncMock(return_value={"triggers": [], "actions": [], "scope": {}})
+
+    async def _get_domain_manager(self, session, controller_id, product, attr_name, *, site=None):
+        return facade
+
+    monkeypatch.setattr("unifi_api.services.managers.ManagerFactory.get_domain_manager", _get_domain_manager)
+    body = await graphql_query(
+        app,
+        key,
+        f'''{{ protect {{ alarmCatalog(controller: "{cid}", search: "webhook", includeSchemas: true) {{
+            triggers
+        }} }} }}''',
+    )
+    assert body.get("errors") is None, body
+    assert body["data"]["protect"]["alarmCatalog"]["triggers"] == []
+    facade.list_catalog.assert_awaited_once_with(search="webhook", include_schemas=True)

@@ -3,13 +3,14 @@
 FastMCP's ``tools/call`` handler runs incoming ``arguments`` through pydantic
 with ``extra="ignore"`` (the default), which silently drops unknown keys.
 Result: callers passing typos or stale field names get ``success=True`` from
-tools that didn't actually receive the param — the silent-drop class behind
-issue #135 and similar.
+tools that didn't actually receive the param — a silent-drop class of bug.
 
 This subclass overrides :meth:`call_tool` to diff incoming ``arguments`` keys
 against the tool's declared input schema (loaded from ``tools_manifest.json``)
 BEFORE pydantic sees them. Unknown keys raise ``ToolError`` with a structured
 message naming the offending key(s) and the valid set so an LLM can self-correct.
+When a rejected key is another spelling of this tool's MAC parameter, the message
+also names the parameter to use — guidance only; the key itself stays invalid.
 
 Operates as composition (no FastMCP internals patched). Self-retires once
 upstream lands ``extra="forbid"`` — the override becomes a no-op guard.
@@ -20,26 +21,55 @@ from __future__ import annotations
 import json
 import logging
 import pathlib
-from typing import Any, Sequence
+from typing import Any
 
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.exceptions import ToolError
-from mcp.types import ContentBlock
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from unifi_core.redaction import redaction_marker_paths
+
+from unifi_mcp_shared.call_arguments import recording_supplied_arguments
+from unifi_mcp_shared.permissioned_tool import preview_token_tools
+from unifi_mcp_shared.preview_token import PREVIEW_TOKEN_ARGUMENT
 
 logger = logging.getLogger(__name__)
 
+# Network tools take the subject MAC as ``mac_address``. Older callers may still
+# send ``client_mac``, ``device_mac``, or ``mac``; reject them and name the current
+# parameter in the error. This remains guidance, not an alias.
+#
+# ``ap_mac`` is deliberately absent. It names a different thing — the access point
+# to scan from, not the subject of the call — so telling a caller holding a client
+# MAC to resend it as ``ap_mac`` would turn a rejected call into a wrong answer,
+# which is what this module exists to prevent.
+_MAC_ARGUMENT_SPELLINGS = frozenset({"mac", "mac_address", "client_mac", "device_mac"})
 
-class StrictKwargFastMCP(FastMCP):
+
+def _mac_parameter_hint(tool_name: str, unknown: set[str], allowed: frozenset[str], arguments: dict[str, Any]) -> str:
+    """Name this tool's MAC parameter when a rejected key is another spelling of it.
+
+    Empty string when no rejected key is a MAC spelling, when the tool takes no MAC
+    parameter or more than one (then there is nothing to point at), or when the
+    caller already sent the right one — repeating it back invites a retry that
+    changes nothing.
+    """
+    if not unknown & _MAC_ARGUMENT_SPELLINGS:
+        return ""
+    canonical = sorted(allowed & _MAC_ARGUMENT_SPELLINGS)
+    if len(canonical) != 1 or canonical[0] in arguments:
+        return ""
+    return " '%s' takes the MAC address as '%s'." % (tool_name, canonical[0])
+
+
+class StrictKwargFastMCP(MCPServer):
     """FastMCP subclass that rejects unknown top-level kwargs at dispatch time.
 
     Reads ``tools_manifest.json`` once at construction and caches the allowed
     top-level argument names per tool. Unknown keys at ``call_tool`` time
-    raise :class:`mcp.server.fastmcp.exceptions.ToolError` with a structured,
+    raise :class:`mcp.server.mcpserver.exceptions.ToolError` with a structured,
     human-readable message.
 
     Note: only top-level kwargs are checked. Inner dict shapes (e.g. a
-    ``policy_data`` blob) are the responsibility of the schema layer (#206).
+    ``policy_data`` blob) are the responsibility of the schema layer.
     """
 
     def __init__(
@@ -57,7 +87,8 @@ class StrictKwargFastMCP(FastMCP):
         self,
         name: str,
         arguments: dict[str, Any],
-    ) -> Sequence[ContentBlock] | dict[str, Any]:
+        context: Context | None = None,
+    ) -> Any:
         """Dispatch a tool call after validating top-level kwargs.
 
         - Tools not present in the manifest cache (stale manifest, dynamically
@@ -78,12 +109,18 @@ class StrictKwargFastMCP(FastMCP):
         """
         if name in self._allowed_kwargs:
             allowed = self._allowed_kwargs[name]
+            # Preview-token mode adds this argument at registration time; the
+            # committed manifest is generated without it.
+            if name in preview_token_tools():
+                allowed = allowed | {PREVIEW_TOKEN_ARGUMENT}
             unknown = set(arguments.keys()) - allowed
             if unknown:
                 unknown_str = ", ".join(sorted(unknown))
                 valid_str = ", ".join(sorted(allowed))
+                hint = _mac_parameter_hint(name, unknown, allowed, arguments)
                 raise ToolError(
-                    f"Invalid params for '{name}': unknown arguments {{{unknown_str}}}. Valid arguments: [{valid_str}]."
+                    f"Invalid params for '{name}': unknown arguments {{{unknown_str}}}. "
+                    f"Valid arguments: [{valid_str}].{hint}"
                 )
         marker_paths = redaction_marker_paths(arguments)
         if marker_paths:
@@ -92,7 +129,11 @@ class StrictKwargFastMCP(FastMCP):
                 f"Invalid params for '{name}': {field} is the redaction marker, not a real value. "
                 f"Omit {field} to keep the current value."
             )
-        return await super().call_tool(name, arguments)
+        # FastMCP passes every parameter to the tool, defaults included; record
+        # what the caller actually sent so bypass mode can tell an omitted
+        # ``confirm`` from an explicit ``confirm=false``.
+        with recording_supplied_arguments(arguments):
+            return await super().call_tool(name, arguments, context=context)
 
 
 def _load_allowed_kwargs(manifest_path: pathlib.Path) -> dict[str, frozenset[str]]:

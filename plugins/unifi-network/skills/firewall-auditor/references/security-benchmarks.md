@@ -154,7 +154,7 @@ unifi_create_firewall_policy:
     network_ids: [<management network ID>]
 ```
 
-**MAC-based admin allow list:** If the admin sources are identified by client MAC rather than IP, V2 firewall policies cannot match by client MAC — use `unifi_create_acl_rule` instead. The example below restricts management-VLAN access to a specific set of admin workstations by MAC:
+**MAC-based admin allow list:** If the admin sources are identified by client MAC rather than IP, a V2 firewall policy can match them directly with `source.matching_target: CLIENT` and `source.client_macs: [...]` (see the firewall-manager schema reference). Use `unifi_create_acl_rule` instead when the enforcement must happen on the switch (L2, without passing through the gateway). The example below restricts management-VLAN access to a specific set of admin workstations by MAC at the switch:
 
 ```yaml
 # Security intent: only the listed admin MACs may originate traffic on the management VLAN.
@@ -257,45 +257,23 @@ unifi_create_firewall_policy:
 
 ### EGR-02: DNS Forced Through Approved Resolvers
 
-**Name:** DNS traffic redirected to approved resolvers
+**Name:** DNS forced through approved resolvers
 
-**What to check:** Verify a LAN-in or LAN-local rule exists that intercepts DNS traffic (UDP/TCP port 53) from client VLANs and either blocks external DNS or redirects to an approved resolver IP. Check that no rule explicitly allows port 53 to arbitrary destinations before such a rule.
+**What to check:** Map the intended client networks, approved resolver addresses, and unauthorized DNS destinations. Inspect V2 zone policies and NAT rules for UDP/TCP port 53 coverage, resolver exemptions, and conflicting rule order. Configuration readback establishes persistence; client-side queries establish enforcement.
 
 **MCP tools needed:**
-- `unifi_list_firewall_policies` — check for port 53 rules in LAN_IN and LAN_LOCAL rulesets
-- `unifi_list_networks` — enumerate client-facing VLANs
+- `unifi_list_firewall_policies` and `unifi_list_firewall_zones` — inspect zone-based port matching and coverage
+- `unifi_list_networks` — resolve client and resolver networks
+- `unifi_list_nat_rules` and `unifi_get_nat_rule` — inspect native DNS translation and its source/destination scope
+- `unifi_create_nat_rule`, `unifi_update_nat_rule`, `unifi_delete_nat_rule` — preview, apply and clean up an approved scoped test
 
 **Severity:** warning
 
-**How to fix:** This benchmark cannot be fully enforced through the firewall surface alone. V2 zone-based firewall policies do not match on port, so a literal "block UDP/TCP 53 except to approved resolvers" rule isn't expressible at this layer. The benchmark therefore splits into a **partial firewall fix** (what MCP can do today) and a **manual UniFi UI step** (the rest):
+**How to fix:** For native IPv4 redirection, follow the [tested DNS redirect recipe](dns-redirect.md). It provides disabled DNAT/SNAT previews, explicit enable approval, same-subnet return-path handling, resolver source exclusion, UDP/TCP packet checks and cleanup. Start with the documented single-client/synthetic-destination scope; obtain approval and verify traffic again before expanding a policy.
 
-**Part 1 — partial firewall fix (programmatic):** Allow client traffic to reach approved resolver IPs externally. This handles the legitimate-DNS path but does not block port-53 traffic to other destinations.
+V2 zone policies also support port matching (`SPECIFIC` with `port`, or `OBJECT` with `port_group_id`). An allow rule for approved resolver IPs alone does not enforce DNS egress. Blocking policies and NAT redirection have different packet paths; verify the chosen policy's actual coverage and ordering.
 
-```yaml
-# Security intent: clients may reach the approved DNS resolver IPs externally.
-# This is the firewall-layer half of the benchmark.
-unifi_create_firewall_policy:
-  name: "EGR-02 Allow approved DNS resolvers"
-  action: ALLOW
-  enabled: true
-  source:
-    zone_id: <client zone ID>
-    matching_target: ANY
-  destination:
-    zone_id: <External zone ID>
-    matching_target: IP
-    matching_target_type: SPECIFIC
-    ips: [<approved resolver IP>, ...]
-```
-
-**Part 2 — full enforcement (operator action in the UniFi UI):** To block direct egress on port 53 to non-approved resolvers and prevent client-side DNS bypass, configure either:
-
-- A **traffic rule** (UniFi UI: Settings → Security → Traffic Rules) that drops outbound TCP/UDP port 53 from client networks, OR
-- A **DNS-redirect** policy (UniFi UI: Settings → Security → DNS Filtering or Network → DNS) that intercepts all client DNS and forwards to the approved resolver.
-
-Neither is currently exposed through MCP tooling. Tracked separately for future MCP coverage.
-
-**Auditing this benchmark:** A programmatic audit can confirm Part 1 (the firewall ALLOW rule exists pointing at approved resolver IPs). Part 2 cannot be confirmed via MCP today and must be checked manually in the UniFi UI. Flag the benchmark as `partial-pass` if Part 1 is satisfied but Part 2 cannot be verified programmatically.
+**Audit note:** Score `pass` only when saved rules cover the intended client networks and unauthorized DNS destinations, UDP/TCP traffic checks succeed, direct approved DNS remains usable, and resolver-origin traffic is excluded from redirection. Score `partial-pass` for configuration-only evidence or the recipe's narrower test scope. Record IPv6 and encrypted-DNS coverage separately; this IPv4 recipe does not prove them. MCP can manage native NAT rules, but a controller read cannot replace a controllable client/resolver traffic test.
 
 
 ---
@@ -426,8 +404,10 @@ update_firewall_rule:
 
 **What to check:** For each pair of enabled rules in the same ruleset, check whether a rule with a lower index has a source/destination/port that is a superset of a rule with a higher index and the same action. The higher-index rule is then unreachable (shadowed). Also flag cases where a higher-index specific allow rule is preceded by a lower-index broad drop rule (rendering the specific allow dead).
 
+**Predefined system policies are never findings.** A policy with `predefined: true` is generated by UniFi. It can't be edited, reordered or deleted, so there is nothing to fix. A user policy placed ahead of one, with a different action, is how an administrator overrides it. For example, a REJECT of Guest/Hotspot DNS to internal resolvers ahead of the system "Allow Public DNS" policy is a deliberate hardening rule. Penalizing it would reward removing the protection. Don't emit a HYG-05 finding when the shadowed policy is predefined. List the pair under system policy overrides in the report instead: the user policy, the predefined policy it overrides, and the traffic involved. Report shadowing only when the unreachable policy is user-defined.
+
 **MCP tools needed:**
-- `unifi_list_firewall_policies` — retrieve all enabled rules with index, action, source, destination, port, and ruleset fields
+- `unifi_list_firewall_policies` with `include_predefined: true`, `summary: false` and `limit: 500` — retrieve all enabled rules with index, action, source, destination, port, ruleset and `predefined` fields
 
 **Severity:** warning
 

@@ -48,7 +48,7 @@ logger = logging.getLogger(__name__)
     description="List all port profiles (port configurations) on the controller. "
     "Port profiles define VLAN assignment, port isolation, PoE mode, STP, 802.1X, "
     "and storm control settings. Profiles are assigned to switch ports via port overrides.",
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def list_port_profiles() -> Dict[str, Any]:
     """Lists all port profiles."""
@@ -70,7 +70,7 @@ async def list_port_profiles() -> Dict[str, Any]:
     name="unifi_get_port_profile_details",
     description="Get detailed configuration for a specific port profile by ID. "
     "Returns full profile including VLAN, isolation, PoE, STP, 802.1X, storm control, and QoS settings.",
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def get_port_profile_details(
     profile_id: Annotated[str, Field(description="The unique identifier (_id) of the port profile")],
@@ -148,28 +148,61 @@ async def create_port_profile(
     dot1x_ctrl: Annotated[
         str, Field(description="802.1X control: 'force_authorized', 'auto', 'force_unauthorized'")
     ] = "",
+    stormctrl_bcast_enabled: Annotated[
+        Optional[bool],
+        Field(description="Enable broadcast storm control on ports using this profile"),
+    ] = None,
+    stormctrl_bcast_rate: Annotated[
+        Optional[int],
+        Field(description="Broadcast storm-control rate limit in packets per second (0-14,880,000)"),
+    ] = None,
+    stormctrl_mcast_enabled: Annotated[
+        Optional[bool],
+        Field(description="Enable multicast storm control on ports using this profile"),
+    ] = None,
+    stormctrl_mcast_rate: Annotated[
+        Optional[int],
+        Field(description="Multicast storm-control rate limit in packets per second (0-14,880,000)"),
+    ] = None,
+    stormctrl_ucast_enabled: Annotated[
+        Optional[bool],
+        Field(description="Enable unknown-unicast storm control on ports using this profile"),
+    ] = None,
+    stormctrl_ucast_rate: Annotated[
+        Optional[int],
+        Field(description="Unknown-unicast storm-control rate limit in packets per second (0-14,880,000)"),
+    ] = None,
     confirm: Annotated[
         bool,
         Field(description="When true, creates the profile. When false (default), returns a preview"),
     ] = False,
 ) -> Dict[str, Any]:
     """Creates a new port profile."""
-    profile_data = pp_build_create_payload(
-        name=name,
-        forward=forward,
-        native_networkconf_id=native_networkconf_id,
-        tagged_vlan_mgmt=tagged_vlan_mgmt,
-        tagged_networkconf_ids=tagged_networkconf_ids,
-        excluded_networkconf_ids=excluded_networkconf_ids,
-        voice_networkconf_id=voice_networkconf_id,
-        isolation=isolation,
-        poe_mode=poe_mode,
-        stp_port_mode=stp_port_mode,
-        stp_edge_state=stp_edge_state,
-        stp_bpdu_guard_enabled=stp_bpdu_guard_enabled,
-        stp_uplink=stp_uplink,
-        dot1x_ctrl=dot1x_ctrl,
-    )
+    try:
+        profile_data = pp_build_create_payload(
+            name=name,
+            forward=forward,
+            native_networkconf_id=native_networkconf_id,
+            tagged_vlan_mgmt=tagged_vlan_mgmt,
+            tagged_networkconf_ids=tagged_networkconf_ids,
+            excluded_networkconf_ids=excluded_networkconf_ids,
+            voice_networkconf_id=voice_networkconf_id,
+            isolation=isolation,
+            poe_mode=poe_mode,
+            stp_port_mode=stp_port_mode,
+            stp_edge_state=stp_edge_state,
+            stp_bpdu_guard_enabled=stp_bpdu_guard_enabled,
+            stp_uplink=stp_uplink,
+            dot1x_ctrl=dot1x_ctrl,
+            stormctrl_bcast_enabled=stormctrl_bcast_enabled,
+            stormctrl_bcast_rate=stormctrl_bcast_rate,
+            stormctrl_mcast_enabled=stormctrl_mcast_enabled,
+            stormctrl_mcast_rate=stormctrl_mcast_rate,
+            stormctrl_ucast_enabled=stormctrl_ucast_enabled,
+            stormctrl_ucast_rate=stormctrl_ucast_rate,
+        )
+    except ValueError as e:
+        return {"success": False, "error": f"Invalid port profile data: {e}"}
 
     if not confirm:
         return create_preview(
@@ -212,7 +245,10 @@ async def update_port_profile(
             "voice_networkconf_id, isolation (bool), "
             "poe_mode ('auto'/'off'/'pasv24'/'passthrough'), stp_port_mode (bool), "
             "stp_edge_state ('enabled'/'disabled'), stp_bpdu_guard_enabled (bool), stp_uplink (bool), "
-            "dot1x_ctrl ('force_authorized'/'auto'/'force_unauthorized'/'mac_based'/'multi_host'). "
+            "dot1x_ctrl ('force_authorized'/'auto'/'force_unauthorized'/'mac_based'/'multi_host'), "
+            "stormctrl_bcast_enabled (bool), stormctrl_bcast_rate (int packets/sec, 0-14,880,000), "
+            "stormctrl_mcast_enabled (bool), stormctrl_mcast_rate (int packets/sec, 0-14,880,000), "
+            "stormctrl_ucast_enabled (bool), stormctrl_ucast_rate (int packets/sec, 0-14,880,000). "
             "The controller rewrites forward to agree with tagged_vlan_mgmt, so change them together. "
             "Port State (Active/Disabled) is a separate controller setting that this tool does not expose"
         ),
@@ -228,7 +264,10 @@ async def update_port_profile(
     if not profile_data:
         return {"success": False, "error": "profile_data cannot be empty"}
 
-    validated_data = pp_to_update(profile_data)
+    try:
+        validated_data = pp_to_update(profile_data)
+    except ValueError as e:
+        return {"success": False, "error": f"Invalid port profile update data: {e}"}
     # unifi_get_port_profile_details returns the controller's full raw object, so
     # callers routinely round-trip keys this tool cannot write. Name them rather
     # than dropping them silently.
@@ -324,28 +363,28 @@ async def delete_port_profile(
     name="unifi_get_switch_ports",
     description="Get port assignments for a specific switch. Shows which port profile is assigned "
     "to each port, port names, and PoE mode. Use unifi_list_devices to find switch MAC addresses.",
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def get_switch_ports(
-    device_mac: Annotated[str, Field(description="MAC address of the switch (from unifi_list_devices)")],
+    mac_address: Annotated[str, Field(description="MAC address of the switch (from unifi_list_devices)")],
 ) -> Dict[str, Any]:
     """Gets port override assignments for a switch."""
     try:
-        if not device_mac:
-            return {"success": False, "error": "device_mac is required"}
+        if not mac_address:
+            return {"success": False, "error": "mac_address is required"}
 
-        result = await switch_manager.get_switch_ports(device_mac)
+        result = await switch_manager.get_switch_ports(mac_address)
         if not result:
-            return {"success": False, "error": f"Switch '{device_mac}' not found or has no port data."}
+            return {"success": False, "error": f"Switch '{mac_address}' not found or has no port data."}
 
         return {
             "success": True,
-            "device_mac": device_mac,
+            "device_mac": mac_address,
             "details": json.loads(json.dumps(result, default=str)),
         }
     except Exception as e:
-        logger.error("Error getting switch ports for %s: %s", device_mac, e, exc_info=True)
-        return {"success": False, "error": f"Failed to get switch ports for {device_mac}: {e}"}
+        logger.error("Error getting switch ports: %s", type(e).__name__)
+        return {"success": False, "error": f"Failed to get switch ports: {type(e).__name__}"}
 
 
 @server.tool(
@@ -353,28 +392,28 @@ async def get_switch_ports(
     description="Get live port statistics for a switch. Returns per-port data including "
     "link speed, duplex, PoE draw (voltage/current/power), error counters, MAC table count, "
     "bytes per second, and enabled state. Use unifi_list_devices to find switch MAC addresses.",
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def get_port_stats(
-    device_mac: Annotated[str, Field(description="MAC address of the switch (from unifi_list_devices)")],
+    mac_address: Annotated[str, Field(description="MAC address of the switch (from unifi_list_devices)")],
 ) -> Dict[str, Any]:
     """Gets live port table statistics for a switch."""
     try:
-        if not device_mac:
-            return {"success": False, "error": "device_mac is required"}
+        if not mac_address:
+            return {"success": False, "error": "mac_address is required"}
 
-        result = await switch_manager.get_port_stats(device_mac)
+        result = await switch_manager.get_port_stats(mac_address)
         if not result:
-            return {"success": False, "error": f"Switch '{device_mac}' not found or has no port data."}
+            return {"success": False, "error": f"Switch '{mac_address}' not found or has no port data."}
 
         return {
             "success": True,
-            "device_mac": device_mac,
+            "device_mac": mac_address,
             "details": json.loads(json.dumps(result, default=str)),
         }
     except Exception as e:
-        logger.error("Error getting port stats for %s: %s", device_mac, e, exc_info=True)
-        return {"success": False, "error": f"Failed to get port stats for {device_mac}: {e}"}
+        logger.error("Error getting port stats: %s", type(e).__name__)
+        return {"success": False, "error": f"Failed to get port stats: {type(e).__name__}"}
 
 
 @server.tool(
@@ -382,28 +421,28 @@ async def get_port_stats(
     description="Get LLDP neighbor discovery table for a switch. Shows what devices are "
     "connected to each port by their LLDP-advertised chassis ID and descriptions. "
     "Use unifi_list_devices to find switch MAC addresses.",
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def get_lldp_neighbors(
-    device_mac: Annotated[str, Field(description="MAC address of the switch (from unifi_list_devices)")],
+    mac_address: Annotated[str, Field(description="MAC address of the switch (from unifi_list_devices)")],
 ) -> Dict[str, Any]:
     """Gets LLDP neighbor table for a switch."""
     try:
-        if not device_mac:
-            return {"success": False, "error": "device_mac is required"}
+        if not mac_address:
+            return {"success": False, "error": "mac_address is required"}
 
-        result = await switch_manager.get_lldp_neighbors(device_mac)
+        result = await switch_manager.get_lldp_neighbors(mac_address)
         if not result:
-            return {"success": False, "error": f"Switch '{device_mac}' not found or has no LLDP data."}
+            return {"success": False, "error": f"Switch '{mac_address}' not found or has no LLDP data."}
 
         return {
             "success": True,
-            "device_mac": device_mac,
+            "device_mac": mac_address,
             "details": json.loads(json.dumps(result, default=str)),
         }
     except Exception as e:
-        logger.error("Error getting LLDP neighbors for %s: %s", device_mac, e, exc_info=True)
-        return {"success": False, "error": f"Failed to get LLDP neighbors for {device_mac}: {e}"}
+        logger.error("Error getting LLDP neighbors: %s", type(e).__name__)
+        return {"success": False, "error": f"Failed to get LLDP neighbors: {type(e).__name__}"}
 
 
 @server.tool(
@@ -411,79 +450,141 @@ async def get_lldp_neighbors(
     description="Get switch hardware capabilities including max ACL rules, max VLANs, "
     "max aggregation sessions, max mirror sessions, STP config, and jumbo frame status. "
     "Use unifi_list_devices to find switch MAC addresses.",
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def get_switch_capabilities(
-    device_mac: Annotated[str, Field(description="MAC address of the switch (from unifi_list_devices)")],
+    mac_address: Annotated[str, Field(description="MAC address of the switch (from unifi_list_devices)")],
 ) -> Dict[str, Any]:
     """Gets switch hardware capabilities."""
     try:
-        if not device_mac:
-            return {"success": False, "error": "device_mac is required"}
+        if not mac_address:
+            return {"success": False, "error": "mac_address is required"}
 
-        result = await switch_manager.get_switch_capabilities(device_mac)
+        result = await switch_manager.get_switch_capabilities(mac_address)
         if not result:
-            return {"success": False, "error": f"Switch '{device_mac}' not found or has no capability data."}
+            return {"success": False, "error": f"Switch '{mac_address}' not found or has no capability data."}
 
         return {
             "success": True,
-            "device_mac": device_mac,
+            "device_mac": mac_address,
             "details": json.loads(json.dumps(result, default=str)),
         }
     except Exception as e:
-        logger.error("Error getting switch capabilities for %s: %s", device_mac, e, exc_info=True)
-        return {"success": False, "error": f"Failed to get switch capabilities for {device_mac}: {e}"}
+        logger.error("Error getting switch capabilities: %s", type(e).__name__)
+        return {"success": False, "error": f"Failed to get switch capabilities: {type(e).__name__}"}
 
 
 # ---- Switch Port Write Operations ----
 
+_OVERRIDES_MERGE = (
+    "Send only the ports to change: each entry, matched by port_idx, replaces that port's whole override "
+    "(include every field the port should keep; read them with unifi_get_switch_ports), and every other "
+    "port keeps its override. To clear a port's override so it reverts to defaults, list it in "
+    "remove_port_idxs. The preview lists each changed port's current and proposed override. "
+)
+_REMOVE_PORT_IDXS_FIELD = Field(
+    description="Ports whose override to remove, reverting them to defaults (1-based port_idx values)"
+)
+
+
+async def _port_override_plan(
+    mac_address: str,
+    port_overrides: List[Dict],
+    remove_port_idxs: Optional[List[int]],
+    warnings_for=None,
+) -> tuple[Dict[str, Any], Optional[List[str]]]:
+    """The preview data for a merged write: changed ports with current and proposed entries, added and removed ports."""
+    plan = await switch_manager.plan_port_overrides(mac_address, port_overrides, remove_port_idxs)
+    current = {e.get("port_idx"): e for e in plan["current"] if isinstance(e, dict)}
+    merged = {e.get("port_idx"): e for e in plan["merged"] if isinstance(e, dict)}
+    data = {
+        "mac_address": mac_address,
+        "changed_ports": [
+            {"port_idx": port, "current": current[port], "proposed": merged[port]} for port in plan["changed_ports"]
+        ],
+        "added_ports": [merged[port] for port in plan["added_ports"]],
+        "removed_ports": [current[port] for port in plan["removed_ports"]],
+        "unchanged_port_count": len(plan["kept_ports"]),
+    }
+    return data, (warnings_for(plan) or None) if warnings_for else None
+
+
+def _override_outcome(action: str, mac_address: str, success: bool, done: str) -> Dict[str, Any]:
+    if success:
+        return {"success": True, "message": f"{done} on switch '{mac_address}'."}
+    return {"success": False, "error": f"Failed to {action} on '{mac_address}'."}
+
+
+def _override_failure(action: str, error: Exception) -> Dict[str, Any]:
+    if isinstance(error, ValueError):
+        return {"success": False, "error": f"Failed to {action}: {error}"}
+    logger.error("Error with port overrides (%s): %s", action, type(error).__name__)
+    return {"success": False, "error": f"Failed to {action}: {type(error).__name__}"}
+
+
+def _aggregation_warnings(plan: Dict[str, Any]) -> List[str]:
+    """Name member ports that keep their own override while aggregated."""
+    merged = {e.get("port_idx"): e for e in plan["merged"] if isinstance(e, dict)}
+    warnings = []
+    for port, entry in merged.items():
+        if entry.get("op_mode") != "aggregate":
+            continue
+        members = entry.get("aggregate_members") or []
+        kept = [m for m in members if m != port and m in merged]
+        if kept:
+            warnings.append(
+                f"Member port(s) {', '.join(map(str, kept))} of the LAG on port {port} keep their own override. "
+                "Controllers differ on whether member entries stay while aggregated; list them in "
+                "remove_port_idxs to clear them."
+            )
+    return warnings
+
 
 @server.tool(
     name="unifi_set_switch_port_profile",
-    description="Assign a port profile to a specific switch port. "
-    "IMPORTANT: This sends ALL port overrides as a full replacement. Fetch current overrides "
-    "with unifi_get_switch_ports first, modify the target port, and send the complete array. "
-    "Missing ports revert to defaults. Requires confirmation.",
+    description="Assign port profiles and other per-port overrides on a switch. "
+    + _OVERRIDES_MERGE
+    + "Requires confirmation.",
     permission_category="switch",
     permission_action="update",
     annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
 )
 async def set_switch_port_profile(
-    device_mac: Annotated[str, Field(description="MAC address of the switch")],
+    mac_address: Annotated[str, Field(description="MAC address of the switch")],
     port_overrides: Annotated[
         List[Dict],
         Field(
-            description="Complete list of port overrides. Each entry needs at minimum: "
-            "port_idx (int, 1-based), portconf_id (str, profile ID). "
-            "Optional: name, poe_mode, op_mode ('switch'/'mirror'/'aggregate')"
+            description="Override entries for the ports to change. Each needs port_idx (int, 1-based) and "
+            "usually portconf_id (str, profile ID). Optional: name, poe_mode, op_mode ('switch'/'mirror'/'aggregate')"
         ),
     ],
+    remove_port_idxs: Annotated[Optional[List[int]], _REMOVE_PORT_IDXS_FIELD] = None,
     confirm: Annotated[
         bool,
         Field(description="When true, applies the changes. When false (default), returns a preview"),
     ] = False,
 ) -> Dict[str, Any]:
-    """Sets port overrides for a switch."""
+    """Changes port overrides for a switch, keeping the ports not named."""
     try:
-        SetSwitchPortProfileInput(device_mac=device_mac, port_overrides=port_overrides)
+        SetSwitchPortProfileInput(device_mac=mac_address, port_overrides=port_overrides)
     except ValidationError as e:
         return {"success": False, "error": f"Invalid input: {e.errors()[0]['msg']}"}
 
-    if not confirm:
-        return create_preview(
-            resource_type="switch_port_assignment",
-            resource_data={"device_mac": device_mac, "port_overrides": port_overrides},
-            resource_name=device_mac,
-        )
-
+    if confirm:
+        try:
+            success = await switch_manager.set_port_overrides(
+                mac_address, port_overrides, remove_port_idxs=remove_port_idxs
+            )
+        except Exception as e:
+            return _override_failure("set port overrides", e)
+        return _override_outcome("set port overrides", mac_address, success, "Port overrides updated")
     try:
-        success = await switch_manager.set_port_overrides(device_mac, port_overrides)
-        if success:
-            return {"success": True, "message": f"Port overrides updated for switch '{device_mac}'."}
-        return {"success": False, "error": f"Failed to set port overrides for '{device_mac}'."}
+        data, warnings = await _port_override_plan(mac_address, port_overrides, remove_port_idxs)
     except Exception as e:
-        logger.error("Error setting port overrides for %s: %s", device_mac, e, exc_info=True)
-        return {"success": False, "error": f"Failed to set port overrides for {device_mac}: {e}"}
+        return _override_failure("set port overrides", e)
+    return create_preview(
+        resource_type="switch_port_assignment", resource_data=data, resource_name=mac_address, warnings=warnings
+    )
 
 
 @server.tool(
@@ -495,7 +596,7 @@ async def set_switch_port_profile(
     annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def power_cycle_port(
-    device_mac: Annotated[str, Field(description="MAC address of the switch")],
+    mac_address: Annotated[str, Field(description="MAC address of the switch")],
     port_idx: Annotated[int, Field(description="1-based port number to power cycle")],
     confirm: Annotated[
         bool,
@@ -506,19 +607,19 @@ async def power_cycle_port(
     if not confirm:
         return create_preview(
             resource_type="poe_power_cycle",
-            resource_data={"device_mac": device_mac, "port_idx": port_idx},
-            resource_name=f"{device_mac}:port{port_idx}",
+            resource_data={"mac_address": mac_address, "port_idx": port_idx},
+            resource_name=f"{mac_address}:port{port_idx}",
             warnings=[f"This will briefly cut PoE power to port {port_idx}, rebooting any connected PoE device."],
         )
 
     try:
-        success = await switch_manager.power_cycle_port(device_mac, port_idx)
+        success = await switch_manager.power_cycle_port(mac_address, port_idx)
         if success:
-            return {"success": True, "message": f"Power cycled port {port_idx} on switch '{device_mac}'."}
-        return {"success": False, "error": f"Failed to power cycle port {port_idx} on '{device_mac}'."}
+            return {"success": True, "message": f"Power cycled port {port_idx} on switch '{mac_address}'."}
+        return {"success": False, "error": f"Failed to power cycle port {port_idx} on '{mac_address}'."}
     except Exception as e:
-        logger.error("Error power cycling port %s on %s: %s", port_idx, device_mac, e, exc_info=True)
-        return {"success": False, "error": f"Failed to power cycle port {port_idx} on {device_mac}: {e}"}
+        logger.error("Error power cycling port: %s", type(e).__name__)
+        return {"success": False, "error": f"Failed to power cycle port: {type(e).__name__}"}
 
 
 # ---- Advanced Switch Configuration ----
@@ -528,21 +629,23 @@ async def power_cycle_port(
     name="unifi_configure_port_mirror",
     description="Configure port mirroring on a switch. Mirrors traffic from one port to a "
     "destination port for packet capture/analysis. Most switches support only 1 mirror session. "
-    "Fetch current overrides with unifi_get_switch_ports, set op_mode='mirror' and mirror_port_idx "
-    "on the source port, then send all overrides. Requires confirmation.",
+    "Set op_mode='mirror' and mirror_port_idx on the source port's override. "
+    + _OVERRIDES_MERGE
+    + "Requires confirmation.",
     permission_category="switch",
     permission_action="update",
     annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
 )
 async def configure_port_mirror(
-    device_mac: Annotated[str, Field(description="MAC address of the switch")],
+    mac_address: Annotated[str, Field(description="MAC address of the switch")],
     port_overrides: Annotated[
         List[Dict],
         Field(
-            description="Complete port overrides array. The source port must have "
+            description="Override entries for the ports to change. The source port must have "
             "op_mode='mirror' and mirror_port_idx='<destination_port_idx>'"
         ),
     ],
+    remove_port_idxs: Annotated[Optional[List[int]], _REMOVE_PORT_IDXS_FIELD] = None,
     confirm: Annotated[
         bool,
         Field(description="When true, applies the mirror config. When false (default), returns a preview"),
@@ -550,25 +653,23 @@ async def configure_port_mirror(
 ) -> Dict[str, Any]:
     """Configures port mirroring."""
     try:
-        ConfigurePortMirrorInput(device_mac=device_mac, port_overrides=port_overrides)
+        ConfigurePortMirrorInput(device_mac=mac_address, port_overrides=port_overrides)
     except ValidationError as e:
         return {"success": False, "error": f"Invalid input: {e.errors()[0]['msg']}"}
 
-    if not confirm:
-        return create_preview(
-            resource_type="port_mirror",
-            resource_data={"device_mac": device_mac, "port_overrides": port_overrides},
-            resource_name=device_mac,
-        )
-
+    if confirm:
+        try:
+            success = await switch_manager.set_port_overrides(
+                mac_address, port_overrides, remove_port_idxs=remove_port_idxs
+            )
+        except Exception as e:
+            return _override_failure("configure port mirror", e)
+        return _override_outcome("configure port mirror", mac_address, success, "Port mirror configured")
     try:
-        success = await switch_manager.set_port_overrides(device_mac, port_overrides)
-        if success:
-            return {"success": True, "message": f"Port mirror configured on switch '{device_mac}'."}
-        return {"success": False, "error": f"Failed to configure port mirror on '{device_mac}'."}
+        data, warnings = await _port_override_plan(mac_address, port_overrides, remove_port_idxs)
     except Exception as e:
-        logger.error("Error configuring port mirror on %s: %s", device_mac, e, exc_info=True)
-        return {"success": False, "error": f"Failed to configure port mirror on {device_mac}: {e}"}
+        return _override_failure("configure port mirror", e)
+    return create_preview(resource_type="port_mirror", resource_data=data, resource_name=mac_address, warnings=warnings)
 
 
 @server.tool(
@@ -577,22 +678,23 @@ async def configure_port_mirror(
     "for increased bandwidth. Most switches support up to 8 aggregate sessions. "
     "Ports must be sequential and same speed. "
     "The master port override must include: op_mode='aggregate', aggregate_members=[list of port indices], "
-    "and lag_idx=<group number starting at 1>. Member ports (all except the master) must be REMOVED "
-    "from the overrides array — the controller auto-manages them. Requires confirmation.",
+    "and lag_idx=<group number starting at 1>. The controller manages member ports (all except the master) "
+    "while aggregated; a member port that already has its own override keeps it unless listed in "
+    "remove_port_idxs, and the preview warns about any that do. " + _OVERRIDES_MERGE + "Requires confirmation.",
     permission_category="switch",
     permission_action="update",
     annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
 )
 async def configure_port_aggregation(
-    device_mac: Annotated[str, Field(description="MAC address of the switch")],
+    mac_address: Annotated[str, Field(description="MAC address of the switch")],
     port_overrides: Annotated[
         List[Dict],
         Field(
-            description="Complete port overrides array. The master port must have "
-            "op_mode='aggregate', aggregate_members=[port_idx, port_idx+1, ...], and lag_idx=<int>. "
-            "Remove member ports from the array — the controller claims them automatically"
+            description="Override entries for the ports to change. The master port must have "
+            "op_mode='aggregate', aggregate_members=[port_idx, port_idx+1, ...], and lag_idx=<int>"
         ),
     ],
+    remove_port_idxs: Annotated[Optional[List[int]], _REMOVE_PORT_IDXS_FIELD] = None,
     confirm: Annotated[
         bool,
         Field(description="When true, applies the LAG config. When false (default), returns a preview"),
@@ -600,25 +702,25 @@ async def configure_port_aggregation(
 ) -> Dict[str, Any]:
     """Configures link aggregation."""
     try:
-        ConfigurePortAggregationInput(device_mac=device_mac, port_overrides=port_overrides)
+        ConfigurePortAggregationInput(device_mac=mac_address, port_overrides=port_overrides)
     except ValidationError as e:
         return {"success": False, "error": f"Invalid input: {e.errors()[0]['msg']}"}
 
-    if not confirm:
-        return create_preview(
-            resource_type="port_aggregation",
-            resource_data={"device_mac": device_mac, "port_overrides": port_overrides},
-            resource_name=device_mac,
-        )
-
+    if confirm:
+        try:
+            success = await switch_manager.set_port_overrides(
+                mac_address, port_overrides, remove_port_idxs=remove_port_idxs
+            )
+        except Exception as e:
+            return _override_failure("configure port aggregation", e)
+        return _override_outcome("configure port aggregation", mac_address, success, "Link aggregation configured")
     try:
-        success = await switch_manager.set_port_overrides(device_mac, port_overrides)
-        if success:
-            return {"success": True, "message": f"Link aggregation configured on switch '{device_mac}'."}
-        return {"success": False, "error": f"Failed to configure aggregation on '{device_mac}'."}
+        data, warnings = await _port_override_plan(mac_address, port_overrides, remove_port_idxs, _aggregation_warnings)
     except Exception as e:
-        logger.error("Error configuring port aggregation on %s: %s", device_mac, e, exc_info=True)
-        return {"success": False, "error": f"Failed to configure port aggregation on {device_mac}: {e}"}
+        return _override_failure("configure port aggregation", e)
+    return create_preview(
+        resource_type="port_aggregation", resource_data=data, resource_name=mac_address, warnings=warnings
+    )
 
 
 @server.tool(
@@ -631,7 +733,7 @@ async def configure_port_aggregation(
     annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
 )
 async def update_switch_stp(
-    device_mac: Annotated[str, Field(description="MAC address of the switch")],
+    mac_address: Annotated[str, Field(description="MAC address of the switch")],
     stp_priority: Annotated[
         int,
         Field(description="STP bridge priority (4096-61440 in steps of 4096, default 32768)"),
@@ -651,18 +753,18 @@ async def update_switch_stp(
     if not confirm:
         return create_preview(
             resource_type="switch_stp",
-            resource_data={"device_mac": device_mac, **config},
-            resource_name=device_mac,
+            resource_data={"mac_address": mac_address, **config},
+            resource_name=mac_address,
         )
 
     try:
-        success = await switch_manager.update_device_config(device_mac, config)
+        success = await switch_manager.update_device_config(mac_address, config)
         if success:
-            return {"success": True, "message": f"STP config updated on switch '{device_mac}'."}
-        return {"success": False, "error": f"Failed to update STP config on '{device_mac}'."}
+            return {"success": True, "message": f"STP config updated on switch '{mac_address}'."}
+        return {"success": False, "error": f"Failed to update STP config on '{mac_address}'."}
     except Exception as e:
-        logger.error("Error updating STP on %s: %s", device_mac, e, exc_info=True)
-        return {"success": False, "error": f"Failed to update STP on {device_mac}: {e}"}
+        logger.error("Error updating STP: %s", type(e).__name__)
+        return {"success": False, "error": f"Failed to update STP: {type(e).__name__}"}
 
 
 @server.tool(
@@ -676,7 +778,7 @@ async def update_switch_stp(
     annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
 )
 async def set_jumbo_frames(
-    device_mac: Annotated[str, Field(description="MAC address of the switch")],
+    mac_address: Annotated[str, Field(description="MAC address of the switch")],
     enabled: Annotated[bool, Field(description="True to enable jumbo frames, False to disable")],
     confirm: Annotated[
         bool,
@@ -685,23 +787,23 @@ async def set_jumbo_frames(
 ) -> Dict[str, Any]:
     """Enables or disables jumbo frames on a switch."""
     try:
-        SetJumboFramesInput(device_mac=device_mac, enabled=enabled)
+        SetJumboFramesInput(device_mac=mac_address, enabled=enabled)
     except ValidationError as e:
         return {"success": False, "error": f"Invalid input: {e.errors()[0]['msg']}"}
 
     if not confirm:
         return create_preview(
             resource_type="jumbo_frames",
-            resource_data={"device_mac": device_mac, "jumboframe_enabled": enabled},
-            resource_name=device_mac,
+            resource_data={"mac_address": mac_address, "jumboframe_enabled": enabled},
+            resource_name=mac_address,
         )
 
     try:
-        success = await switch_manager.update_device_config(device_mac, {"jumboframe_enabled": enabled})
+        success = await switch_manager.update_device_config(mac_address, {"jumboframe_enabled": enabled})
         if success:
             state = "enabled" if enabled else "disabled"
-            return {"success": True, "message": f"Jumbo frames {state} on switch '{device_mac}'."}
-        return {"success": False, "error": f"Failed to set jumbo frames on '{device_mac}'."}
+            return {"success": True, "message": f"Jumbo frames {state} on switch '{mac_address}'."}
+        return {"success": False, "error": f"Failed to set jumbo frames on '{mac_address}'."}
     except Exception as e:
-        logger.error("Error setting jumbo frames on %s: %s", device_mac, e, exc_info=True)
-        return {"success": False, "error": f"Failed to set jumbo frames on {device_mac}: {e}"}
+        logger.error("Error setting jumbo frames: %s", type(e).__name__)
+        return {"success": False, "error": f"Failed to set jumbo frames: {type(e).__name__}"}

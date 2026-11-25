@@ -99,6 +99,78 @@ class TestRoutingManager:
             await routing_manager.get_active_routes()
 
     @pytest.mark.asyncio
+    async def test_get_active_routes_reads_v2_table_when_legacy_is_empty(self, routing_manager, mock_connection):
+        """Newer controllers answer /stat/routing with no rows and serve the table from V2 /routes."""
+        v2_table = {
+            "truncated": False,
+            "items": [
+                {
+                    "destination": "0.0.0.0/0",
+                    "distance": 200,
+                    "origin": "DHCP",
+                    "type": "unicast",
+                    "nexthops": [
+                        {"gateway": "203.0.113.1", "interface": "net-wan", "in_use": True, "weight": 1},
+                        {"gateway": "203.0.113.2", "interface": "net-wan2", "in_use": False, "weight": 1},
+                    ],
+                },
+                {
+                    "destination": "192.168.1.0/24",
+                    "origin": "Kernel",
+                    "type": "unicast",
+                    "nexthops": [{"interface": "net-lan", "in_use": True, "weight": 1}],
+                },
+                {"destination": "0.0.0.0/0", "origin": "PBR", "type": "blackhole", "nexthops": [{"in_use": True}]},
+            ],
+        }
+        mock_connection.request.side_effect = [[], v2_table]
+
+        routes = await routing_manager.get_active_routes()
+
+        assert [call.args[0].path for call in mock_connection.request.call_args_list] == ["/stat/routing", "/routes"]
+        assert routes == [
+            {
+                "pfx": "0.0.0.0/0",
+                "nh": [{"via": "203.0.113.1", "intf": "net-wan"}],
+                "metric": 200,
+                "origin": "DHCP",
+                "route_type": "unicast",
+            },
+            {
+                "pfx": "192.168.1.0/24",
+                "nh": [{"via": None, "intf": "net-lan"}],
+                "metric": None,
+                "origin": "Kernel",
+                "route_type": "unicast",
+            },
+            {
+                "pfx": "0.0.0.0/0",
+                "nh": [{"via": None, "intf": None}],
+                "metric": None,
+                "origin": "PBR",
+                "route_type": "blackhole",
+            },
+        ]
+
+    @pytest.mark.asyncio
+    async def test_get_active_routes_stays_empty_without_a_v2_table(self, routing_manager, mock_connection):
+        """An empty legacy table is still an empty result when V2 /routes is missing."""
+        mock_connection.request.side_effect = [[], Exception("404 from /routes")]
+
+        assert await routing_manager.get_active_routes() == []
+
+    @pytest.mark.asyncio
+    async def test_get_active_routes_reads_v2_table_when_legacy_is_missing(self, routing_manager, mock_connection):
+        mock_connection.request.side_effect = [
+            Exception("404 Not Found"),
+            {"items": [{"destination": "10.0.0.0/8", "nexthops": []}]},
+        ]
+
+        routes = await routing_manager.get_active_routes()
+
+        assert routes == [{"pfx": "10.0.0.0/8", "nh": [], "metric": None}]
+
+    @pytest.mark.asyncio
     async def test_get_route_details_found(self, routing_manager, mock_connection):
         """Test get_route_details returns route when found."""
         mock_routes = [
@@ -123,43 +195,46 @@ class TestRoutingManager:
             await routing_manager.get_route_details("nonexistent")
 
     @pytest.mark.asyncio
-    async def test_create_route_basic(self, routing_manager, mock_connection):
-        """Test create_route with required parameters."""
-        mock_connection.request.return_value = [{"_id": "new1", "name": "New Route"}]
-
-        await routing_manager.create_route(
-            name="New Route",
-            static_route_network="10.0.0.0/24",
-            static_route_nexthop="192.168.1.1",
-        )
-
-        call_args = mock_connection.request.call_args
-        api_request = call_args[0][0]
-        assert api_request.data["name"] == "New Route"
-        assert api_request.data["static-route_network"] == "10.0.0.0/24"
-        assert api_request.data["static-route_nexthop"] == "192.168.1.1"
-        assert api_request.data["static-route_distance"] == 1
-        assert api_request.data["enabled"] is True
-
-    @pytest.mark.asyncio
-    async def test_create_route_with_all_options(self, routing_manager, mock_connection):
-        """Test create_route with all optional parameters."""
+    @pytest.mark.parametrize(
+        "kwargs, expected",
+        [
+            pytest.param(
+                {
+                    "name": "New Route",
+                    "static_route_network": "10.0.0.0/24",
+                    "static_route_nexthop": "192.168.1.1",
+                },
+                {
+                    "name": "New Route",
+                    "static-route_network": "10.0.0.0/24",
+                    "static-route_nexthop": "192.168.1.1",
+                    "static-route_distance": 1,
+                    "enabled": True,
+                },
+                id="required-only-uses-defaults",
+            ),
+            pytest.param(
+                {
+                    "name": "Custom Route",
+                    "static_route_network": "172.16.0.0/16",
+                    "static_route_nexthop": "10.0.0.1",
+                    "static_route_distance": 10,
+                    "enabled": False,
+                    "route_type": "nexthop-route",
+                },
+                {"static-route_distance": 10, "enabled": False, "type": "nexthop-route"},
+                id="all-options",
+            ),
+        ],
+    )
+    async def test_create_route_payload(self, routing_manager, mock_connection, kwargs, expected):
         mock_connection.request.return_value = [{"_id": "new1"}]
 
-        await routing_manager.create_route(
-            name="Custom Route",
-            static_route_network="172.16.0.0/16",
-            static_route_nexthop="10.0.0.1",
-            static_route_distance=10,
-            enabled=False,
-            route_type="nexthop-route",
-        )
+        await routing_manager.create_route(**kwargs)
 
-        call_args = mock_connection.request.call_args
-        api_request = call_args[0][0]
-        assert api_request.data["static-route_distance"] == 10
-        assert api_request.data["enabled"] is False
-        assert api_request.data["type"] == "nexthop-route"
+        api_request = mock_connection.request.call_args[0][0]
+        for key, value in expected.items():
+            assert api_request.data[key] == value
 
     @pytest.mark.asyncio
     async def test_create_route_invalidates_cache(self, routing_manager, mock_connection):
@@ -205,6 +280,7 @@ class TestRoutingManager:
         api_request = update_call[0][0]
         assert api_request.data["name"] == "New Name"
         assert api_request.data["enabled"] is False
+        mock_connection._invalidate_cache.assert_called()
 
     @pytest.mark.asyncio
     async def test_update_route_network_and_nexthop(self, routing_manager, mock_connection):
@@ -254,18 +330,6 @@ class TestRoutingManager:
         assert result is True
 
     @pytest.mark.asyncio
-    async def test_update_route_invalidates_cache(self, routing_manager, mock_connection):
-        """Test update_route invalidates the cache."""
-        mock_connection.request.side_effect = [
-            [{"_id": "r1", "name": "Test"}],
-            {},
-        ]
-
-        await routing_manager.update_route(route_id="r1", name="Updated")
-
-        mock_connection._invalidate_cache.assert_called()
-
-    @pytest.mark.asyncio
     async def test_update_route_handles_error(self, routing_manager, mock_connection):
         """Test update_route raises on API error."""
         mock_connection.request.side_effect = [
@@ -275,3 +339,55 @@ class TestRoutingManager:
 
         with pytest.raises(Exception, match="API error"):
             await routing_manager.update_route(route_id="r1", name="New")
+
+    @pytest.mark.asyncio
+    async def test_get_active_routes_unwraps_a_v2_table_returned_inside_a_list(self, routing_manager, mock_connection):
+        """The connection layer can return the V2 table object as the only element of a list."""
+        mock_connection.request.side_effect = [
+            [],
+            [
+                {
+                    "truncated": False,
+                    "items": [
+                        {
+                            "destination": "192.168.1.0/24",
+                            "origin": "Kernel",
+                            "type": "unicast",
+                            "nexthops": [{"interface": "net-lan", "in_use": True}],
+                        }
+                    ],
+                }
+            ],
+        ]
+
+        routes = await routing_manager.get_active_routes()
+
+        assert routes == [
+            {
+                "pfx": "192.168.1.0/24",
+                "nh": [{"via": None, "intf": "net-lan"}],
+                "metric": None,
+                "origin": "Kernel",
+                "route_type": "unicast",
+            }
+        ]
+
+    @pytest.mark.asyncio
+    async def test_get_active_routes_lists_no_next_hop_when_none_is_in_use(self, routing_manager, mock_connection):
+        """A standby route is not shown as active through a hop the gateway is not using."""
+        mock_connection.request.side_effect = [
+            [],
+            {
+                "items": [
+                    {
+                        "destination": "0.0.0.0/0",
+                        "distance": 210,
+                        "nexthops": [{"gateway": "203.0.113.2", "interface": "net-wan2", "in_use": False}],
+                    }
+                ]
+            },
+        ]
+
+        routes = await routing_manager.get_active_routes()
+
+        assert routes == [{"pfx": "0.0.0.0/0", "nh": [], "metric": 210}]

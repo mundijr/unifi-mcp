@@ -1,8 +1,8 @@
 # Tool Catalog
 
-The UniFi Protect MCP server exposes 61 tools (including 5 meta-tools), all prefixed with `protect_`. Read-only tools are always available. Mutating tools are controlled by the [permission system](permissions.md).
+The UniFi Protect MCP server exposes 68 tools (including 7 meta-tools), all prefixed with `protect_`. Read-only tools are always available. Mutating tools are controlled by the [permission system](permissions.md).
 
-Standard MCP clients should use `tools/list` for currently registered tools. For compact manifest-backed metadata in lazy/meta-only workflows, call the `protect_tool_index` compatibility meta-tool at runtime, or inspect `src/unifi_protect_mcp/tools_manifest.json`.
+Standard MCP clients should use `tools/list` for currently registered tools. For compact manifest-backed metadata in lazy workflows, call the `protect_tool_index` compatibility meta-tool at runtime, or inspect `src/unifi_protect_mcp/tools_manifest.json`. In `meta_only` mode, the index initially contains only meta-tools; executing a known domain tool lazily registers its module, so later index results can include those loaded tools.
 
 ## Meta-Tools
 
@@ -10,23 +10,26 @@ These are always registered regardless of mode:
 
 - `protect_tool_index` -- Discover tools (names+descriptions by default; use `category`/`search`/`include_schemas` to filter)
 - `protect_execute` -- Execute a tool by name (for lazy/meta_only modes)
-- `protect_batch` -- Execute multiple tools in parallel
+- `protect_batch` -- Run several tools as jobs: writes one at a time in submission order, reads concurrently up to a cap
 - `protect_batch_status` -- Check batch job status
+- `protect_batch_cancel` -- Cancel batch jobs that are still queued
 
 In lazy mode, an additional meta-tool is available:
 
 - `protect_load_tools` -- Load a set of tools by category or name for direct calling
 
-## Cameras (12 tools)
+## Cameras (14 tools)
 
 - `protect_list_cameras` -- List all cameras with name, model, state, recording mode
-- `protect_get_camera` -- Detailed camera info: firmware, IP, MAC, IR/HDR, smart detection, PTZ
+- `protect_get_camera` -- Detailed camera info: firmware, IP, MAC, IR/HDR, smart detection, PTZ. Listed directly in lazy mode so read-only clients can read a camera's MAC.
 - `protect_get_snapshot` -- Fetch JPEG snapshot (base64 or resource reference)
 - `protect_get_camera_streams` -- RTSP/RTSPS stream URLs by channel (High/Medium/Low)
 - `protect_get_camera_analytics` -- Motion and smart detection analytics with timestamps
+- `protect_list_camera_detection_areas` -- List a camera's crossing lines, smart-detect zones and loiter zones with id, name, kind, object types and line direction, read fresh from the NVR
 - `protect_update_camera_settings` -- Update IR, HDR, mic, speaker, status light, motion detection (confirm required)
 - `protect_toggle_recording` -- Enable/disable recording on a camera (confirm required)
 - `protect_toggle_rtsp` -- Enable/disable the RTSP/RTSPS stream on a camera channel (high/medium/low; confirm required)
+- `protect_rename_camera_detection_area` -- Rename one crossing line, smart-detect zone or loiter zone by kind and id; only the name changes, the new name is trimmed and must not match another area of that kind ignoring case, and the result is read back and checked; an edit made in the Protect app between the read and the write is lost without a report (confirm required)
 - `protect_ptz_move` -- Move PTZ camera pan/tilt with normalized speeds (confirm required)
 - `protect_ptz_zoom` -- Zoom PTZ camera with normalized speed (confirm required)
 - `protect_ptz_preset` -- Move PTZ camera to a saved preset position (confirm required)
@@ -43,6 +46,10 @@ In lazy mode, an additional meta-tool is available:
 - `protect_recent_events` -- Get events from the in-memory websocket buffer (fast, no API call)
 - `protect_subscribe_events` -- Get instructions for real-time event subscription via MCP resources
 - `protect_acknowledge_event` -- Mark event as favorite/acknowledged (confirm required)
+
+## Incident Evidence (1 tool)
+
+- `protect_get_incident_evidence` -- Bounded, read-only event evidence for one incident window as a bounded `unifi-incident-evidence-view` by default, or the whole `unifi-incident-evidence` document with `detail="full"`; each camera ID (at most 5) is its own source (see [incident evidence](../../../docs/incident-evidence.md)). Listed directly in lazy mode so read-only clients can call it.
 
 ## Recordings (4 tools)
 
@@ -74,7 +81,7 @@ In lazy mode, an additional meta-tool is available:
 - `protect_create_liveview` -- Validate liveview creation (not supported by uiprotect API)
 - `protect_delete_liveview` -- Validate liveview deletion (not supported by uiprotect API)
 
-## Alarm Manager (9 tools)
+## Alarm Manager (11 tools)
 
 Controls the UniFi Protect Alarm Manager (Protect 6.1+). Requires arm profiles to be configured in the Protect web UI first.
 
@@ -82,13 +89,15 @@ The alarm-rule tools are version-agnostic. `protect_alarm_list_rules` / `protect
 
 - `protect_alarm_list_profiles` -- List all configured arm profiles with id, name, armed state, default flag
 - `protect_alarm_get_status` -- Current armed/disarmed state across all profiles
-- `protect_alarm_arm` -- Arm the system for a given profile (confirm required; defaults to default profile)
-- `protect_alarm_disarm` -- Disarm the system for a given profile (confirm required; defaults to default profile)
+- `protect_alarm_arm` -- Arm a profile (confirm required). Global-mode consoles accept the profile id or name, arm via `POST /api/v2/alarms/profiles/{id}/actions/arm` and verify the result against the controller state; legacy (Local-mode) consoles need the legacy profile id and use `PATCH arm` + `POST arm/enable`. A blank `profile_id` is rejected
+- `protect_alarm_disarm` -- Disarm every active profile, or one `profile_id` (confirm required; a blank value is rejected). Global-mode consoles accept the id or name and use `POST /api/v2/alarms/profiles/{id}/actions/disarm`; legacy consoles disarm system-wide with `POST arm/disable`
 - `protect_alarm_list_rules` -- List alarm rules (normalized: id, title, enabled, triggers, actions, scope, stats), including AI alarms
 - `protect_alarm_get_rule` -- Fetch a single alarm rule by id (normalized)
-- `protect_alarm_create_rule` -- Create an alarm rule using the canonical shape returned by list/get (confirm required)
+- `protect_alarm_get_catalog` -- List the triggers and actions a Global-mode console accepts in rules (trigger_id/action_id, title, category), read from the Alarm Manager manifest. `search` filters by id, title or category; `include_schemas` adds each entry's options_schema and the scope schema
+- `protect_alarm_create_rule` -- Create an alarm rule using the canonical shape returned by list/get (confirm required). Take trigger and action ids from `protect_alarm_get_catalog`; on Global-mode consoles `scope` must be `{mode, data}`
 - `protect_alarm_update_rule` -- Update an alarm rule; pass only changed canonical fields (confirm required)
 - `protect_alarm_delete_rule` -- Delete an alarm rule by v2 UUID or legacy ObjectID (confirm required)
+- `protect_alarm_fire_webhook` -- Fire every alarm whose Webhook trigger has the given id (the rule's own `data.webhook` value, not a catalog `trigger_id`), through the Integration API (confirm required; needs a Protect API key)
 
 ## Known Faces & License Plates (7 tools)
 

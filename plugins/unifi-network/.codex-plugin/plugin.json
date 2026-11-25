@@ -1,6 +1,6 @@
 {
   "name": "unifi-network",
-  "version": "0.27.3",
+  "version": "1.14.5",
   "description": "UniFi Network MCP server \u2014 manage network devices, clients, firewall, VPN, and more",
   "author": {
     "name": "sirkirby",
@@ -17,7 +17,7 @@
     "mcp"
   ],
   "skills": "./skills/",
-  "mcpServers": "./.mcp.json",
+  "mcpServers": "./.mcp.codex.json",
   "interface": {
     "displayName": "UniFi Network",
     "shortDescription": "Manage UniFi Network devices, clients, firewall, VPN, and WiFi",
@@ -35,6 +35,8 @@
       "Show my UniFi Network health",
       "Audit my UniFi firewall rules"
     ],
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png",
     "brandColor": "#006FFF",
     "screenshots": []
   }

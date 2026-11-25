@@ -215,6 +215,28 @@
             ],
             "title": "Interface"
           },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin"
+          },
+          "route_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route Type"
+          },
           "target_subnet": {
             "anyOf": [
               {
@@ -388,6 +410,17 @@
             ],
             "title": "Channels"
           },
+          "firmware_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Firmware Version"
+          },
           "hdr_mode": {
             "anyOf": [
               {
@@ -442,6 +475,17 @@
               }
             ],
             "title": "Is Motion Detected"
+          },
+          "is_ptz": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Ptz"
           },
           "is_recording": {
             "anyOf": [
@@ -530,6 +574,20 @@
               }
             ],
             "title": "Name"
+          },
+          "smart_detect_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Smart Detect Types"
           },
           "speaker_volume": {
             "anyOf": [
@@ -662,6 +720,18 @@
             ],
             "title": "Hostname"
           },
+          "integration_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Public Integration inventory UUID, not a legacy resource ID. These IDs are scoped to the Integration inventory tool family \u2014 do not pass them to legacy resource tools.",
+            "title": "Integration Id"
+          },
           "ip": {
             "anyOf": [
               {
@@ -674,12 +744,26 @@
             "title": "Ip"
           },
           "is_guest": {
-            "title": "Is Guest",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Guest"
           },
           "is_wired": {
-            "title": "Is Wired",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Wired"
           },
           "last_seen": {
             "anyOf": [
@@ -724,6 +808,17 @@
               }
             ],
             "title": "Note"
+          },
+          "source_api": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Api"
           },
           "status": {
             "title": "Status",
@@ -815,6 +910,42 @@
             "title": "Safe Search",
             "type": "array"
           },
+          "schedule_date_end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule Date End"
+          },
+          "schedule_date_start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule Date Start"
+          },
+          "schedule_days": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule Days"
+          },
           "schedule_mode": {
             "anyOf": [
               {
@@ -825,6 +956,39 @@
               }
             ],
             "title": "Schedule Mode"
+          },
+          "schedule_time_all_day": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule Time All Day"
+          },
+          "schedule_time_end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule Time End"
+          },
+          "schedule_time_start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule Time Start"
           }
         },
         "title": "ContentFilterModel",
@@ -857,17 +1021,25 @@
             "type": "string"
           },
           "password": {
+            "default": "",
             "title": "Password",
             "type": "string"
           },
           "product_kinds": {
             "items": {
+              "enum": [
+                "network",
+                "protect",
+                "access",
+                "innerspace"
+              ],
               "type": "string"
             },
             "title": "Product Kinds",
             "type": "array"
           },
           "username": {
+            "default": "",
             "title": "Username",
             "type": "string"
           },
@@ -880,8 +1052,6 @@
         "required": [
           "name",
           "base_url",
-          "username",
-          "password",
           "product_kinds"
         ],
         "title": "ControllerIn",
@@ -999,6 +1169,12 @@
             "anyOf": [
               {
                 "items": {
+                  "enum": [
+                    "network",
+                    "protect",
+                    "access",
+                    "innerspace"
+                  ],
                   "type": "string"
                 },
                 "type": "array"
@@ -1128,6 +1304,35 @@
           }
         },
         "title": "CredentialModel",
+        "type": "object"
+      },
+      "CustomServiceModel": {
+        "additionalProperties": true,
+        "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "title": "CustomServiceModel",
         "type": "object"
       },
       "Detail_AclRuleModel_": {
@@ -1430,6 +1635,31 @@
         "title": "Detail[FirewallGroupModel]",
         "type": "object"
       },
+      "Detail_FirewallPolicyOrderModel_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/FirewallPolicyOrderModel"
+          },
+          "render_hint": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Render Hint"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "Detail[FirewallPolicyOrderModel]",
+        "type": "object"
+      },
       "Detail_FirewallPolicyOrderingModel_": {
         "additionalProperties": true,
         "properties": {
@@ -1503,6 +1733,56 @@
           "data"
         ],
         "title": "Detail[GatewaySettingsModel]",
+        "type": "object"
+      },
+      "Detail_MdnsSettingsModel_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/MdnsSettingsModel"
+          },
+          "render_hint": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Render Hint"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "Detail[MdnsSettingsModel]",
+        "type": "object"
+      },
+      "Detail_NatRuleModel_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/NatRuleModel"
+          },
+          "render_hint": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Render Hint"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "Detail[NatRuleModel]",
         "type": "object"
       },
       "Detail_NetworkModel_": {
@@ -1653,6 +1933,156 @@
           "data"
         ],
         "title": "Detail[RouteModel]",
+        "type": "object"
+      },
+      "Detail_SiteManagerHostModel_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SiteManagerHostModel"
+          },
+          "render_hint": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Render Hint"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "Detail[SiteManagerHostModel]",
+        "type": "object"
+      },
+      "Detail_SiteManagerSdwanConfigModel_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SiteManagerSdwanConfigModel"
+          },
+          "render_hint": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Render Hint"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "Detail[SiteManagerSdwanConfigModel]",
+        "type": "object"
+      },
+      "Detail_SiteManagerSdwanConfigStatusModel_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SiteManagerSdwanConfigStatusModel"
+          },
+          "render_hint": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Render Hint"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "Detail[SiteManagerSdwanConfigStatusModel]",
+        "type": "object"
+      },
+      "Detail_TeleportSettingsModel_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/TeleportSettingsModel"
+          },
+          "render_hint": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Render Hint"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "Detail[TeleportSettingsModel]",
+        "type": "object"
+      },
+      "Detail_ThreatManagementSettingsModel_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ThreatManagementSettingsModel"
+          },
+          "render_hint": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Render Hint"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "Detail[ThreatManagementSettingsModel]",
+        "type": "object"
+      },
+      "Detail_ThreatPostureModel_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ThreatPostureModel"
+          },
+          "render_hint": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Render Hint"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "Detail[ThreatPostureModel]",
         "type": "object"
       },
       "Detail_TrafficFlowStatisticsModel_": {
@@ -1855,6 +2285,33 @@
         "title": "Detail[WlanModel]",
         "type": "object"
       },
+      "Detail_dict_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "additionalProperties": true,
+            "title": "Data",
+            "type": "object"
+          },
+          "render_hint": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Render Hint"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "Detail[dict]",
+        "type": "object"
+      },
       "DetectionSearchLabelsModel": {
         "additionalProperties": true,
         "properties": {
@@ -1928,6 +2385,29 @@
       "DeviceModel": {
         "additionalProperties": true,
         "properties": {
+          "general_temperature": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "General Temperature"
+          },
+          "integration_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Public Integration inventory UUID, not a legacy resource ID. These IDs are scoped to the Integration inventory tool family \u2014 do not pass them to legacy resource tools.",
+            "title": "Integration Id"
+          },
           "ip": {
             "anyOf": [
               {
@@ -1981,6 +2461,17 @@
             ],
             "title": "Ports"
           },
+          "source_api": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Api"
+          },
           "state": {
             "anyOf": [
               {
@@ -1991,6 +2482,24 @@
               }
             ],
             "title": "State"
+          },
+          "system_stats": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Stats"
+          },
+          "temperatures": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temperatures"
           },
           "type": {
             "anyOf": [
@@ -2013,6 +2522,15 @@
               }
             ],
             "title": "Uptime"
+          },
+          "uptime_stats": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uptime Stats"
           },
           "version": {
             "anyOf": [
@@ -2647,6 +3165,27 @@
         "title": "FirewallGroupModel",
         "type": "object"
       },
+      "FirewallPolicyOrderModel": {
+        "additionalProperties": true,
+        "properties": {
+          "after_predefined_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "After Predefined Ids",
+            "type": "array"
+          },
+          "before_predefined_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Before Predefined Ids",
+            "type": "array"
+          }
+        },
+        "title": "FirewallPolicyOrderModel",
+        "type": "object"
+      },
       "FirewallPolicyOrderingModel": {
         "additionalProperties": true,
         "properties": {
@@ -2699,6 +3238,17 @@
               }
             ],
             "title": "Create Allow Respond"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
           },
           "destination": {
             "anyOf": [
@@ -2914,6 +3464,17 @@
               }
             ],
             "title": "Dns Verification"
+          },
+          "echo_server": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Echo Server"
           },
           "ftp_module": {
             "anyOf": [
@@ -3324,6 +3885,97 @@
           }
         },
         "title": "GatewaySettingsModel",
+        "type": "object"
+      },
+      "GatewaySignatureModel": {
+        "additionalProperties": true,
+        "properties": {
+          "device_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Legacy Network device ID, not an Integration API UUID; null if unknown.",
+            "title": "Device Id"
+          },
+          "is_activating": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Activation state; null if unknown.",
+            "title": "Is Activating"
+          },
+          "mac_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Gateway MAC address; null if unknown.",
+            "title": "Mac Address"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Gateway display name; null if unknown.",
+            "title": "Name"
+          },
+          "rule_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Signature rule count; null if unknown.",
+            "title": "Rule Count"
+          },
+          "signature_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Controller signature type; null if unknown.",
+            "title": "Signature Type"
+          },
+          "update_time": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Signature update time in Unix milliseconds; null if unknown.",
+            "title": "Update Time"
+          }
+        },
+        "title": "GatewaySignatureModel",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -4037,6 +4689,279 @@
         "title": "LegacyFirewallRuleModel",
         "type": "object"
       },
+      "MdnsSettingsModel": {
+        "additionalProperties": true,
+        "properties": {
+          "custom_services": {
+            "items": {
+              "$ref": "#/components/schemas/CustomServiceModel"
+            },
+            "title": "Custom Services",
+            "type": "array"
+          },
+          "enabled_for": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled For"
+          },
+          "enabled_for_network_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Enabled For Network Ids",
+            "type": "array"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
+          },
+          "predefined_services": {
+            "items": {
+              "$ref": "#/components/schemas/PredefinedServiceModel"
+            },
+            "title": "Predefined Services",
+            "type": "array"
+          },
+          "site_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Site Id"
+          }
+        },
+        "title": "MdnsSettingsModel",
+        "type": "object"
+      },
+      "NatRuleModel": {
+        "additionalProperties": true,
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "destination_filter": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Destination Filter"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "exclude": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exclude"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "in_interface": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "In Interface"
+          },
+          "ip_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ip Address"
+          },
+          "ip_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ip Version"
+          },
+          "is_predefined": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Predefined"
+          },
+          "logging": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Logging"
+          },
+          "out_interface": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Out Interface"
+          },
+          "port": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Port"
+          },
+          "pppoe_use_base_interface": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pppoe Use Base Interface"
+          },
+          "protocol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Protocol"
+          },
+          "rule_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule Index"
+          },
+          "setting_preference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Setting Preference"
+          },
+          "source_filter": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Filter"
+          },
+          "type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Type"
+          }
+        },
+        "title": "NatRuleModel",
+        "type": "object"
+      },
       "NetworkModel": {
         "additionalProperties": true,
         "properties": {
@@ -4127,6 +5052,28 @@
               }
             ],
             "title": "Dhcpd Dns 2"
+          },
+          "dhcpd_dns_3": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dhcpd Dns 3"
+          },
+          "dhcpd_dns_4": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dhcpd Dns 4"
           },
           "dhcpd_dns_enabled": {
             "anyOf": [
@@ -4315,6 +5262,50 @@
             ],
             "title": "Dhcpdv6 Allow Slaac"
           },
+          "dhcpdv6_dns_1": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dhcpdv6 Dns 1"
+          },
+          "dhcpdv6_dns_2": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dhcpdv6 Dns 2"
+          },
+          "dhcpdv6_dns_3": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dhcpdv6 Dns 3"
+          },
+          "dhcpdv6_dns_4": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dhcpdv6 Dns 4"
+          },
           "dhcpdv6_dns_auto": {
             "anyOf": [
               {
@@ -4393,8 +5384,27 @@
             "title": "Domain Name"
           },
           "enabled": {
-            "title": "Enabled",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "firewall_zone_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "V2 firewall-zone ID. These IDs are scoped to the V2 firewall/network tool family; do not pass Integration API firewall-zone UUIDs.",
+            "title": "Firewall Zone Id"
           },
           "id": {
             "anyOf": [
@@ -4457,6 +5467,18 @@
               }
             ],
             "title": "Igmp Snooping"
+          },
+          "integration_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Public Integration inventory UUID, not a legacy resource ID. These IDs are scoped to the Integration inventory tool family \u2014 do not pass them to legacy resource tools.",
+            "title": "Integration Id"
           },
           "internet_access_enabled": {
             "anyOf": [
@@ -4626,6 +5648,17 @@
             ],
             "title": "Ipv6 Setting Preference"
           },
+          "ipv6_subnet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ipv6 Subnet"
+          },
           "ipv6_wan_delegation_type": {
             "anyOf": [
               {
@@ -4693,6 +5726,28 @@
             ],
             "title": "Purpose"
           },
+          "report_wan_event": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Report Wan Event"
+          },
+          "source_api": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Api"
+          },
           "subnet": {
             "anyOf": [
               {
@@ -4758,6 +5813,28 @@
               }
             ],
             "title": "Wan Dhcpv6 Pd Size Auto"
+          },
+          "wan_dns1": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wan Dns1"
+          },
+          "wan_dns2": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wan Dns2"
           },
           "wan_dns_preference": {
             "anyOf": [
@@ -4855,6 +5932,18 @@
               }
             ],
             "title": "Wan Networkgroup"
+          },
+          "wan_sla": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Controller WAN-SLA configuration ID for this uplink.",
+            "title": "Wan Sla"
           },
           "wan_smartq_enabled": {
             "anyOf": [
@@ -5946,6 +7035,46 @@
         "title": "Page[LegacyFirewallRuleModel]",
         "type": "object"
       },
+      "Page_NatRuleModel_": {
+        "additionalProperties": true,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/NatRuleModel"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "render_hint": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Render Hint"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Page[NatRuleModel]",
+        "type": "object"
+      },
       "Page_NetworkModel_": {
         "additionalProperties": true,
         "properties": {
@@ -6224,6 +7353,166 @@
           "items"
         ],
         "title": "Page[RouteModel]",
+        "type": "object"
+      },
+      "Page_SiteManagerHostDevicesModel_": {
+        "additionalProperties": true,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SiteManagerHostDevicesModel"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "render_hint": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Render Hint"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Page[SiteManagerHostDevicesModel]",
+        "type": "object"
+      },
+      "Page_SiteManagerHostModel_": {
+        "additionalProperties": true,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SiteManagerHostModel"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "render_hint": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Render Hint"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Page[SiteManagerHostModel]",
+        "type": "object"
+      },
+      "Page_SiteManagerSdwanConfigSummaryModel_": {
+        "additionalProperties": true,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SiteManagerSdwanConfigSummaryModel"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "render_hint": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Render Hint"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Page[SiteManagerSdwanConfigSummaryModel]",
+        "type": "object"
+      },
+      "Page_SiteManagerSiteModel_": {
+        "additionalProperties": true,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SiteManagerSiteModel"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "render_hint": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Render Hint"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "Page[SiteManagerSiteModel]",
         "type": "object"
       },
       "Page_SmartDetectionModel_": {
@@ -6589,6 +7878,17 @@
       "PortForwardModel": {
         "additionalProperties": true,
         "properties": {
+          "destination_ip": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Destination Ip"
+          },
           "dst_port": {
             "anyOf": [
               {
@@ -6772,6 +8072,72 @@
             ],
             "title": "Poe Mode"
           },
+          "stormctrl_bcast_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stormctrl Bcast Enabled"
+          },
+          "stormctrl_bcast_rate": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stormctrl Bcast Rate"
+          },
+          "stormctrl_mcast_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stormctrl Mcast Enabled"
+          },
+          "stormctrl_mcast_rate": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stormctrl Mcast Rate"
+          },
+          "stormctrl_ucast_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stormctrl Ucast Enabled"
+          },
+          "stormctrl_ucast_rate": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stormctrl Ucast Rate"
+          },
           "stp_bpdu_guard_enabled": {
             "anyOf": [
               {
@@ -6847,6 +8213,24 @@
           }
         },
         "title": "PortProfileModel",
+        "type": "object"
+      },
+      "PredefinedServiceModel": {
+        "additionalProperties": true,
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          }
+        },
+        "title": "PredefinedServiceModel",
         "type": "object"
       },
       "QosRuleModel": {
@@ -7125,6 +8509,1525 @@
         "title": "SettingsBody",
         "type": "object"
       },
+      "SiteManagerActionIn": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "additionalProperties": true,
+            "title": "Args",
+            "type": "object"
+          }
+        },
+        "title": "SiteManagerActionIn",
+        "type": "object"
+      },
+      "SiteManagerConnectionCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "site_manager_api_key": {
+            "format": "password",
+            "title": "Site Manager Api Key",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "name",
+          "site_manager_api_key"
+        ],
+        "title": "SiteManagerConnectionCreate",
+        "type": "object"
+      },
+      "SiteManagerConnectionOut": {
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "key_configured": {
+            "title": "Key Configured",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "key_configured",
+          "revision",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "SiteManagerConnectionOut",
+        "type": "object"
+      },
+      "SiteManagerConnectionPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "site_manager_api_key": {
+            "format": "password",
+            "title": "Site Manager Api Key",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "title": "SiteManagerConnectionPatch",
+        "type": "object"
+      },
+      "SiteManagerHostApplicationModel": {
+        "additionalProperties": true,
+        "properties": {
+          "is_configured": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether initial setup is complete",
+            "title": "Is Configured"
+          },
+          "is_installed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the application is installed",
+            "title": "Is Installed"
+          },
+          "is_running": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the application is running",
+            "title": "Is Running"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Application name, such as network or protect",
+            "title": "Name"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Lifecycle state reported by the console",
+            "title": "State"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Status reported by the application",
+            "title": "Status"
+          },
+          "type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Application type",
+            "title": "Type"
+          },
+          "update_available": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Version available as an update, if any",
+            "title": "Update Available"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Installed version",
+            "title": "Version"
+          }
+        },
+        "title": "SiteManagerHostApplicationModel",
+        "type": "object"
+      },
+      "SiteManagerHostDevicesModel": {
+        "additionalProperties": true,
+        "properties": {
+          "devices": {
+            "description": "Devices managed by the host",
+            "items": {
+              "$ref": "#/components/schemas/SiteManagerManagedDeviceModel"
+            },
+            "title": "Devices",
+            "type": "array"
+          },
+          "host_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Site Manager host id",
+            "title": "Host Id"
+          },
+          "host_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Host name",
+            "title": "Host Name"
+          },
+          "updated_at": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the host last reported its devices",
+            "title": "Updated At"
+          }
+        },
+        "title": "SiteManagerHostDevicesModel",
+        "type": "object"
+      },
+      "SiteManagerHostModel": {
+        "additionalProperties": true,
+        "properties": {
+          "applications": {
+            "description": "Applications on the host",
+            "items": {
+              "$ref": "#/components/schemas/SiteManagerHostApplicationModel"
+            },
+            "title": "Applications",
+            "type": "array"
+          },
+          "firmware_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Hardware firmware version",
+            "title": "Firmware Version"
+          },
+          "hardware_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Hardware id",
+            "title": "Hardware Id"
+          },
+          "hostname": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Console hostname",
+            "title": "Hostname"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Site Manager host id",
+            "title": "Id"
+          },
+          "ip_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Public IP address",
+            "title": "Ip Address"
+          },
+          "is_blocked": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the host is blocked",
+            "title": "Is Blocked"
+          },
+          "last_connection_state_change": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the host last connected or disconnected",
+            "title": "Last Connection State Change"
+          },
+          "latest_backup_time": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the latest cloud backup was taken",
+            "title": "Latest Backup Time"
+          },
+          "mac": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Console MAC address",
+            "title": "Mac"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Hardware model name",
+            "title": "Model"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Console name",
+            "title": "Name"
+          },
+          "os_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "UniFi OS or server version",
+            "title": "Os Version"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the API key's account owns this host",
+            "title": "Owner"
+          },
+          "registration_time": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the host was registered",
+            "title": "Registration Time"
+          },
+          "release_channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Update release channel",
+            "title": "Release Channel"
+          },
+          "reported_state": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Full state reported by the host; present only when requested",
+            "title": "Reported State"
+          },
+          "shortname": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Hardware short name, such as UDMPROSE",
+            "title": "Shortname"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Connection state, such as connected",
+            "title": "State"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Console timezone",
+            "title": "Timezone"
+          },
+          "type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Host type, such as console or network-server",
+            "title": "Type"
+          }
+        },
+        "title": "SiteManagerHostModel",
+        "type": "object"
+      },
+      "SiteManagerIspMetricPeriodModel": {
+        "additionalProperties": true,
+        "properties": {
+          "avg_latency_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Average latency in milliseconds",
+            "title": "Avg Latency Ms"
+          },
+          "download_kbps": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Download throughput in kbps",
+            "title": "Download Kbps"
+          },
+          "downtime": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Downtime within the interval as reported",
+            "title": "Downtime"
+          },
+          "isp_asn": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "ISP autonomous system number",
+            "title": "Isp Asn"
+          },
+          "isp_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "ISP name",
+            "title": "Isp Name"
+          },
+          "max_latency_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Maximum latency in milliseconds",
+            "title": "Max Latency Ms"
+          },
+          "packet_loss": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Packet loss as reported by the API",
+            "title": "Packet Loss"
+          },
+          "time": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Start of the interval",
+            "title": "Time"
+          },
+          "upload_kbps": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Upload throughput in kbps",
+            "title": "Upload Kbps"
+          },
+          "uptime": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Uptime within the interval as reported",
+            "title": "Uptime"
+          }
+        },
+        "title": "SiteManagerIspMetricPeriodModel",
+        "type": "object"
+      },
+      "SiteManagerIspMetricSeriesModel": {
+        "additionalProperties": true,
+        "properties": {
+          "host_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Site Manager host id",
+            "title": "Host Id"
+          },
+          "metric_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Interval of the series: 5m or 1h",
+            "title": "Metric Type"
+          },
+          "periods": {
+            "description": "Most recent periods, oldest first",
+            "items": {
+              "$ref": "#/components/schemas/SiteManagerIspMetricPeriodModel"
+            },
+            "title": "Periods",
+            "type": "array"
+          },
+          "periods_truncated": {
+            "description": "Whether older periods were left out of periods",
+            "title": "Periods Truncated",
+            "type": "boolean"
+          },
+          "site_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Site Manager site id",
+            "title": "Site Id"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/SiteManagerIspMetricSummaryModel",
+            "description": "Aggregates over the window"
+          }
+        },
+        "title": "SiteManagerIspMetricSeriesModel",
+        "type": "object"
+      },
+      "SiteManagerIspMetricSummaryModel": {
+        "additionalProperties": true,
+        "properties": {
+          "avg_download_kbps": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mean download throughput in kbps",
+            "title": "Avg Download Kbps"
+          },
+          "avg_latency_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mean of the periods' average latency",
+            "title": "Avg Latency Ms"
+          },
+          "avg_packet_loss": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mean packet loss",
+            "title": "Avg Packet Loss"
+          },
+          "avg_upload_kbps": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mean upload throughput in kbps",
+            "title": "Avg Upload Kbps"
+          },
+          "first_time": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Time of the earliest period",
+            "title": "First Time"
+          },
+          "last_time": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Time of the latest period",
+            "title": "Last Time"
+          },
+          "max_latency_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Highest latency in the window",
+            "title": "Max Latency Ms"
+          },
+          "period_count": {
+            "description": "Number of periods in the window",
+            "title": "Period Count",
+            "type": "integer"
+          },
+          "periods_with_downtime": {
+            "description": "Number of periods reporting any downtime",
+            "title": "Periods With Downtime",
+            "type": "integer"
+          },
+          "total_downtime": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sum of reported downtime",
+            "title": "Total Downtime"
+          }
+        },
+        "title": "SiteManagerIspMetricSummaryModel",
+        "type": "object"
+      },
+      "SiteManagerIspMetricsModel": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SiteManagerIspMetricSeriesModel"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "title": "SiteManagerIspMetricsModel",
+        "type": "object"
+      },
+      "SiteManagerIspMetricsQueryResultModel": {
+        "additionalProperties": true,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SiteManagerIspMetricSeriesModel"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "partial": {
+            "title": "Partial",
+            "type": "boolean"
+          }
+        },
+        "title": "SiteManagerIspMetricsQueryResultModel",
+        "type": "object"
+      },
+      "SiteManagerManagedDeviceModel": {
+        "additionalProperties": true,
+        "properties": {
+          "adoption_time": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the device was adopted",
+            "title": "Adoption Time"
+          },
+          "firmware_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Firmware status, such as upToDate",
+            "title": "Firmware Status"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Site Manager device id",
+            "title": "Id"
+          },
+          "ip": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Device IP address",
+            "title": "Ip"
+          },
+          "is_console": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the device is the host console itself",
+            "title": "Is Console"
+          },
+          "is_managed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the device is managed by the host",
+            "title": "Is Managed"
+          },
+          "mac": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Device MAC address",
+            "title": "Mac"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Device model",
+            "title": "Model"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Device name",
+            "title": "Name"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Operator note on the device",
+            "title": "Note"
+          },
+          "product_line": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Product line, such as network or protect",
+            "title": "Product Line"
+          },
+          "shortname": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Device short name",
+            "title": "Shortname"
+          },
+          "startup_time": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the device last started",
+            "title": "Startup Time"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Connection status",
+            "title": "Status"
+          },
+          "update_available": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Firmware version available as an update",
+            "title": "Update Available"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Firmware version",
+            "title": "Version"
+          }
+        },
+        "title": "SiteManagerManagedDeviceModel",
+        "type": "object"
+      },
+      "SiteManagerMetricsQueryInput": {
+        "additionalProperties": false,
+        "description": "Strict body for the read-only ISP metrics query.",
+        "properties": {
+          "metric_type": {
+            "default": "1h",
+            "enum": [
+              "5m",
+              "1h"
+            ],
+            "title": "Metric Type",
+            "type": "string"
+          },
+          "period_limit": {
+            "default": 12,
+            "maximum": 720.0,
+            "minimum": 0.0,
+            "title": "Period Limit",
+            "type": "integer"
+          },
+          "sites": {
+            "items": {
+              "$ref": "#/components/schemas/SiteManagerMetricsSiteInput"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Sites",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sites"
+        ],
+        "title": "SiteManagerMetricsQueryInput",
+        "type": "object"
+      },
+      "SiteManagerMetricsSiteInput": {
+        "additionalProperties": false,
+        "description": "Closed per-site query input; either timestamp may be supplied independently.",
+        "properties": {
+          "begin_timestamp": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Begin Timestamp"
+          },
+          "end_timestamp": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Timestamp"
+          },
+          "host_id": {
+            "title": "Host Id",
+            "type": "string"
+          },
+          "site_id": {
+            "title": "Site Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host_id",
+          "site_id"
+        ],
+        "title": "SiteManagerMetricsSiteInput",
+        "type": "object"
+      },
+      "SiteManagerProbeOut": {
+        "properties": {
+          "checked_at": {
+            "title": "Checked At",
+            "type": "string"
+          },
+          "error_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Kind"
+          },
+          "latency_ms": {
+            "title": "Latency Ms",
+            "type": "integer"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "latency_ms",
+          "error_kind",
+          "checked_at"
+        ],
+        "title": "SiteManagerProbeOut",
+        "type": "object"
+      },
+      "SiteManagerSdwanConfigModel": {
+        "additionalProperties": true,
+        "properties": {
+          "hubs": {
+            "description": "Hub members",
+            "items": {},
+            "title": "Hubs",
+            "type": "array"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "SD-WAN configuration id",
+            "title": "Id"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Configuration name",
+            "title": "Name"
+          },
+          "settings": {
+            "description": "Configuration settings",
+            "title": "Settings"
+          },
+          "spokes": {
+            "description": "Spoke members",
+            "items": {},
+            "title": "Spokes",
+            "type": "array"
+          },
+          "type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Topology type",
+            "title": "Type"
+          },
+          "variant": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Topology variant",
+            "title": "Variant"
+          }
+        },
+        "title": "SiteManagerSdwanConfigModel",
+        "type": "object"
+      },
+      "SiteManagerSdwanConfigStatusModel": {
+        "additionalProperties": true,
+        "properties": {
+          "errors": {
+            "description": "Configuration-level errors",
+            "items": {},
+            "title": "Errors",
+            "type": "array"
+          },
+          "fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Fingerprint of the generated configuration",
+            "title": "Fingerprint"
+          },
+          "generate_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Status of configuration generation",
+            "title": "Generate Status"
+          },
+          "hubs": {
+            "description": "Per-hub status",
+            "items": {},
+            "title": "Hubs",
+            "type": "array"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "SD-WAN configuration id",
+            "title": "Id"
+          },
+          "last_generated_at": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the configuration was generated",
+            "title": "Last Generated At"
+          },
+          "spokes": {
+            "description": "Per-spoke status",
+            "items": {},
+            "title": "Spokes",
+            "type": "array"
+          },
+          "updated_at": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the status was last updated",
+            "title": "Updated At"
+          },
+          "warnings": {
+            "description": "Configuration-level warnings",
+            "items": {},
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "title": "SiteManagerSdwanConfigStatusModel",
+        "type": "object"
+      },
+      "SiteManagerSdwanConfigSummaryModel": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "SD-WAN configuration id",
+            "title": "Id"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Configuration name",
+            "title": "Name"
+          },
+          "type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Topology type",
+            "title": "Type"
+          }
+        },
+        "title": "SiteManagerSdwanConfigSummaryModel",
+        "type": "object"
+      },
+      "SiteManagerSiteModel": {
+        "additionalProperties": true,
+        "properties": {
+          "counts": {
+            "description": "Device, client and configuration counts",
+            "title": "Counts"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Site display name",
+            "title": "Description"
+          },
+          "gateway": {
+            "description": "Gateway model and threat-inspection state",
+            "title": "Gateway"
+          },
+          "gateway_mac": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "MAC address of the site's gateway",
+            "title": "Gateway Mac"
+          },
+          "host_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Site Manager id of the host running the site",
+            "title": "Host Id"
+          },
+          "internet_issues": {
+            "description": "Recent internet issue intervals, most recent API order",
+            "items": {},
+            "title": "Internet Issues",
+            "type": "array"
+          },
+          "is_owner": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the API key's account owns the site",
+            "title": "Is Owner"
+          },
+          "isp": {
+            "description": "ISP name and organization",
+            "title": "Isp"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Site name key",
+            "title": "Name"
+          },
+          "permission": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The account's permission on the site",
+            "title": "Permission"
+          },
+          "site_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Site Manager site id",
+            "title": "Site Id"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Site timezone",
+            "title": "Timezone"
+          },
+          "wan_uptime_percent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "WAN uptime percentage",
+            "title": "Wan Uptime Percent"
+          }
+        },
+        "title": "SiteManagerSiteModel",
+        "type": "object"
+      },
       "SmartDetectionModel": {
         "additionalProperties": true,
         "properties": {
@@ -7293,6 +10196,282 @@
         "title": "SmartDetectionModel",
         "type": "object"
       },
+      "TeleportSettingsModel": {
+        "additionalProperties": true,
+        "properties": {
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "site_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Site Id"
+          },
+          "subnet_cidr": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subnet Cidr"
+          }
+        },
+        "title": "TeleportSettingsModel",
+        "type": "object"
+      },
+      "ThreatManagementSettingsModel": {
+        "additionalProperties": true,
+        "properties": {
+          "advanced_filtering_preference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Advanced filtering preference; null when missing or malformed.",
+            "title": "Advanced Filtering Preference"
+          },
+          "device_fingerprinting_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Device fingerprinting enabled state (strict boolean, null if missing/malformed).",
+            "title": "Device Fingerprinting Enabled"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Normalized enabled state: true for known active modes, false for disabled, null for unknown/missing.",
+            "title": "Enabled"
+          },
+          "enabled_categories": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Enabled threat category codes (null when absent from controller).",
+            "title": "Enabled Categories"
+          },
+          "enabled_networks": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Protected network IDs (null when absent from controller).",
+            "title": "Enabled Networks"
+          },
+          "ips_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Raw IPS operation mode string from controller (e.g. 'disabled', 'ids', 'ips', 'ipsInline').",
+            "title": "Ips Mode"
+          },
+          "traffic_identification_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Traffic identification (DPI) enabled state (strict boolean, null if missing/malformed).",
+            "title": "Traffic Identification Enabled"
+          }
+        },
+        "title": "ThreatManagementSettingsModel",
+        "type": "object"
+      },
+      "ThreatPostureModel": {
+        "additionalProperties": true,
+        "properties": {
+          "enterprise": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Enterprise status; null if unknown.",
+            "title": "Enterprise"
+          },
+          "gateway_signatures": {
+            "description": "Allowlisted per-gateway signature status.",
+            "items": {
+              "$ref": "#/components/schemas/GatewaySignatureModel"
+            },
+            "title": "Gateway Signatures",
+            "type": "array"
+          },
+          "has_subscription": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Subscription status; null if unknown.",
+            "title": "Has Subscription"
+          },
+          "ips_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "IPS enabled state; null if unknown.",
+            "title": "Ips Enabled"
+          },
+          "is_activating": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Activation state; null if unknown.",
+            "title": "Is Activating"
+          },
+          "period": {
+            "description": "HOUR, DAY, WEEK, or MONTH.",
+            "title": "Period",
+            "type": "string"
+          },
+          "scanned_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Scanned bytes during the period; null if unknown.",
+            "title": "Scanned Bytes"
+          },
+          "signature_capacity": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Signature capacity; null if unknown.",
+            "title": "Signature Capacity"
+          },
+          "signatures": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Signature count; null if unknown.",
+            "title": "Signatures"
+          },
+          "threats": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Threat count during the period; null if unknown.",
+            "title": "Threats"
+          },
+          "updated_timestamp": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Summary update time in Unix milliseconds; null if unknown.",
+            "title": "Updated Timestamp"
+          }
+        },
+        "title": "ThreatPostureModel",
+        "type": "object"
+      },
       "TrafficFlowEndpointModel": {
         "additionalProperties": true,
         "properties": {
@@ -7346,6 +10525,17 @@
               }
             ],
             "title": "Network Name"
+          },
+          "port": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Port"
           },
           "zone_name": {
             "anyOf": [
@@ -7598,6 +10788,7 @@
                 "type": "null"
               }
             ],
+            "description": "Low V2 traffic-flow application ID. Scoped to the V2 traffic-flow tool family; do not pass it to Integration API DPI tools.",
             "title": "Application Id"
           },
           "application_name": {
@@ -7631,6 +10822,7 @@
                 "type": "null"
               }
             ],
+            "description": "V2 traffic-flow category ID used for one-way name annotation. Scoped to the V2 traffic-flow tool family; do not pass it to Integration API DPI tools.",
             "title": "Category Id"
           },
           "category_name": {
@@ -8198,6 +11390,28 @@
             ],
             "title": "Allowed Subnets"
           },
+          "alternate_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alternate Address"
+          },
+          "alternate_address_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alternate Address Enabled"
+          },
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
@@ -8312,8 +11526,15 @@
             "title": "Dtim Ng"
           },
           "enabled": {
-            "title": "Enabled",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
           },
           "fast_roaming_enabled": {
             "anyOf": [
@@ -8380,6 +11601,18 @@
               }
             ],
             "title": "Id"
+          },
+          "integration_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Public Integration inventory UUID, not a legacy resource ID. These IDs are scoped to the Integration inventory tool family \u2014 do not pass them to legacy resource tools.",
+            "title": "Integration Id"
           },
           "l2_isolation": {
             "anyOf": [
@@ -8593,6 +11826,20 @@
             ],
             "title": "Rrm Enabled"
           },
+          "schedule": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule"
+          },
           "schedule_enabled": {
             "anyOf": [
               {
@@ -8603,6 +11850,31 @@
               }
             ],
             "title": "Schedule Enabled"
+          },
+          "schedule_reversed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule Reversed"
+          },
+          "schedule_with_duration": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/WlanScheduleWindowModel"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule With Duration"
           },
           "security": {
             "anyOf": [
@@ -8625,6 +11897,17 @@
               }
             ],
             "title": "Setting Preference"
+          },
+          "source_api": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Api"
           },
           "uapsd_enabled": {
             "anyOf": [
@@ -8706,6 +11989,43 @@
         },
         "title": "WlanModel",
         "type": "object"
+      },
+      "WlanScheduleWindowModel": {
+        "additionalProperties": true,
+        "properties": {
+          "duration_minutes": {
+            "title": "Duration Minutes",
+            "type": "integer"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "start_days_of_week": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Start Days Of Week",
+            "type": "array"
+          },
+          "start_hour": {
+            "title": "Start Hour",
+            "type": "integer"
+          },
+          "start_minute": {
+            "title": "Start Minute",
+            "type": "integer"
+          }
+        },
+        "title": "WlanScheduleWindowModel",
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -8724,7 +12044,7 @@
   "paths": {
     "/v1/actions/{tool_name}": {
       "post": {
-        "description": "Read actions execute immediately. Mutations with `confirm=false` validate the request and return a non-mutating preview with `requires_confirmation=true`; no mutation manager is invoked. Send the same request with `confirm=true` to execute it. Capability and argument checks apply to both paths.",
+        "description": "Read actions execute immediately. Mutations with `confirm=false` validate the request and return a non-mutating partial request preview with `requires_confirmation=true`; no mutation manager is invoked. It does not show freshly merged controller state. Send the same request with `confirm=true` to execute it; Manager-level validation runs during execution. Capability and argument checks apply to both paths.",
         "operationId": "post_action_v1_actions__tool_name__post",
         "parameters": [
           {
@@ -8792,6 +12112,22 @@
                 }
               ],
               "title": "Controller"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sitemanager_connection",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sitemanager Connection"
             }
           },
           {
@@ -9528,6 +12864,742 @@
         "summary": "Put Settings"
       }
     },
+    "/v1/sitemanager/actions/{tool_name}": {
+      "post": {
+        "description": "A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family \u2014 do not pass them to other resource tools.",
+        "operationId": "post_sitemanager_action_v1_sitemanager_actions__tool_name__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tool_name",
+            "required": true,
+            "schema": {
+              "title": "Tool Name",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SiteManagerActionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Sitemanager Action",
+        "x-sitemanager-read": true
+      }
+    },
+    "/v1/sitemanager/connection": {
+      "delete": {
+        "operationId": "delete_v1_sitemanager_connection_delete",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Delete",
+        "tags": [
+          "Site Manager connection"
+        ]
+      },
+      "get": {
+        "operationId": "get_v1_sitemanager_connection_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteManagerConnectionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get",
+        "tags": [
+          "Site Manager connection"
+        ]
+      },
+      "patch": {
+        "operationId": "patch_v1_sitemanager_connection_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SiteManagerConnectionPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteManagerConnectionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Patch",
+        "tags": [
+          "Site Manager connection"
+        ]
+      },
+      "post": {
+        "operationId": "create_v1_sitemanager_connection_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SiteManagerConnectionCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteManagerConnectionOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create",
+        "tags": [
+          "Site Manager connection"
+        ]
+      }
+    },
+    "/v1/sitemanager/connection/probe": {
+      "post": {
+        "operationId": "probe_v1_sitemanager_connection_probe_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteManagerProbeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Probe",
+        "tags": [
+          "Site Manager connection"
+        ]
+      }
+    },
+    "/v1/sitemanager/devices": {
+      "get": {
+        "description": "A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family \u2014 do not pass them to other resource tools.",
+        "operationId": "list_sitemanager_devices_v1_sitemanager_devices_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "host_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Host Ids"
+            }
+          },
+          {
+            "in": "query",
+            "name": "updated_since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Updated Since"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 500,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Page Size"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_SiteManagerHostDevicesModel_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Sitemanager Devices",
+        "tags": [
+          "sitemanager/inventory"
+        ],
+        "x-sitemanager-read": true
+      }
+    },
+    "/v1/sitemanager/hosts": {
+      "get": {
+        "description": "A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family \u2014 do not pass them to other resource tools.",
+        "operationId": "list_sitemanager_hosts_v1_sitemanager_hosts_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 500,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Page Size"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_SiteManagerHostModel_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Sitemanager Hosts",
+        "tags": [
+          "sitemanager/inventory"
+        ],
+        "x-sitemanager-read": true
+      }
+    },
+    "/v1/sitemanager/hosts/{host_id}": {
+      "get": {
+        "description": "A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family \u2014 do not pass them to other resource tools.",
+        "operationId": "get_sitemanager_host_v1_sitemanager_hosts__host_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host_id",
+            "required": true,
+            "schema": {
+              "title": "Host Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_reported_state",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Reported State",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Detail_SiteManagerHostModel_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Sitemanager Host",
+        "tags": [
+          "sitemanager/inventory"
+        ],
+        "x-sitemanager-read": true
+      }
+    },
+    "/v1/sitemanager/isp-metrics": {
+      "get": {
+        "description": "A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family \u2014 do not pass them to other resource tools.",
+        "operationId": "get_sitemanager_isp_metrics_v1_sitemanager_isp_metrics_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "metric_type",
+            "required": false,
+            "schema": {
+              "default": "1h",
+              "title": "Metric Type",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "duration",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Duration"
+            }
+          },
+          {
+            "in": "query",
+            "name": "begin_timestamp",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Begin Timestamp"
+            }
+          },
+          {
+            "in": "query",
+            "name": "end_timestamp",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End Timestamp"
+            }
+          },
+          {
+            "in": "query",
+            "name": "period_limit",
+            "required": false,
+            "schema": {
+              "default": 12,
+              "maximum": 720,
+              "minimum": 0,
+              "title": "Period Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteManagerIspMetricsModel"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Sitemanager Isp Metrics",
+        "tags": [
+          "sitemanager/isp-metrics"
+        ],
+        "x-sitemanager-read": true
+      }
+    },
+    "/v1/sitemanager/isp-metrics/query": {
+      "post": {
+        "description": "A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family \u2014 do not pass them to other resource tools.",
+        "operationId": "query_sitemanager_isp_metrics_v1_sitemanager_isp_metrics_query_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SiteManagerMetricsQueryInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteManagerIspMetricsQueryResultModel"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Query Sitemanager Isp Metrics",
+        "tags": [
+          "sitemanager/isp-metrics"
+        ],
+        "x-sitemanager-read": true
+      }
+    },
+    "/v1/sitemanager/sd-wan-configs": {
+      "get": {
+        "description": "A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family \u2014 do not pass them to other resource tools.",
+        "operationId": "list_sitemanager_sdwan_configs_v1_sitemanager_sd_wan_configs_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_SiteManagerSdwanConfigSummaryModel_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Sitemanager Sdwan Configs",
+        "tags": [
+          "sitemanager/sdwan"
+        ],
+        "x-sitemanager-read": true
+      }
+    },
+    "/v1/sitemanager/sd-wan-configs/{config_id}": {
+      "get": {
+        "description": "A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family \u2014 do not pass them to other resource tools.",
+        "operationId": "get_sitemanager_sdwan_config_v1_sitemanager_sd_wan_configs__config_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "config_id",
+            "required": true,
+            "schema": {
+              "title": "Config Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Detail_SiteManagerSdwanConfigModel_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Sitemanager Sdwan Config",
+        "tags": [
+          "sitemanager/sdwan"
+        ],
+        "x-sitemanager-read": true
+      }
+    },
+    "/v1/sitemanager/sd-wan-configs/{config_id}/status": {
+      "get": {
+        "description": "A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family \u2014 do not pass them to other resource tools.",
+        "operationId": "get_sitemanager_sdwan_config_status_v1_sitemanager_sd_wan_configs__config_id__status_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "config_id",
+            "required": true,
+            "schema": {
+              "title": "Config Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Detail_SiteManagerSdwanConfigStatusModel_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Sitemanager Sdwan Config Status",
+        "tags": [
+          "sitemanager/sdwan"
+        ],
+        "x-sitemanager-read": true
+      }
+    },
+    "/v1/sitemanager/sites": {
+      "get": {
+        "description": "A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family \u2014 do not pass them to other resource tools.",
+        "operationId": "list_sitemanager_sites_v1_sitemanager_sites_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 500,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Page Size"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_SiteManagerSiteModel_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Sitemanager Sites",
+        "tags": [
+          "sitemanager/inventory"
+        ],
+        "x-sitemanager-read": true
+      }
+    },
     "/v1/sites/{site_id}/access-devices": {
       "get": {
         "operationId": "list_access_devices_v1_sites__site_id__access_devices_get",
@@ -9889,6 +13961,18 @@
                 }
               ],
               "title": "Cursor"
+            }
+          },
+          {
+            "description": "Access system-log topic: unlocks, access_denial, ring, updates, critical, admin, or admin_activity. Door history is under unlocks.",
+            "in": "query",
+            "name": "topic",
+            "required": false,
+            "schema": {
+              "default": "admin",
+              "description": "Access system-log topic: unlocks, access_denial, ring, updates, critical, admin, or admin_activity. Door history is under unlocks.",
+              "title": "Topic",
+              "type": "string"
             }
           },
           {
@@ -10495,6 +14579,7 @@
     },
     "/v1/sites/{site_id}/alarm-profiles": {
       "get": {
+        "description": "List configured alarm profiles, including each profile's state and state_set_at timestamp. Use arm_compatible to determine whether a profile id can be passed to the arm and disarm actions.",
         "operationId": "alarm_list_profiles_v1_sites__site_id__alarm_profiles_get",
         "parameters": [
           {
@@ -11623,6 +15708,77 @@
           }
         },
         "summary": "Get Camera Analytics",
+        "tags": [
+          "protect/cameras"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/cameras/{camera_id}/detection-areas": {
+      "get": {
+        "operationId": "list_camera_detection_areas_v1_sites__site_id__cameras__camera_id__detection_areas_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "camera_id",
+            "required": true,
+            "schema": {
+              "title": "Camera Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Camera Detection Areas V1 Sites  Site Id  Cameras  Camera Id  Detection Areas Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Camera Detection Areas",
         "tags": [
           "protect/cameras"
         ]
@@ -14079,7 +18235,7 @@
     },
     "/v1/sites/{site_id}/event-types": {
       "get": {
-        "description": "DETAIL \u2014 event_manager.get_event_type_prefixes (sync method, returns list).",
+        "description": "DETAIL \u2014 event_manager.get_event_types (async method, returns list).",
         "operationId": "get_event_types_v1_sites__site_id__event_types_get",
         "parameters": [
           {
@@ -14544,6 +18700,85 @@
         ]
       }
     },
+    "/v1/sites/{site_id}/firewall/policy-order": {
+      "get": {
+        "description": "Returns the order of the user-defined firewall policies for a source/destination zone pair, read through the V2 API with Network session credentials. These IDs are scoped to the V2 firewall policy tool family \u2014 do not pass them to the Integration API ordering queries or actions.",
+        "operationId": "get_firewall_policy_order_v1_sites__site_id__firewall_policy_order_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source_zone_id",
+            "required": true,
+            "schema": {
+              "title": "Source Zone Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "destination_zone_id",
+            "required": true,
+            "schema": {
+              "title": "Destination Zone Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Detail_FirewallPolicyOrderModel_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get the V2 firewall policy order for a zone pair",
+        "tags": [
+          "network/firewall"
+        ]
+      }
+    },
     "/v1/sites/{site_id}/firewall/policy-ordering": {
       "get": {
         "description": "Returns the user-defined firewall policy ordering for a source/destination zone pair, sourced from the UniFi public integration API. Policy IDs in the response are integration-API UUIDs scoped to the ordering tool family \u2014 use them only with the matching reorder action; they do NOT correspond to the policy IDs returned by /firewall/rules or other controller-API endpoints. Requires a UniFi API key (UNIFI_API_KEY).",
@@ -14987,6 +19222,1294 @@
         "summary": "Get Gateway Settings",
         "tags": [
           "network/gateway_settings"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/incident-evidence/network": {
+      "get": {
+        "description": "Collect bounded, read-only Network event evidence for one incident window. Returns a unifi-incident-evidence-view by default: every source's coverage, failures and budget usage plus bounded record citations, with omitted records counted; detail=full returns the whole unifi-incident-evidence document. The read stops at the first spent budget and says so; check coverage_complete before treating an empty result as an all-clear.",
+        "operationId": "get_network_incident_evidence_v1_sites__site_id__incident_evidence_network_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Window start, ISO 8601 with a UTC offset (inclusive)",
+            "in": "query",
+            "name": "start",
+            "required": true,
+            "schema": {
+              "description": "Window start, ISO 8601 with a UTC offset (inclusive)",
+              "title": "Start",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Window end, ISO 8601 with a UTC offset (exclusive)",
+            "in": "query",
+            "name": "end",
+            "required": true,
+            "schema": {
+              "description": "Window end, ISO 8601 with a UTC offset (exclusive)",
+              "title": "End",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact device MAC addresses; keeps only events naming one. Never device names",
+            "in": "query",
+            "name": "device_macs",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Exact device MAC addresses; keeps only events naming one. Never device names",
+              "title": "Device Macs"
+            }
+          },
+          {
+            "description": "Your label for the investigated location, recorded in source scope",
+            "in": "query",
+            "name": "location_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Your label for the investigated location, recorded in source scope",
+              "title": "Location Id"
+            }
+          },
+          {
+            "description": "Longest window to read; a longer window is not read (1-2592000)",
+            "in": "query",
+            "name": "max_window_seconds",
+            "required": false,
+            "schema": {
+              "default": 86400,
+              "description": "Longest window to read; a longer window is not read (1-2592000)",
+              "title": "Max Window Seconds",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Most event rows to read, including rows outside the window (1-10000)",
+            "in": "query",
+            "name": "max_events",
+            "required": false,
+            "schema": {
+              "default": 1000,
+              "description": "Most event rows to read, including rows outside the window (1-10000)",
+              "title": "Max Events",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Most HTTP requests to the controller, retries and the API probe included (1-100)",
+            "in": "query",
+            "name": "max_calls",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "Most HTTP requests to the controller, retries and the API probe included (1-100)",
+              "title": "Max Calls",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Most wall time, connecting included; a read still running is cancelled (1-120000)",
+            "in": "query",
+            "name": "max_elapsed_ms",
+            "required": false,
+            "schema": {
+              "default": 30000,
+              "description": "Most wall time, connecting included; a read still running is cancelled (1-120000)",
+              "title": "Max Elapsed Ms",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "JSON-encoded array of explicit exact-identifier assertions, each {entity, target, source} where entity and target are {kind, id_kind, id} and source is operator_input or product_inventory (at most 20)",
+            "in": "query",
+            "name": "mappings",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "JSON-encoded array of explicit exact-identifier assertions, each {entity, target, source} where entity and target are {kind, id_kind, id} and source is operator_input or product_inventory (at most 20)",
+              "title": "Mappings"
+            }
+          },
+          {
+            "description": "view: coverage plus bounded record citations; full: the whole evidence document",
+            "in": "query",
+            "name": "detail",
+            "required": false,
+            "schema": {
+              "default": "view",
+              "description": "view: coverage plus bounded record citations; full: the whole evidence document",
+              "title": "Detail",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Most record citations in the view (default 25, 1-50); omitted records stay in coverage. View only",
+            "in": "query",
+            "name": "max_records_returned",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Most record citations in the view (default 25, 1-50); omitted records stay in coverage. View only",
+              "title": "Max Records Returned"
+            }
+          },
+          {
+            "description": "record_selection.next_cursor from an earlier view of the same request; returns the records after it. View only",
+            "in": "query",
+            "name": "resume_after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "record_selection.next_cursor from an earlier view of the same request; returns the records after it. View only",
+              "title": "Resume After"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Detail_dict_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Network Incident Evidence",
+        "tags": [
+          "network/incident_evidence"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/incident-evidence/protect": {
+      "get": {
+        "description": "Collect bounded, read-only Protect event evidence for one incident window. Returns a unifi-incident-evidence-view by default: every source's coverage, failures and budget usage plus bounded record citations, with omitted records counted; detail=full returns the whole unifi-incident-evidence document. Each camera ID is its own source. The read stops at the first spent budget and says so; check coverage_complete before treating an empty result as an all-clear.",
+        "operationId": "get_protect_incident_evidence_v1_sites__site_id__incident_evidence_protect_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Window start, ISO 8601 with a UTC offset (inclusive)",
+            "in": "query",
+            "name": "start",
+            "required": true,
+            "schema": {
+              "description": "Window start, ISO 8601 with a UTC offset (inclusive)",
+              "title": "Start",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Window end, ISO 8601 with a UTC offset (exclusive)",
+            "in": "query",
+            "name": "end",
+            "required": true,
+            "schema": {
+              "description": "Window end, ISO 8601 with a UTC offset (exclusive)",
+              "title": "End",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact Protect camera IDs (at most 5), each read as its own source; omit for every camera",
+            "in": "query",
+            "name": "camera_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Exact Protect camera IDs (at most 5), each read as its own source; omit for every camera",
+              "title": "Camera Ids"
+            }
+          },
+          {
+            "description": "Your label for the investigated location, recorded in source scope",
+            "in": "query",
+            "name": "location_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Your label for the investigated location, recorded in source scope",
+              "title": "Location Id"
+            }
+          },
+          {
+            "description": "Longest window to read; a longer window is not read (1-2592000)",
+            "in": "query",
+            "name": "max_window_seconds",
+            "required": false,
+            "schema": {
+              "default": 86400,
+              "description": "Longest window to read; a longer window is not read (1-2592000)",
+              "title": "Max Window Seconds",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Most event rows to read across cameras (1-10000)",
+            "in": "query",
+            "name": "max_events",
+            "required": false,
+            "schema": {
+              "default": 1000,
+              "description": "Most event rows to read across cameras (1-10000)",
+              "title": "Max Events",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Most HTTP requests to the NVR across cameras, retries included (1-100)",
+            "in": "query",
+            "name": "max_calls",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "description": "Most HTTP requests to the NVR across cameras, retries included (1-100)",
+              "title": "Max Calls",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Most wall time, connecting included; a read still running is cancelled (1-120000)",
+            "in": "query",
+            "name": "max_elapsed_ms",
+            "required": false,
+            "schema": {
+              "default": 30000,
+              "description": "Most wall time, connecting included; a read still running is cancelled (1-120000)",
+              "title": "Max Elapsed Ms",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "JSON-encoded array of explicit exact-identifier assertions, each {entity, target, source} where entity and target are {kind, id_kind, id} and source is operator_input or product_inventory (at most 20)",
+            "in": "query",
+            "name": "mappings",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "JSON-encoded array of explicit exact-identifier assertions, each {entity, target, source} where entity and target are {kind, id_kind, id} and source is operator_input or product_inventory (at most 20)",
+              "title": "Mappings"
+            }
+          },
+          {
+            "description": "view: coverage plus bounded record citations; full: the whole evidence document",
+            "in": "query",
+            "name": "detail",
+            "required": false,
+            "schema": {
+              "default": "view",
+              "description": "view: coverage plus bounded record citations; full: the whole evidence document",
+              "title": "Detail",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Most record citations in the view (default 25, 1-50); omitted records stay in coverage. View only",
+            "in": "query",
+            "name": "max_records_returned",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Most record citations in the view (default 25, 1-50); omitted records stay in coverage. View only",
+              "title": "Max Records Returned"
+            }
+          },
+          {
+            "description": "record_selection.next_cursor from an earlier view of the same request; returns the records after it. View only",
+            "in": "query",
+            "name": "resume_after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "record_selection.next_cursor from an earlier view of the same request; returns the records after it. View only",
+              "title": "Resume After"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Detail_dict_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Protect Incident Evidence",
+        "tags": [
+          "protect/incident_evidence"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/innerspace/access-points": {
+      "get": {
+        "description": "Access points with position, height, azimuth and mount. The path site_id is ignored; filter by InnerSpace site with innerspace_site_id. Read-only, through the console session. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "list_innerspace_access_points_v1_sites__site_id__innerspace_access_points_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "InnerSpace site id to filter by; omit for every site. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+            "in": "query",
+            "name": "innerspace_site_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "InnerSpace site id to filter by; omit for every site. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+              "title": "Innerspace Site Id"
+            }
+          },
+          {
+            "description": "Length unit of the result: 'metric' or 'imperial'. Omit to use the project's own unit.",
+            "in": "query",
+            "name": "unit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Length unit of the result: 'metric' or 'imperial'. Omit to use the project's own unit.",
+              "enum": [
+                "metric",
+                "imperial"
+              ],
+              "title": "Unit"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Innerspace Access Points V1 Sites  Site Id  Innerspace Access Points Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List InnerSpace access points",
+        "tags": [
+          "innerspace/devices"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/innerspace/floor-plans": {
+      "get": {
+        "description": "Floor plans with scale, image size, image file name and image scale and offset. The path site_id is ignored; filter by InnerSpace site with innerspace_site_id. Read-only, through the console session. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "list_innerspace_floor_plans_v1_sites__site_id__innerspace_floor_plans_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "InnerSpace site id to filter by; omit for every site. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+            "in": "query",
+            "name": "innerspace_site_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "InnerSpace site id to filter by; omit for every site. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+              "title": "Innerspace Site Id"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Innerspace Floor Plans V1 Sites  Site Id  Innerspace Floor Plans Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List InnerSpace floor plans",
+        "tags": [
+          "innerspace/floor-plans"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/innerspace/floor-plans/{plan_id}/asset": {
+      "get": {
+        "description": "Image metadata of one floor plan: file name, type, pixel size and scale. The API never returns the image; read it through the InnerSpace MCP server's plan image resources. The path site_id is ignored; filter by InnerSpace site with innerspace_site_id. Read-only, through the console session. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "get_innerspace_plan_asset_v1_sites__site_id__innerspace_floor_plans__plan_id__asset_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "title": "Plan Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Innerspace Plan Asset V1 Sites  Site Id  Innerspace Floor Plans  Plan Id  Asset Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get InnerSpace plan image metadata",
+        "tags": [
+          "innerspace/floor-plans"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/innerspace/floor-plans/{plan_id}/devices": {
+      "get": {
+        "description": "Devices placed on one floor plan with position and height. The result reports limit, total and whether the list was cut. The path site_id is ignored; filter by InnerSpace site with innerspace_site_id. Read-only, through the console session. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "list_innerspace_placed_devices_v1_sites__site_id__innerspace_floor_plans__plan_id__devices_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "title": "Plan Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum entries to return, 1 to 2000. The result reports the total and whether it was cut.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 500,
+              "description": "Maximum entries to return, 1 to 2000. The result reports the total and whether it was cut.",
+              "maximum": 2000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Length unit of the result: 'metric' or 'imperial'. Omit to use the project's own unit.",
+            "in": "query",
+            "name": "unit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Length unit of the result: 'metric' or 'imperial'. Omit to use the project's own unit.",
+              "enum": [
+                "metric",
+                "imperial"
+              ],
+              "title": "Unit"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Innerspace Placed Devices V1 Sites  Site Id  Innerspace Floor Plans  Plan Id  Devices Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List the devices placed on an InnerSpace floor plan",
+        "tags": [
+          "innerspace/devices"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/innerspace/floor-plans/{plan_id}/walls": {
+      "get": {
+        "description": "Walls of one floor plan with end points in the plan's own frame. The result reports limit, total and whether the list was cut. The path site_id is ignored; filter by InnerSpace site with innerspace_site_id. Read-only, through the console session. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "list_innerspace_walls_v1_sites__site_id__innerspace_floor_plans__plan_id__walls_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "title": "Plan Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum entries to return, 1 to 2000. The result reports the total and whether it was cut.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 500,
+              "description": "Maximum entries to return, 1 to 2000. The result reports the total and whether it was cut.",
+              "maximum": 2000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Length unit of the result: 'metric' or 'imperial'. Omit to use the project's own unit.",
+            "in": "query",
+            "name": "unit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Length unit of the result: 'metric' or 'imperial'. Omit to use the project's own unit.",
+              "enum": [
+                "metric",
+                "imperial"
+              ],
+              "title": "Unit"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Innerspace Walls V1 Sites  Site Id  Innerspace Floor Plans  Plan Id  Walls Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List the walls of an InnerSpace floor plan",
+        "tags": [
+          "innerspace/project"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/innerspace/inventory": {
+      "get": {
+        "description": "Devices the console has adopted that are not yet placed on a floor plan. The path site_id is ignored; filter by InnerSpace site with innerspace_site_id. Read-only, through the console session. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "list_innerspace_inventory_v1_sites__site_id__innerspace_inventory_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "InnerSpace site id to filter by; omit for every site. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+            "in": "query",
+            "name": "innerspace_site_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "InnerSpace site id to filter by; omit for every site. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+              "title": "Innerspace Site Id"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Innerspace Inventory V1 Sites  Site Id  Innerspace Inventory Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List unplaced InnerSpace inventory",
+        "tags": [
+          "innerspace/devices"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/innerspace/project": {
+      "get": {
+        "description": "The project's title, its floor plans with their scale, and its wall types; every shape with include_shapes (large). The path site_id is ignored; filter by InnerSpace site with innerspace_site_id. Read-only, through the console session. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "get_innerspace_project_v1_sites__site_id__innerspace_project_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Also return every shape with converted geometry (large).",
+            "in": "query",
+            "name": "include_shapes",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Also return every shape with converted geometry (large).",
+              "title": "Include Shapes",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Length unit of the result: 'metric' or 'imperial'. Omit to use the project's own unit.",
+            "in": "query",
+            "name": "unit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Length unit of the result: 'metric' or 'imperial'. Omit to use the project's own unit.",
+              "enum": [
+                "metric",
+                "imperial"
+              ],
+              "title": "Unit"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Innerspace Project V1 Sites  Site Id  Innerspace Project Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get the InnerSpace project",
+        "tags": [
+          "innerspace/project"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/innerspace/status": {
+      "get": {
+        "description": "Whether the InnerSpace application is installed and running on the UniFi OS console, with its version. The path site_id is ignored. Read-only, through the console session.",
+        "operationId": "get_innerspace_status_v1_sites__site_id__innerspace_status_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Innerspace Status V1 Sites  Site Id  Innerspace Status Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get InnerSpace status",
+        "tags": [
+          "innerspace/status"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/innerspace/switches": {
+      "get": {
+        "description": "Switches with position. The path site_id is ignored; filter by InnerSpace site with innerspace_site_id. Read-only, through the console session. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "list_innerspace_switches_v1_sites__site_id__innerspace_switches_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "InnerSpace site id to filter by; omit for every site. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+            "in": "query",
+            "name": "innerspace_site_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "InnerSpace site id to filter by; omit for every site. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+              "title": "Innerspace Site Id"
+            }
+          },
+          {
+            "description": "Length unit of the result: 'metric' or 'imperial'. Omit to use the project's own unit.",
+            "in": "query",
+            "name": "unit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Length unit of the result: 'metric' or 'imperial'. Omit to use the project's own unit.",
+              "enum": [
+                "metric",
+                "imperial"
+              ],
+              "title": "Unit"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Innerspace Switches V1 Sites  Site Id  Innerspace Switches Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List InnerSpace switches",
+        "tags": [
+          "innerspace/devices"
         ]
       }
     },
@@ -15877,6 +21400,287 @@
         "summary": "Lookup Client By Ip",
         "tags": [
           "network/lookup"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/mdns-settings": {
+      "get": {
+        "operationId": "get_mdns_settings_v1_sites__site_id__mdns_settings_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Detail_MdnsSettingsModel_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Mdns Settings",
+        "tags": [
+          "network/mdns"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/mgmt-settings": {
+      "get": {
+        "operationId": "get_mgmt_settings_v1_sites__site_id__mgmt_settings_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Mgmt Settings V1 Sites  Site Id  Mgmt Settings Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Mgmt Settings",
+        "tags": [
+          "network/mgmt"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/nat-rules": {
+      "get": {
+        "description": "List V2 NAT rules in descending controller ID order. These IDs are scoped to the V2 NAT tool family \u2014 do not pass them to port-forward or Integration API tools.",
+        "operationId": "list_nat_rules_v1_sites__site_id__nat_rules_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_NatRuleModel_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Nat Rules",
+        "tags": [
+          "network/nat"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/nat-rules/{rule_id}": {
+      "get": {
+        "description": "Get a NAT rule by its V2 NAT-family ID; port-forward and Integration API IDs are not portable.",
+        "operationId": "get_nat_rule_v1_sites__site_id__nat_rules__rule_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "title": "Rule Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Detail_NatRuleModel_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Nat Rule",
+        "tags": [
+          "network/nat"
         ]
       }
     },
@@ -18866,7 +24670,7 @@
     },
     "/v1/sites/{site_id}/stats/dpi": {
       "get": {
-        "description": "DETAIL kind currently; manager method is stats_manager.get_dpi_stats.",
+        "description": "DPI restriction rules and groups (configuration, not traffic); stats_manager.get_dpi_stats.",
         "operationId": "get_dpi_stats_v1_sites__site_id__stats_dpi_get",
         "parameters": [
           {
@@ -19557,6 +25361,197 @@
         "summary": "Get System Info",
         "tags": [
           "network/system"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/teleport-settings": {
+      "get": {
+        "operationId": "get_teleport_settings_v1_sites__site_id__teleport_settings_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Detail_TeleportSettingsModel_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Teleport Settings",
+        "tags": [
+          "network/vpn"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/threat-management-settings": {
+      "get": {
+        "operationId": "get_threat_management_settings_v1_sites__site_id__threat_management_settings_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Detail_ThreatManagementSettingsModel_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Threat Management Settings",
+        "tags": [
+          "network/threat_management"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/threat-posture": {
+      "get": {
+        "description": "Read CyberSecure posture. Gateway device IDs belong to the legacy Network device family.",
+        "operationId": "get_threat_posture_v1_sites__site_id__threat_posture_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "period",
+            "required": false,
+            "schema": {
+              "default": "DAY",
+              "title": "Period",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Detail_ThreatPostureModel_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Threat Posture",
+        "tags": [
+          "network/threat_posture"
         ]
       }
     },

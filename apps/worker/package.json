@@ -1,6 +1,6 @@
 {
   "name": "unifi-mcp-worker",
-  "version": "1.4.1",
+  "version": "1.7.1",
   "description": "CLI to deploy and manage the UniFi MCP Cloudflare Worker relay",
   "type": "module",
   "bin": {
@@ -24,7 +24,7 @@
   },
   "dependencies": {
     "prompts": "^2.4.2",
-    "chalk": "^5.4.1"
+    "chalk": "^6.0.0"
   },
   "engines": {
     "node": ">=22.0.0"

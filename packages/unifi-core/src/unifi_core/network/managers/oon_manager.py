@@ -24,8 +24,10 @@ from typing import Any, Dict, List, Optional
 from aiounifi.models.api import ApiRequestV2
 
 from unifi_core.exceptions import UniFiNotFoundError
+from unifi_core.mac import normalize_mac
 from unifi_core.merge import deep_merge
 from unifi_core.network.managers.connection_manager import ConnectionManager
+from unifi_core.request_paths import object_id
 
 logger = logging.getLogger("unifi-network-mcp")
 
@@ -34,6 +36,17 @@ CACHE_PREFIX_OON_POLICIES = "oon_policies"
 # Asymmetric paths: list uses plural, CRUD uses singular
 OON_PATH_LIST = "/object-oriented-network-configs"
 OON_PATH_SINGLE = "/object-oriented-network-config"
+
+
+def _normalize_target_value(target_type: Any, value: Any) -> Any:
+    """Lowercase a MAC target; leave every other target type untouched.
+
+    Only ``MAC`` targets are addresses. A NETWORK_GROUP_ID is an opaque
+    identifier and case-folding it would change which object it names.
+    """
+    if str(target_type).upper() == "MAC":
+        return normalize_mac(value) or value
+    return value
 
 
 def _normalize_oon_targets(target_type: str | None, targets: Any) -> Any:
@@ -45,7 +58,7 @@ def _normalize_oon_targets(target_type: str | None, targets: Any) -> Any:
     normalized: list[Any] = []
     for target in targets:
         if isinstance(target, str):
-            normalized.append({"type": default_type, "value": target})
+            normalized.append({"type": default_type, "value": _normalize_target_value(default_type, target)})
             continue
 
         if isinstance(target, dict):
@@ -63,7 +76,11 @@ def _normalize_oon_targets(target_type: str | None, targets: Any) -> Any:
                     or item.pop("target_id", None)
                     or item.pop("targetId", None)
                 )
-            normalized.append({"type": item_type, "value": item_value} if item_value is not None else item)
+            normalized.append(
+                {"type": item_type, "value": _normalize_target_value(item_type, item_value)}
+                if item_value is not None
+                else item
+            )
             continue
 
         normalized.append(target)
@@ -119,6 +136,37 @@ def normalize_oon_create_payload(policy_data: Dict[str, Any]) -> Dict[str, Any]:
     return normalized
 
 
+def normalize_oon_update_payload(
+    update_data: Dict[str, Any], existing: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+    """Shape a PARTIAL update's ``targets`` the way the create path does.
+
+    ``target_type`` decides how a target is shaped, and a partial update need
+    not restate it - so fall back to the policy already on the controller.
+
+    When it is resolvable from neither, ``targets`` is left exactly as the
+    caller sent it. Guessing would be worse than doing nothing: the default is
+    ``MAC``, which lowercases the value, and a NETWORK_GROUP_ID is an opaque
+    identifier that a case change renames.
+
+    ``secure`` is deliberately NOT shaped here. The create normaliser fills in
+    an ``internet.mode`` when the caller did not give one, which is right for a
+    new policy and wrong for an update: the caller's dict is merged over the
+    stored policy and PUT back whole, so an invented mode overwrites real
+    configuration - a bare ``{"enabled": false}`` would replace a stored
+    ``BLOCKLIST`` with ``TURN_OFF_INTERNET``. A caller who wants a mode changed
+    can still say so, and that passes through untouched.
+    """
+    normalized = update_data.copy()
+    if "targets" not in normalized:
+        return normalized
+    target_type = normalized.get("target_type") or (existing or {}).get("target_type")
+    if not target_type:
+        return normalized
+    normalized["targets"] = _normalize_oon_targets(target_type, normalized["targets"])
+    return normalized
+
+
 class OonManager:
     """Manages OON (Object-Oriented Network) policies on the UniFi controller."""
 
@@ -169,7 +217,7 @@ class OonManager:
         if not await self._connection.ensure_connected():
             raise ConnectionError("Not connected to controller")
 
-        api_request = ApiRequestV2(method="get", path=f"{OON_PATH_SINGLE}/{policy_id}")
+        api_request = ApiRequestV2(method="get", path=f"{OON_PATH_SINGLE}/{object_id(policy_id, 'OON policy')}")
         try:
             response = await self._connection.request(api_request)
         except Exception:
@@ -263,8 +311,16 @@ class OonManager:
         if not update_data:
             return existing
 
+        # The create path runs this; the update path did not, so a partial
+        # update lost both the MAC casing and the bare-string -> {type, value}
+        # target shaping. target_type comes from the existing policy when the
+        # caller does not restate it.
+        update_data = normalize_oon_update_payload(update_data, existing)
+
         merged_data = deep_merge(existing, update_data)
-        api_request = ApiRequestV2(method="put", path=f"{OON_PATH_SINGLE}/{policy_id}", data=merged_data)
+        api_request = ApiRequestV2(
+            method="put", path=f"{OON_PATH_SINGLE}/{object_id(policy_id, 'OON policy')}", data=merged_data
+        )
         await self._connection.request(api_request)
         self._invalidate_cache()
         return merged_data
@@ -288,7 +344,9 @@ class OonManager:
         new_state = not policy.get("enabled", False)
         policy["enabled"] = new_state
 
-        api_request = ApiRequestV2(method="put", path=f"{OON_PATH_SINGLE}/{policy_id}", data=policy)
+        api_request = ApiRequestV2(
+            method="put", path=f"{OON_PATH_SINGLE}/{object_id(policy_id, 'OON policy')}", data=policy
+        )
         await self._connection.request(api_request)
         self._invalidate_cache()
         return new_state
@@ -307,7 +365,7 @@ class OonManager:
 
         try:
             # DELETE may return 204 No Content
-            api_request = ApiRequestV2(method="delete", path=f"{OON_PATH_SINGLE}/{policy_id}")
+            api_request = ApiRequestV2(method="delete", path=f"{OON_PATH_SINGLE}/{object_id(policy_id, 'OON policy')}")
             await self._connection.request(api_request)
 
             self._invalidate_cache()

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
+import sys
 import unittest
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
@@ -32,6 +34,13 @@ MCP_SERVER_LINKS = {
     "unifi-network-mcp": "https://github.com/sirkirby/unifi-mcp/tree/main/apps/network",
     "unifi-protect-mcp": "https://github.com/sirkirby/unifi-mcp/tree/main/apps/protect",
     "unifi-access-mcp": "https://github.com/sirkirby/unifi-mcp/tree/main/apps/access",
+    "unifi-sitemanager-mcp": "https://github.com/sirkirby/unifi-mcp/tree/main/apps/sitemanager",
+}
+
+# The InnerSpace server is on the homepage once released, but the download-stats
+# snapshot and the site's package lists (app.js) do not cover it yet.
+INNERSPACE_SERVER_LINKS = {
+    "unifi-innerspace-mcp": "https://github.com/sirkirby/unifi-mcp/tree/main/apps/innerspace",
 }
 
 JSON_LD_PRODUCT_LINKS = MCP_SERVER_LINKS | PRODUCT_LINKS
@@ -40,7 +49,76 @@ MANIFESTS = {
     "network": Path("apps/network/src/unifi_network_mcp/tools_manifest.json"),
     "protect": Path("apps/protect/src/unifi_protect_mcp/tools_manifest.json"),
     "access": Path("apps/access/src/unifi_access_mcp/tools_manifest.json"),
+    "sitemanager": Path("apps/sitemanager/src/unifi_sitemanager_mcp/tools_manifest.json"),
+    "innerspace": Path("apps/innerspace/src/unifi_innerspace_mcp/tools_manifest.json"),
 }
+
+# Whether unifi-sitemanager-mcp has a first release. Until it does, public pages
+# must not present an install command, badge or marketplace link as working.
+SITEMANAGER_RELEASED = True
+
+# Install surfaces that only work once the Site Manager package is published.
+SITEMANAGER_RELEASE_ONLY_TEXT = (
+    "uvx unifi-sitemanager-mcp",
+    "pip install unifi-sitemanager-mcp",
+    "pipx install unifi-sitemanager-mcp",
+    "docker pull ghcr.io/sirkirby/unifi-sitemanager-mcp",
+    "unifi-sitemanager@unifi-plugins",
+    "pypi.org/project/unifi-sitemanager-mcp",
+    "img.shields.io/pypi/v/unifi-sitemanager-mcp",
+)
+
+# Whether unifi-innerspace-mcp has a first release. Until it does, no page may
+# present an install command, badge or marketplace link for it as working.
+INNERSPACE_RELEASED = True
+
+# Install surfaces that only work once the InnerSpace package is published.
+INNERSPACE_RELEASE_ONLY_TEXT = (
+    "uvx unifi-innerspace-mcp",
+    "pip install unifi-innerspace-mcp",
+    "pipx install unifi-innerspace-mcp",
+    "docker pull ghcr.io/sirkirby/unifi-innerspace-mcp",
+    "unifi-innerspace@unifi-plugins",
+    "pypi.org/project/unifi-innerspace-mcp",
+    "img.shields.io/pypi/v/unifi-innerspace-mcp",
+)
+
+# Public pages that describe the servers. The Site Manager app's own README
+# keeps its release-gated instructions under a heading that says so.
+SERVER_SURFACES = (
+    Path("README.md"),
+    Path("QUICKSTART.md"),
+    Path("CONTRIBUTING.md"),
+    Path("SECURITY.md"),
+    Path("SUPPORT.md"),
+    Path("PRIVACY.md"),
+    Path(".env.example"),
+    Path("docs/index.html"),
+    Path("docs/404.html"),
+    Path("docs/sponsor/index.html"),
+    Path("docs/privacy.html"),
+    Path("docs/llms.txt"),
+    Path("docs/README.md"),
+    Path("docs/tool-index.md"),
+    Path("docs/ARCHITECTURE.md"),
+    Path("docs/agent-install.md"),
+    Path("docs/credential-providers.md"),
+    Path("docs/permissions.md"),
+    Path("docs/cross-product.md"),
+    Path("docs/support-bundles.md"),
+    Path("docs/tls-verification.md"),
+    Path("apps/network/docs/transports.md"),
+    Path("apps/api/README.md"),
+)
+
+# The InnerSpace app's own pages, which are checked against the same gate.
+INNERSPACE_APP_PAGES = (
+    Path("apps/innerspace/README.md"),
+    Path("apps/innerspace/docs/configuration.md"),
+    Path("apps/innerspace/docs/permissions.md"),
+    Path("apps/innerspace/docs/tools.md"),
+    Path("apps/innerspace/docs/troubleshooting.md"),
+)
 
 COUNT_SURFACES = {
     "network": [
@@ -48,22 +126,37 @@ COUNT_SURFACES = {
         Path("docs/ARCHITECTURE.md"),
         Path("apps/network/README.md"),
         Path("apps/network/docs/tools.md"),
-        Path("plugins/unifi-network/skills/unifi-network/SKILL.md"),
     ],
     "protect": [
         Path("README.md"),
         Path("docs/ARCHITECTURE.md"),
         Path("apps/protect/README.md"),
         Path("apps/protect/docs/tools.md"),
-        Path("plugins/unifi-protect/skills/unifi-protect/SKILL.md"),
     ],
     "access": [
         Path("README.md"),
         Path("docs/ARCHITECTURE.md"),
         Path("apps/access/README.md"),
         Path("apps/access/docs/tools.md"),
-        Path("plugins/unifi-access/skills/unifi-access/SKILL.md"),
     ],
+    # Site Manager states its nine domain tools; its own docs spell the number out.
+    "sitemanager": [
+        Path("README.md"),
+        Path("docs/ARCHITECTURE.md"),
+    ],
+    # InnerSpace does the same: nine domain tools, without the meta-tools.
+    "innerspace": [
+        Path("README.md"),
+        Path("docs/ARCHITECTURE.md"),
+        Path("apps/innerspace/docs/tools.md"),
+    ],
+}
+
+# Plugin skills describe the server release their plugin pins, not the
+# workspace server: their counts move in the plugin release that moves the pin.
+PLUGIN_COUNT_SURFACES = {
+    product: [Path(f"plugins/unifi-{product}/skills/unifi-{product}/SKILL.md")]
+    for product in ("network", "protect", "access")
 }
 
 DISCOVERY_FILES = (
@@ -170,14 +263,41 @@ def meta_content(parser: SiteHTMLParser, attribute: str, value: str) -> list[str
     ]
 
 
+def _plugin_tool_refs():
+    """``scripts/plugin_tool_refs.py``, which resolves each plugin's pinned server release."""
+    scripts = Path("scripts").resolve()
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    if "plugin_tool_refs" in sys.modules:
+        return sys.modules["plugin_tool_refs"]
+    spec = importlib.util.spec_from_file_location("plugin_tool_refs", scripts / "plugin_tool_refs.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def states_count(content: str, count: int) -> bool:
+    """Whether ``content`` states ``count`` as a whole number."""
+    return re.search(rf"(?<!\d){count}(?!\d)", content) is not None
+
+
+def pinned_counts(root: Path = Path(".")) -> dict[str, int]:
+    """Tool counts of the server releases the product plugins pin, read from their release tags."""
+    refs = _plugin_tool_refs()
+    return {product: refs.pinned_tool_count(root.resolve(), product) for product in PLUGIN_COUNT_SURFACES}
+
+
 def manifest_counts() -> dict[str, int]:
+    """Published tool counts: every manifest tool, except Site Manager and InnerSpace, which count domain tools only."""
+    refs = _plugin_tool_refs()
     counts: dict[str, int] = {}
     for product, path in MANIFESTS.items():
         manifest = json.loads(path.read_text(encoding="utf-8"))
         tools = manifest["tools"]
         if manifest["count"] != len(tools):
             raise AssertionError(f"Manifest count mismatch in {path}")
-        counts[product] = len(tools)
+        counts[product] = refs.tool_count(manifest, product)
     return counts
 
 
@@ -384,10 +504,11 @@ class PublicPageMetadataTests(unittest.TestCase):
         )
         has_part = source_nodes[0].get("hasPart")
         self.assertIsInstance(has_part, list)
-        self.assertEqual(len(has_part), len(JSON_LD_PRODUCT_LINKS))
+        expected = JSON_LD_PRODUCT_LINKS | (INNERSPACE_SERVER_LINKS if INNERSPACE_RELEASED else {})
+        self.assertEqual(len(has_part), len(expected))
         self.assertTrue(all(isinstance(part, dict) for part in has_part))
         product_links = {part.get("name"): part.get("url") for part in has_part}
-        self.assertEqual(product_links, JSON_LD_PRODUCT_LINKS)
+        self.assertEqual(product_links, expected)
 
 
 class PublicPageAccessibilityContractTests(unittest.TestCase):
@@ -514,8 +635,57 @@ class PrivacyDataFlowContractTests(unittest.TestCase):
                 self.assertIn(phrase, self.privacy_lower)
         self.assertIn("homepage or sponsor page", self.privacy_lower)
 
+    def test_privacy_discloses_trace_export(self):
+        required = (
+            "otel_exporter_otlp_endpoint",
+            "no spans leave the server process",
+            "not tool arguments or results",
+            "contains the requested resource uri",
+            "records the camera id",
+            "carries the meta tool's name",
+            "stack trace",
+        )
+
+        for phrase in required:
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, self.privacy_lower)
+
     def test_privacy_has_current_revision_date(self):
-        self.assertIn("Last updated: July 10, 2026", self.privacy)
+        self.assertIn("Last updated: November 12, 2026", self.privacy)
+
+    def test_privacy_discloses_site_manager_cloud_path(self):
+        section = self.privacy.split('<h2 id="site-manager">', 1)[1].split("<h2", 1)[0].lower()
+        required = (
+            "https://api.ui.com",
+            "even when it runs on your machine over local stdio",
+            "destination is fixed",
+            "account-wide",
+            "never taken from, or shared with, the console credentials",
+            "does not include this server by default",
+        )
+
+        for phrase in required:
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, section)
+        self.assertIn(
+            "cloud-backed Site Manager server",
+            meta_content(inspect_html(Path("docs/privacy.html")), "name", "description")[0],
+        )
+
+    def test_repository_privacy_policy_matches_the_site_manager_path(self):
+        policy = Path("PRIVACY.md").read_text(encoding="utf-8")
+        section = policy.split("### Site Manager cloud requests", 1)[1].split("\n### ", 1)[0]
+        self.assertNotIn("All communication stays between your AI agent and your local UniFi controller", policy)
+        for phrase in (
+            "https://api.ui.com",
+            "local stdio",
+            "fixed in the code",
+            "account-wide",
+            "never taken from, or shared with",
+            "does not include this server by default",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, section)
 
     def test_privacy_names_only_supported_retention_controls(self):
         self.assertNotIn("delete relay locations", self.privacy_lower)
@@ -534,6 +704,8 @@ class CapabilityAndDiscoveryTests(unittest.TestCase):
             if "data-product" in attributes
         }
         for product, count in manifest_counts().items():
+            if product == "innerspace" and not INNERSPACE_RELEASED:
+                continue  # the homepage lists released servers only
             with self.subTest(product=product):
                 self.assertIn(product, product_elements)
                 self.assertEqual(product_elements[product], str(count))
@@ -679,6 +851,43 @@ class CapabilityAndDiscoveryTests(unittest.TestCase):
             app,
         )
 
+    def test_footers_link_every_published_mcp_server(self):
+        servers = (
+            ["Network", "Protect", "Access"]
+            + (["Site Manager"] if SITEMANAGER_RELEASED else [])
+            + (["InnerSpace"] if INNERSPACE_RELEASED else [])
+        )
+        for path in (Path("docs/index.html"), Path("docs/404.html"), Path("docs/sponsor/index.html")):
+            html = path.read_text(encoding="utf-8")
+            footer = html.split("<h2>MCP servers</h2>", 1)[1].split("</div>", 1)[0]
+            with self.subTest(path=path):
+                self.assertEqual(re.findall(r'<a href="https://pypi\.org/project/[^"]+/">([^<]+)</a>', footer), servers)
+
+    def test_app_js_package_lists_include_every_published_python_server(self):
+        app = Path("docs/app.js").read_text(encoding="utf-8")
+        expected = re.search(r"var EXPECTED_PACKAGE_NAMES = \[(.*?)\];", app, flags=re.DOTALL).group(1)
+        refreshed = re.search(r"var pythonPackages = \[(.*?)\];", app, flags=re.DOTALL).group(1)
+        expected_names = re.findall(r"'([^']+)'", expected)
+        refreshed_names = re.findall(r"'([^']+)'", refreshed)
+
+        self.assertEqual(expected_names, sorted(expected_names))
+        self.assertEqual(set(expected_names), set(refreshed_names))
+        for name in MCP_SERVER_LINKS:
+            with self.subTest(package=name):
+                self.assertEqual(name in expected_names, SITEMANAGER_RELEASED or name != "unifi-sitemanager-mcp")
+
+    def test_app_js_tolerates_exactly_the_packages_the_snapshot_lacks(self):
+        app = Path("docs/app.js").read_text(encoding="utf-8")
+        expected = re.search(r"var EXPECTED_PACKAGE_NAMES = \[(.*?)\];", app, flags=re.DOTALL).group(1)
+        awaiting = re.search(r"var AWAITING_FIRST_STATS = \[(.*?)\];", app, flags=re.DOTALL).group(1)
+        expected_names = set(re.findall(r"'([^']+)'", expected))
+        awaiting_names = set(re.findall(r"'([^']+)'", awaiting))
+        snapshot = json.loads(Path("docs/data/project-stats.json").read_text(encoding="utf-8"))
+
+        for section in ("python", "containers"):
+            with self.subTest(section=section):
+                self.assertEqual(expected_names - set(snapshot[section]["packages"]), awaiting_names)
+
     def test_star_fallbacks_match_the_checked_in_snapshot(self):
         snapshot = json.loads(Path("docs/data/project-stats.json").read_text(encoding="utf-8"))
         expected = f"★ {snapshot['github']['stars']:,}"
@@ -705,11 +914,36 @@ class ContentReconciliationTests(unittest.TestCase):
             for path in paths:
                 with self.subTest(product=product, path=path):
                     content = path.read_text(encoding="utf-8")
-                    self.assertRegex(
-                        content,
-                        rf"(?<!\d){counts[product]}(?!\d)",
-                        f"{path} must state the current {product} tool count",
+                    self.assertTrue(
+                        states_count(content, counts[product]),
+                        f"{path} must state the current {product} tool count ({counts[product]})",
                     )
+
+    def test_plugin_count_surfaces_match_the_pinned_server(self):
+        counts = pinned_counts()
+        for product, paths in PLUGIN_COUNT_SURFACES.items():
+            for path in paths:
+                with self.subTest(product=product, path=path):
+                    content = path.read_text(encoding="utf-8")
+                    self.assertTrue(
+                        states_count(content, counts[product]),
+                        f"{path} must state the tool count of the {product} release its plugin pins "
+                        f"({counts[product]})",
+                    )
+
+    def test_network_traffic_route_catalog_matches_manifest(self):
+        manifest = json.loads(MANIFESTS["network"].read_text(encoding="utf-8"))
+        expected = [
+            tool["name"]
+            for tool in manifest["tools"]
+            if manifest["module_map"].get(tool["name"]) == "unifi_network_mcp.tools.traffic_routes"
+        ]
+        content = Path("apps/network/docs/tools.md").read_text(encoding="utf-8")
+        section = content.split("## Traffic Routes", maxsplit=1)[1].split("\n## ", maxsplit=1)[0]
+        heading = f"## Traffic Routes{section.splitlines()[0]}"
+
+        self.assertEqual(heading, f"## Traffic Routes ({len(expected)} tools)")
+        self.assertCountEqual(re.findall(r"`(unifi_[a-z0-9_]+)`", section), expected)
 
     def test_server_status_table_matches_manifests_and_current_stability(self):
         readme = Path("README.md").read_text(encoding="utf-8")
@@ -722,6 +956,13 @@ class ContentReconciliationTests(unittest.TestCase):
                     readme,
                     rf"\| \[{product}\][^\n]*\| Stable \| {counts[product.lower()]} \|",
                 )
+
+        status = "Beta" if SITEMANAGER_RELEASED else "Not yet released"
+        self.assertIn(
+            f"| [Site Manager](apps/sitemanager/) | {status} | {counts['sitemanager']} |",
+            readme,
+        )
+        self.assertIn(f"<h4>Site Manager <span>{status}</span></h4>", homepage)
 
         for product in ("Protect", "Access"):
             with self.subTest(product=product):
@@ -738,10 +979,63 @@ class ContentReconciliationTests(unittest.TestCase):
                 with self.subTest(path=path, product=product):
                     self.assertIn(url, content)
 
-    def test_readme_describes_api_as_independent_non_mcp_service(self):
+    def test_discovery_docs_route_custom_apps_and_mcp_adapters_to_api(self):
         readme = Path("README.md").read_text(encoding="utf-8")
-        self.assertRegex(readme, r"(?i)API[^\n]*(?:non-MCP|non MCP)")
-        self.assertRegex(readme, r"(?i)independent(?:ly)?[^\n]*MCP servers")
+        chooser = readme.split("## Choose an integration", 1)[1].split("\n## ", 1)[0]
+        api_section = readme.split("## REST + GraphQL API", 1)[1].split("\n## ", 1)[0]
+
+        self.assertRegex(
+            chooser,
+            r"(?is)custom application.*MCP adapter.*unifi-api-server",
+        )
+        self.assertRegex(chooser, r"(?is)MCP adapter.*expose.*tools.*backend")
+        self.assertIn("independent HTTP service", api_section)
+        self.assertIn("does not proxy or require them", api_section)
+
+        discovery_docs = {
+            Path("apps/api/README.md"): Path("apps/api/README.md").read_text(encoding="utf-8"),
+            Path("QUICKSTART.md"): Path("QUICKSTART.md").read_text(encoding="utf-8"),
+            Path("docs/index.html"): Path("docs/index.html").read_text(encoding="utf-8"),
+            Path("docs/llms.txt"): Path("docs/llms.txt").read_text(encoding="utf-8"),
+        }
+        for path, content in discovery_docs.items():
+            with self.subTest(path=path):
+                self.assertIn("MCP adapter", content)
+                self.assertNotRegex(content, r"(?i)non-MCP|without speaking MCP")
+
+        for product in ("network", "protect", "access"):
+            product_readme = Path(f"apps/{product}/README.md").read_text(encoding="utf-8")
+            with self.subTest(product=product):
+                self.assertIn("MCP-capable", product_readme)
+                self.assertIn("unifi-api-server", product_readme)
+
+        tool_index = Path("docs/tool-index.md").read_text(encoding="utf-8")
+        normalized_tool_index = " ".join(tool_index.split())
+        self.assertRegex(
+            normalized_tool_index,
+            r"custom application, code-execution runtime, or MCP adapter.*unifi-api-server",
+        )
+        self.assertIn("Existing MCP clients can continue", normalized_tool_index)
+
+    def test_api_orchestration_docs_preserve_interface_and_safety_boundaries(self):
+        api_readme = Path("apps/api/README.md").read_text(encoding="utf-8")
+        section = api_readme.split("### Custom orchestration and MCP adapters", 1)[1].split("\n### ", 1)[0]
+        normalized_section = " ".join(section.split())
+
+        self.assertIn("GraphQL for typed, paginated reads", normalized_section)
+        self.assertIn("field selection", normalized_section)
+        self.assertIn("REST for typed resource reads", normalized_section)
+        self.assertIn('`"confirm": false`', normalized_section)
+        self.assertIn('`"confirm": true`', normalized_section)
+        self.assertIn("resend the same body", normalized_section)
+        self.assertIn("does not sandbox generated code", normalized_section)
+        self.assertIn("The application must enforce those limits", normalized_section)
+
+        examples = Path("examples/README.md").read_text(encoding="utf-8")
+        normalized_examples = " ".join(examples.split())
+        self.assertNotIn("server's code-execution features", examples)
+        self.assertIn("Code-based processing runs in the calling client", normalized_examples)
+        self.assertIn("(direct MCP", examples)
 
     def test_worker_readme_uses_current_relay_contract(self):
         readme = Path("apps/worker/README.md").read_text(encoding="utf-8")
@@ -758,6 +1052,287 @@ class ContentReconciliationTests(unittest.TestCase):
         self.assertIn("`unifi-mcp-shared`", relay_section)
         self.assertIn("`unifi-core`", relay_section)
         self.assertRegex(relay_section, r"(?i)does not[^\n]*(?:import|depend)[^\n]*server app packages")
+
+    def test_site_manager_server_row_uses_its_colour_and_release_state(self):
+        parser = inspect_html(Path("docs/index.html"))
+        rows = [
+            attributes
+            for attributes in parser.attributes_for("div")
+            if "server-row" in attributes.get("class", "").split()
+        ]
+        expected = ["network", "protect", "access", "sitemanager"] + (["innerspace"] if INNERSPACE_RELEASED else [])
+        self.assertEqual([row["data-product"] for row in rows], expected)
+        by_product = {row["data-product"]: row for row in rows}
+        self.assertIn("sitemanager", by_product["sitemanager"]["class"].split())
+        self.assertEqual(
+            by_product["sitemanager"]["data-release"], "released" if SITEMANAGER_RELEASED else "unreleased"
+        )
+
+        css = Path("docs/styles.css").read_text(encoding="utf-8")
+        self.assertRegex(css, r"(?m)^  --sitemanager: #7C5CFF;$")
+        self.assertIn(".server-row.sitemanager::before { background: var(--sitemanager); }", css)
+        if INNERSPACE_RELEASED:
+            self.assertIn("innerspace", by_product["innerspace"]["class"].split())
+            self.assertEqual(by_product["innerspace"]["data-release"], "released")
+            self.assertIn(".server-row.innerspace::before { background: var(--innerspace); }", css)
+        mobile = css.split("@media (max-width: 760px) {", 1)[1].split("\n}", 1)[0]
+        self.assertIn(".server-row { grid-template-columns: 1fr; gap: 12px; }", mobile)
+
+    def test_landing_page_keeps_three_product_paths(self):
+        homepage = Path("docs/index.html").read_text(encoding="utf-8")
+        self.assertIn("<h2>Three product paths, built for different jobs.</h2>", homepage)
+        self.assertEqual(homepage.count('class="product-number"'), 3)
+
+    def test_unreleased_site_manager_is_not_presented_as_installable(self):
+        if SITEMANAGER_RELEASED:
+            self.skipTest("unifi-sitemanager-mcp is released")
+        for path in SERVER_SURFACES:
+            content = path.read_text(encoding="utf-8")
+            for text in SITEMANAGER_RELEASE_ONLY_TEXT:
+                with self.subTest(path=path, text=text):
+                    self.assertNotIn(text, content)
+
+    def test_released_site_manager_install_surfaces_are_present(self):
+        if not SITEMANAGER_RELEASED:
+            self.skipTest("unifi-sitemanager-mcp is not released")
+        expected = {
+            Path("README.md"): (
+                "img.shields.io/pypi/v/unifi-sitemanager-mcp",
+                "uvx unifi-sitemanager-mcp@latest",
+                "unifi-sitemanager@unifi-plugins",
+            ),
+            Path("QUICKSTART.md"): ("uvx unifi-sitemanager-mcp@latest", "unifi-sitemanager@unifi-plugins"),
+            Path("SECURITY.md"): ("| unifi-sitemanager-mcp | Latest release (beta) |",),
+            Path("docs/index.html"): (
+                'uvx <span class="value">unifi-sitemanager-mcp@latest</span>',
+                'pipx install <span class="value">unifi-sitemanager-mcp</span>',
+                '<a href="https://pypi.org/project/unifi-sitemanager-mcp/">Site Manager</a>',
+            ),
+        }
+        for path, phrases in expected.items():
+            content = path.read_text(encoding="utf-8")
+            for phrase in phrases:
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertIn(phrase, content)
+            with self.subTest(path=path):
+                self.assertNotRegex(content, r"(?i)site manager[^\n]*not (?:yet )?(?:published|released)")
+
+    def test_console_credentials_follow_the_host_where_precedence_is_described(self):
+        warning = "is set but not used: the host comes from UNIFI_{p}_HOST, which differs from UNIFI_HOST"
+        surfaces = {
+            Path("docs/credential-providers.md"): ("### Credentials follow the host", warning.format(p="PROTECT")),
+            Path("README.md"): ("Credentials follow the host.", "#credentials-follow-the-host"),
+            **{
+                Path(f"apps/{app}/docs/configuration.md"): (
+                    "**Credentials follow the host.**",
+                    warning.format(p=app.upper()),
+                )
+                for app in ("network", "protect", "access")
+            },
+        }
+        for path, phrases in surfaces.items():
+            content = " ".join(path.read_text(encoding="utf-8").split())
+            for phrase in phrases:
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertIn(phrase, content)
+
+    def test_site_manager_cloud_boundary_is_stated_where_servers_are_configured(self):
+        surfaces = {
+            Path("README.md"): ("https://api.ui.com", "UNIFI_SITEMANAGER_API_KEY", "no shared fallback"),
+            Path("QUICKSTART.md"): ("https://api.ui.com", "even when your client runs", "port 3003"),
+            Path("SECURITY.md"): ("https://api.ui.com", "cannot be changed", "never sent to a console"),
+            Path(".env.example"): (
+                "UNIFI_SITEMANAGER_API_KEY_FILE",
+                "UNIFI_SITEMANAGER_API_KEY_COMMAND",
+                "Set exactly one",
+            ),
+            Path("docs/credential-providers.md"): ("No shared fallback", "`UNIFI_API_KEY`", "exactly one"),
+            Path("docs/tls-verification.md"): ("Site Manager", "always verifies"),
+            Path("apps/network/docs/transports.md"): (
+                "Site Manager (port 3003)",
+                "UNIFI_SITEMANAGER_MCP_HTTP_AUTH_TOKEN",
+            ),
+        }
+        for path, phrases in surfaces.items():
+            content = " ".join(path.read_text(encoding="utf-8").split())
+            for phrase in phrases:
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertIn(phrase, content)
+
+    def test_relay_stays_opt_in_for_site_manager(self):
+        surfaces = (
+            Path("README.md"),
+            Path("QUICKSTART.md"),
+            Path("SECURITY.md"),
+            Path("PRIVACY.md"),
+            Path(".env.example"),
+            Path("docs/privacy.html"),
+            Path("docs/cross-product.md"),
+            Path("apps/network/docs/transports.md"),
+        )
+        for path in surfaces:
+            content = " ".join(path.read_text(encoding="utf-8").split()).lower()
+            with self.subTest(path=path):
+                self.assertRegex(content, r"relay does not (?:include|reach) [^.]*?(?:unless|by default)")
+                self.assertRegex(content, r"read the whole (?:ui |cloud )?account")
+
+    def test_api_readme_documents_every_site_manager_route(self):
+        spec = json.loads(Path("apps/api/openapi.json").read_text(encoding="utf-8"))
+        paths = sorted(path for path in spec["paths"] if path.startswith("/v1/sitemanager/"))
+        self.assertGreater(len(paths), 0)
+        readme = Path("apps/api/README.md").read_text(encoding="utf-8")
+        section = readme.split("## Site Manager cloud connection", 1)[1].split("\n## ", 1)[0]
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertIn(path, section)
+        for phrase in (
+            "unifi-api-server sitemanager add",
+            "--key-stdin",
+            "unifi-api-server sitemanager update --rotate-key",
+            "unifi-api-server sitemanager probe",
+            "unifi-api-server sitemanager delete",
+            "/admin/sitemanager",
+            "The `sitemanager` namespace",
+            "`admin` scope",
+            "`read` scope",
+            "can read the whole UI account",
+            "`503` `sitemanager_not_configured`",
+            "NOT_CONFIGURED",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, section)
+
+    def test_server_status_table_lists_innerspace_with_its_release_state(self):
+        readme = Path("README.md").read_text(encoding="utf-8")
+        status = "Beta" if INNERSPACE_RELEASED else "Not yet released"
+        self.assertIn(f"| [InnerSpace](apps/innerspace/) | {status} | {manifest_counts()['innerspace']} |", readme)
+
+    def test_unreleased_innerspace_is_not_presented_as_installable(self):
+        if INNERSPACE_RELEASED:
+            self.skipTest("unifi-innerspace-mcp is released")
+        for path in SERVER_SURFACES + INNERSPACE_APP_PAGES:
+            content = path.read_text(encoding="utf-8")
+            for text in INNERSPACE_RELEASE_ONLY_TEXT:
+                with self.subTest(path=path, text=text):
+                    self.assertNotIn(text, content)
+
+    def test_innerspace_is_named_as_not_yet_released_on_the_pages_that_list_servers(self):
+        if INNERSPACE_RELEASED:
+            self.skipTest("unifi-innerspace-mcp is released")
+        for path in (
+            Path("README.md"),
+            Path("QUICKSTART.md"),
+            Path("docs/README.md"),
+            Path("docs/ARCHITECTURE.md"),
+            Path("apps/innerspace/README.md"),
+        ):
+            content = " ".join(path.read_text(encoding="utf-8").split())
+            with self.subTest(path=path):
+                self.assertRegex(content, r"(?i)innerspace[^.|]*(?:not (?:yet )?(?:published|released)|unreleased)")
+
+    def test_released_innerspace_install_surfaces_are_present(self):
+        if not INNERSPACE_RELEASED:
+            self.skipTest("unifi-innerspace-mcp is not released")
+        expected = {
+            Path("README.md"): ("img.shields.io/pypi/v/unifi-innerspace-mcp", "uvx unifi-innerspace-mcp@latest"),
+            Path("QUICKSTART.md"): ("uvx unifi-innerspace-mcp@latest",),
+            Path("SECURITY.md"): ("| unifi-innerspace-mcp | Latest release (beta) |",),
+            Path("apps/innerspace/README.md"): (
+                "pypi.org/project/unifi-innerspace-mcp",
+                "pip install unifi-innerspace-mcp",
+                "docker pull ghcr.io/sirkirby/unifi-innerspace-mcp",
+            ),
+            Path("docs/index.html"): (
+                'uvx <span class="value">unifi-innerspace-mcp@latest</span>',
+                'pipx install <span class="value">unifi-innerspace-mcp</span>',
+                '<a href="https://pypi.org/project/unifi-innerspace-mcp/">InnerSpace</a>',
+            ),
+        }
+        for path, phrases in expected.items():
+            content = path.read_text(encoding="utf-8")
+            for phrase in phrases:
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertIn(phrase, content)
+        for path in SERVER_SURFACES + INNERSPACE_APP_PAGES:
+            content = " ".join(path.read_text(encoding="utf-8").split())
+            with self.subTest(path=path):
+                self.assertNotRegex(content, r"(?i)innerspace[^.|]*not (?:yet )?(?:published|released)")
+                # No plugin bundle exists yet; drop this check when one ships.
+                self.assertNotIn("unifi-innerspace@unifi-plugins", content)
+
+    def test_innerspace_is_listed_where_the_products_are_enumerated(self):
+        surfaces = {
+            Path("README.md"): ("unifi-innerspace-mcp", "apps/innerspace/docs/configuration.md", "InnerSpace"),
+            Path("QUICKSTART.md"): ("InnerSpace", "unifi-innerspace-mcp", "port 3005"),
+            Path("CONTRIBUTING.md"): ("apps/innerspace/", "innerspace/v*", "apps/innerspace/docs/troubleshooting.md"),
+            Path("SECURITY.md"): ("InnerSpace", "session", "UNIFI_API_KEY"),
+            Path("SUPPORT.md"): ("apps/innerspace/docs/troubleshooting.md", "InnerSpace"),
+            Path("PRIVACY.md"): ("InnerSpace", "floor plan"),
+            Path("docs/README.md"): ("apps/innerspace/docs/configuration.md", "apps/innerspace/docs/tools.md"),
+            Path("docs/ARCHITECTURE.md"): ("apps/innerspace", "unifi_core.innerspace"),
+            Path("docs/tool-index.md"): ("`innerspace_`", "InnerSpace differences"),
+            Path("docs/tls-verification.md"): ("InnerSpace", "UNIFI_INNERSPACE_SSL_FINGERPRINT"),
+            Path("docs/permissions.md"): ("InnerSpace", "nine domain tools"),
+            Path("docs/cross-product.md"): ("InnerSpace", "own family"),
+            Path("docs/support-bundles.md"): ("InnerSpace", "no support-bundle"),
+            Path("apps/api/README.md"): ("## InnerSpace console product", "innerspace_site_id"),
+        }
+        for path, phrases in surfaces.items():
+            content = " ".join(path.read_text(encoding="utf-8").split())
+            for phrase in phrases:
+                with self.subTest(path=path, phrase=phrase):
+                    self.assertIn(phrase, content)
+
+    def test_innerspace_docs_scope_the_read_only_guarantee_to_the_domain_tools(self):
+        shared = Path("docs/permissions.md").read_text(encoding="utf-8")
+        shared_section = (
+            shared.split("### InnerSpace: nothing to gate", 1)[1].split("\n### ", 1)[0].split("\n---", 1)[0]
+        )
+        pages = {
+            Path("apps/innerspace/README.md"): Path("apps/innerspace/README.md").read_text(encoding="utf-8"),
+            Path("apps/innerspace/docs/permissions.md"): Path("apps/innerspace/docs/permissions.md").read_text(
+                encoding="utf-8"
+            ),
+            Path("docs/permissions.md"): shared_section,
+        }
+        for path, text in pages.items():
+            content = " ".join(text.split())
+            with self.subTest(path=path):
+                self.assertRegex(content, r"(?i)nine (?:domain )?tools")
+                self.assertNotRegex(content, r"(?i)every tool[^.]*\bread-only|all (?:the )?tools[^.]*\bread-only")
+
+    def test_innerspace_docs_state_what_is_and_is_not_redacted_or_served(self):
+        tools = " ".join(Path("apps/innerspace/docs/tools.md").read_text(encoding="utf-8").split())
+        permissions = " ".join(Path("apps/innerspace/docs/permissions.md").read_text(encoding="utf-8").split())
+        self.assertIn("MAC addresses are not redacted", permissions)
+        self.assertIn("redacted by default", permissions)
+        self.assertNotRegex(permissions, r"(?i)always redacted")
+        self.assertIn("image_offset", tools)
+        self.assertIn("innerspace://plans/{plan_id}/image", tools)
+        self.assertIn("innerspace://plans/{plan_id}/image.jpg", tools)
+        self.assertNotIn("include_image", tools)
+        self.assertIn(
+            "never returns image bytes", " ".join(Path("apps/api/README.md").read_text(encoding="utf-8").split())
+        )
+
+    def test_api_readme_documents_every_innerspace_route(self):
+        spec = json.loads(Path("apps/api/openapi.json").read_text(encoding="utf-8"))
+        paths = sorted(path for path in spec["paths"] if "/innerspace/" in path)
+        self.assertGreater(len(paths), 0)
+        readme = Path("apps/api/README.md").read_text(encoding="utf-8")
+        section = " ".join(readme.split("## InnerSpace console product", 1)[1].split("\n## ", 1)[0].split())
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertIn(path, section)
+        for phrase in (
+            "`innerspace`",
+            "username and password",
+            "innerspace://plans/{plan_id}/image.jpg",
+            "BAD_REQUEST",
+            "UPSTREAM_ERROR",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, section)
 
     def test_public_pages_do_not_make_outdated_claims(self):
         for path in PUBLIC_PAGES:

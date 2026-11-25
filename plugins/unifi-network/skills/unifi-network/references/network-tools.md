@@ -1,6 +1,6 @@
-# Network Server Tool Reference (189 tools)
+# Network Server Tool Reference (217 tools)
 
-Complete reference for `unifi_*` tools. All read tools are always available. Mutating tools require permissions (see main skill for details).
+Complete reference for `unifi_*` tools. All read tools are always available. Mutating tools require permissions (see main skill for details). Permission variables use the server's config keys (`CLIENT_GROUPS`, `FIREWALL_POLICIES`, `OON_POLICIES`), not the `permission_category` shorthand in `tools_manifest.json` (`client_group`, `firewall`, `oon_policy`); a denied tool's error names the exact variable to set.
 
 ## Table of Contents
 - [Meta-Tools](#meta-tools)
@@ -11,6 +11,7 @@ Complete reference for `unifi_*` tools. All read tools are always available. Mut
 - [Networks & WLANs](#networks--wlans)
 - [DNS Records](#dns-records)
 - [Port Forwarding](#port-forwarding)
+- [NAT Rules](#nat-rules)
 - [QoS / Traffic Shaping](#qos--traffic-shaping)
 - [Traffic Flows](#traffic-flows)
 - [Traffic Routes](#traffic-routes)
@@ -18,6 +19,7 @@ Complete reference for `unifi_*` tools. All read tools are always available. Mut
 - [Routing](#routing)
 - [MAC ACL Rules](#mac-acl-rules)
 - [Events & Alarms](#events--alarms)
+- [Incident Evidence](#incident-evidence)
 - [Statistics](#statistics)
 - [Hotspot / Vouchers](#hotspot--vouchers)
 - [User Groups](#user-groups)
@@ -34,15 +36,16 @@ Always available, regardless of registration mode.
 |------|---------|
 | `unifi_tool_index` | Discover tools (names+descriptions by default; pass `include_schemas` for full schemas) |
 | `unifi_execute` | Execute any tool by name (essential in lazy mode) |
-| `unifi_batch` | Run multiple tools in parallel |
-| `unifi_batch_status` | Check status of an async batch job |
+| `unifi_batch` | Run several tools as jobs: writes one at a time in submission order, reads concurrently up to a cap |
+| `unifi_batch_status` | Check job status: `queued` (with its `position` among the writes ahead), `running`, `done`, `error` or `cancelled` |
+| `unifi_batch_cancel` | Cancel jobs that are still `queued`; a running or finished job is reported, not cancelled |
 
 ---
 
 ## Clients
 
 <!-- AUTO:tools:clients -->
-12 tools.
+13 tools.
 
 | Tool | Type | Description |
 |------|------|-------------|
@@ -55,6 +58,7 @@ Always available, regardless of registration mode.
 | `unifi_force_reconnect_client` | Mutate | Force a client to reconnect to the network (kick) by MAC address |
 | `unifi_forget_client` | Mutate | Remove/forget a client from the controller's known client history by MAC address. |
 | `unifi_rename_client` | Mutate | Rename a client/device in the Unifi Network controller by MAC address |
+| `unifi_set_client_fixed_ap` | Mutate | Enable or disable a wireless client's fixed access-point association. |
 | `unifi_set_client_ip_settings` | Mutate | Set fixed IP address and/or local DNS record for a client device. |
 | `unifi_unauthorize_guest` | Mutate | Revoke authorization for a guest client by MAC address |
 | `unifi_unblock_client` | Mutate | Unblock a previously blocked client/device by MAC address |
@@ -64,13 +68,14 @@ Always available, regardless of registration mode.
 - `unifi_lookup_by_ip` is the fastest way to find a specific client when you know its IP
 - `unifi_list_clients` returns all currently connected clients — for historical, use events
 - MAC addresses are the primary identifier for client operations (format: `AA:BB:CC:DD:EE:FF`)
+- `unifi_set_client_ip_settings` saves a fixed IP on the network whose subnet holds it (or `network_id`); the preview warns when that isn't the client's last network. To release a fixed IP while its local DNS record is on, set `local_dns_record_enabled=false` in the same call
 
 ---
 
 ## Devices
 
 <!-- AUTO:tools:devices -->
-21 tools.
+23 tools.
 
 | Tool | Type | Description |
 |------|------|-------------|
@@ -87,7 +92,9 @@ Always available, regardless of registration mode.
 | `unifi_locate_device` | Mutate | Toggle device locate mode (LED blinking) to physically identify a device. |
 | `unifi_reboot_device` | Mutate | Reboot a specific device by MAC address |
 | `unifi_rename_device` | Mutate | Rename a device in the Unifi Network controller by MAC address |
+| `unifi_set_device_ip_settings` | Mutate | Set an adopted device's IP settings: DHCP, or a static address with netmask, gateway and DNS. |
 | `unifi_set_device_led` | Mutate | Set the LED override state on a specific device. |
+| `unifi_set_device_outdoor_mode` | Mutate | Set an access point's outdoor mode override, which decides the channels it may use (in ETSI countries outdoor APs may not use 5 GHz chann... |
 | `unifi_set_outlet_state` | Mutate | Set per-outlet relay state (on/off) and optionally cycle_enabled on a UniFi Smart Power PDU (UP6 / USP-Strip). |
 | `unifi_set_site_leds` | Mutate | Toggle all device LEDs site-wide on or off. |
 | `unifi_toggle_device` | Mutate | Enable or disable a device without unadopting it. |
@@ -107,25 +114,30 @@ Always available, regardless of registration mode.
 ## Firewall
 
 <!-- AUTO:tools:firewall -->
-15 tools.
+20 tools.
 
 | Tool | Type | Description |
 |------|------|-------------|
 | `unifi_get_firewall_group_details` | Read | Get detailed configuration for a specific firewall group by ID. |
 | `unifi_get_firewall_policy_details` | Read | Get detailed configuration for a specific firewall policy by ID. |
+| `unifi_get_firewall_policy_order` | Read | Get the order of the user-defined firewall policies between two zones through the V2 API, as V2 policy IDs split into before_predefined_i... |
 | `unifi_get_firewall_policy_ordering` | Read | Get user-defined firewall policy ordering for a source/destination firewall zone pair. |
 | `unifi_list_firewall_groups` | Read | List firewall groups (address and port groups) used as reusable objects in firewall policies. |
 | `unifi_list_firewall_policies` | Read | List firewall policies configured on the Unifi Network controller. |
-| `unifi_list_firewall_zones` | Read | List controller firewall zones (V2 API). |
+| `unifi_list_firewall_zones` | Read | List controller firewall zones (V2 API) with the network IDs assigned to each (networks; resolve them with unifi_list_networks). |
 | `unifi_list_legacy_firewall_rules` | Read | List legacy pre-zone-based firewall rules from the UniFi controller. |
 | `unifi_create_firewall_group` | Mutate | Create a new firewall group (address or port group). |
 | `unifi_create_firewall_policy` | Mutate | Create a V2 zone-based firewall policy with schema validation. |
+| `unifi_create_firewall_zone` | Mutate | Create a new firewall zone. |
 | `unifi_delete_firewall_group` | Mutate | Delete a firewall group. |
 | `unifi_delete_firewall_policy` | Mutate | Delete a firewall policy by ID. |
+| `unifi_delete_firewall_zone` | Mutate | Delete a firewall zone by ID. |
 | `unifi_reorder_firewall_policies` | Mutate | Reorder user-defined firewall policies for a source/destination firewall zone pair. |
+| `unifi_set_firewall_policy_order` | Mutate | Reorder the user-defined firewall policies between two zones through the V2 API, with a read-back of the applied order. |
 | `unifi_toggle_firewall_policy` | Mutate | Enable or disable a specific firewall policy by ID. |
 | `unifi_update_firewall_group` | Mutate | Update an existing firewall group. |
 | `unifi_update_firewall_policy` | Mutate | Update specific fields of an existing V2 zone-based firewall policy by ID. |
+| `unifi_update_firewall_zone` | Mutate | Rename an existing firewall zone by ID. |
 <!-- /AUTO:tools:firewall -->
 
 **Tips:**
@@ -222,6 +234,21 @@ Manage the controller's native Dynamic DNS provider entries (Settings → Intern
 
 ---
 
+## NAT Rules
+
+<!-- AUTO:tools:nat -->
+6 tools.
+
+| Tool | Type | Description |
+|------|------|-------------|
+| `unifi_get_nat_rule` | Read | Get a NAT rule from the V2 controller API. |
+| `unifi_list_nat_rules` | Read | List NAT rules from the V2 controller API. |
+| `unifi_create_nat_rule` | Mutate | Create an IPv4 V2 NAT rule (DNAT, SNAT or MASQUERADE) with verified readback; disabled by default. |
+| `unifi_delete_nat_rule` | Mutate | Delete a manual V2 NAT rule and verify its absence. |
+| `unifi_toggle_nat_rule` | Mutate | Set a manual V2 NAT rule's enabled state explicitly; setting its current state is a no-op. |
+| `unifi_update_nat_rule` | Mutate | Update a manual V2 NAT rule with verified fresh readback. |
+<!-- /AUTO:tools:nat -->
+
 ## Port Forwarding
 
 <!-- AUTO:tools:port_forwards -->
@@ -273,12 +300,13 @@ Manage the controller's native Dynamic DNS provider entries (Settings → Intern
 ## Traffic Routes
 
 <!-- AUTO:tools:traffic_routes -->
-4 tools.
+5 tools.
 
 | Tool | Type | Description |
 |------|------|-------------|
 | `unifi_get_traffic_route_details` | Read | Get detailed information for a specific traffic route by ID. |
 | `unifi_list_traffic_routes` | Read | List all traffic routes (policy-based routing rules) for the current site. |
+| `unifi_create_traffic_route` | Mutate | Create a narrowly scoped Traffic Route (policy-based route). |
 | `unifi_toggle_traffic_route` | Mutate | Toggle a traffic route on/off by ID. |
 | `unifi_update_traffic_route` | Mutate | Update a traffic route's settings. |
 <!-- /AUTO:tools:traffic_routes -->
@@ -288,16 +316,19 @@ Manage the controller's native Dynamic DNS provider entries (Settings → Intern
 ## VPN
 
 <!-- AUTO:tools:vpn -->
-7 tools.
+10 tools.
 
 | Tool | Type | Description |
 |------|------|-------------|
+| `unifi_get_teleport_settings` | Read | Get the site's Teleport VPN settings: whether Teleport is enabled and its client address range (subnet_cidr, gateway-address form such as... |
 | `unifi_get_vpn_client_details` | Read | Get details for a specific VPN client by ID. |
 | `unifi_get_vpn_server_details` | Read | Get details for a specific VPN server by ID. |
 | `unifi_list_vpn_clients` | Read | List all configured VPN clients (Wireguard, OpenVPN, etc). |
 | `unifi_list_vpn_servers` | Read | List all configured VPN servers (Wireguard, OpenVPN, L2TP, etc). |
 | `unifi_delete_vpn_client` | Mutate | Delete a VPN client configuration by ID. |
+| `unifi_update_teleport_settings` | Mutate | Change the Teleport VPN client address range (subnet_cidr), for example to move it off a range that collides with networks remote clients... |
 | `unifi_update_vpn_client_state` | Mutate | Enable or disable a specific VPN client by ID. |
+| `unifi_update_vpn_server_alternate_address` | Mutate | Update the advertised alternate hostname or IPv4 address for a WireGuard VPN server. |
 | `unifi_update_vpn_server_state` | Mutate | Enable or disable a specific VPN server by ID. |
 <!-- /AUTO:tools:vpn -->
 
@@ -345,12 +376,13 @@ Manage the controller's native Dynamic DNS provider entries (Settings → Intern
 ## Content Filtering
 
 <!-- AUTO:tools:content_filtering -->
-4 tools.
+5 tools.
 
 | Tool | Type | Description |
 |------|------|-------------|
 | `unifi_get_content_filter_details` | Read | Get detailed configuration for a specific content filtering profile by ID. |
 | `unifi_list_content_filters` | Read | List content filtering profiles. |
+| `unifi_create_content_filter` | Mutate | Create a content filtering profile with a non-empty blocked_categories list and exactly one non-empty client_macs or network_ids scope. |
 | `unifi_delete_content_filter` | Mutate | Delete a content filtering profile. |
 | `unifi_update_content_filter` | Mutate | Update an existing content filtering profile. |
 <!-- /AUTO:tools:content_filtering -->
@@ -381,14 +413,14 @@ Manage the controller's native Dynamic DNS provider entries (Settings → Intern
 | `unifi_delete_port_profile` | Mutate | Delete a port profile. |
 | `unifi_power_cycle_port` | Mutate | Power cycle PoE on a specific switch port. |
 | `unifi_set_jumbo_frames` | Mutate | Enable or disable jumbo frames on a switch. |
-| `unifi_set_switch_port_profile` | Mutate | Assign a port profile to a specific switch port. |
+| `unifi_set_switch_port_profile` | Mutate | Assign port profiles and other per-port overrides on a switch. |
 | `unifi_update_port_profile` | Mutate | Update an existing port profile. |
 | `unifi_update_switch_stp` | Mutate | Update STP (Spanning Tree Protocol) configuration for a switch. |
 <!-- /AUTO:tools:switch -->
 
 **Tips:**
 - Use `unifi_list_devices` to find switch MAC addresses (required for most switch tools)
-- Port overrides are a FULL REPLACEMENT — always fetch existing with `unifi_get_switch_ports` before modifying
+- Port override tools merge by `port_idx`: send only the ports to change, each with every field it should keep (read them with `unifi_get_switch_ports`); other ports keep their overrides. Clear a port's override with `remove_port_idxs`, and check the preview's current and proposed entries before confirming
 - System profiles (`attr_no_delete=true`) cannot be deleted
 - Port mirroring is limited by `switch_caps.max_mirror_sessions` (typically 1)
 - Link aggregation requires consecutive ports at the same speed
@@ -464,7 +496,7 @@ Manage the controller's native Dynamic DNS provider entries (Settings → Intern
 
 | Tool | Type | Description |
 |------|------|-------------|
-| `unifi_get_event_types` | Read | Get a list of known event type prefixes for filtering events. |
+| `unifi_get_event_types` | Read | Get recently observed exact event keys for filtering events. |
 | `unifi_list_alarms` | Read | Returns active alarms (security alerts, connectivity issues, firmware warnings). |
 | `unifi_list_events` | Read | Returns timestamped event log entries (client connects/disconnects, device state changes, firmware updates, config changes) sorted newest... |
 | `unifi_recent_events` | Read | Get recent events from the in-memory websocket buffer. |
@@ -479,6 +511,18 @@ Manage the controller's native Dynamic DNS provider entries (Settings → Intern
 
 ---
 
+## Incident Evidence
+
+<!-- AUTO:tools:incident_evidence -->
+1 tools.
+
+| Tool | Type | Description |
+|------|------|-------------|
+| `unifi_get_incident_evidence` | Read | Collects bounded, read-only Network event evidence for one incident window. |
+<!-- /AUTO:tools:incident_evidence -->
+
+---
+
 ## Statistics
 
 <!-- AUTO:tools:stats -->
@@ -489,18 +533,18 @@ Manage the controller's native Dynamic DNS provider entries (Settings → Intern
 | `unifi_get_alerts` | Read | Get recent alerts from the Unifi Network controller |
 | `unifi_get_anomalies` | Read | Get network anomaly detection events. |
 | `unifi_get_client_dpi_traffic` | Read | Get per-client DPI traffic data by application or category. |
-| `unifi_get_client_sessions` | Read | Get client session history. |
-| `unifi_get_client_stats` | Read | Get statistics for a specific client/device |
+| `unifi_get_client_sessions` | Read | Get client association sessions (connect time, disconnect time, duration, AP), newest first, for one client or all clients. |
+| `unifi_get_client_stats` | Read | Get a client's traffic time-series from the controller's per-client report. |
 | `unifi_get_client_wifi_details` | Read | Get detailed WiFi statistics for a single wireless client including signal, noise, satisfaction, tx/rx rates, retries, roam count, channe... |
 | `unifi_get_dashboard` | Read | Get the pre-aggregated site dashboard. |
 | `unifi_get_device_stats` | Read | Returns historical traffic time-series (rx/tx bytes, client counts) for one device by MAC or _id. |
-| `unifi_get_dpi_stats` | Read | Get Deep Packet Inspection (DPI) statistics (applications and categories) |
+| `unifi_get_dpi_stats` | Read | List the DPI restriction rules (per-application and per-category block or rate-limit rules) and the restriction groups that bundle them. |
 | `unifi_get_gateway_stats` | Read | Get gateway WAN/LAN performance history including bandwidth, CPU, and memory utilization. |
 | `unifi_get_ips_events` | Read | Get IPS/IDS security events (intrusion detection/prevention alerts). |
 | `unifi_get_network_stats` | Read | Get network statistics from the Unifi Network controller |
 | `unifi_get_site_dpi_traffic` | Read | Get actual DPI traffic data by application or category for the entire site. |
 | `unifi_get_speedtest_results` | Read | Get historical speedtest results including download, upload (Mbps), and latency (ms). |
-| `unifi_get_top_clients` | Read | Get a list of top clients by usage (sorted by total bytes) |
+| `unifi_get_top_clients` | Read | Rank clients by traffic inside a time window — the first call when working an upload or egress spike ('who sent data between 02:00 and 05... |
 <!-- /AUTO:tools:stats -->
 
 **Tips:**
@@ -518,7 +562,7 @@ Manage the controller's native Dynamic DNS provider entries (Settings → Intern
 | Tool | Type | Description |
 |------|------|-------------|
 | `unifi_get_voucher_details` | Read | Get detailed information about a specific voucher by its ID |
-| `unifi_list_vouchers` | Read | List all hotspot vouchers for the current site. |
+| `unifi_list_vouchers` | Read | List hotspot vouchers for the current site. |
 | `unifi_create_voucher` | Mutate | Create hotspot voucher(s) for guest network access. |
 | `unifi_revoke_voucher` | Mutate | Revoke/delete a hotspot voucher by its ID, preventing further use |
 <!-- /AUTO:tools:hotspot -->
@@ -547,20 +591,26 @@ Manage the controller's native Dynamic DNS provider entries (Settings → Intern
 ## System
 
 <!-- AUTO:tools:system,config -->
-10 tools.
+16 tools.
 
 | Tool | Type | Description |
 |------|------|-------------|
 | `unifi_get_autobackup_settings` | Read | Get auto-backup settings (enabled state, schedule, retention count, cloud backup). |
-| `unifi_get_network_health` | Read | Returns per-subsystem health status for WAN, LAN, WLAN, and VPN — each with status, number of gateways/switches/APs, and active user counts. |
-| `unifi_get_site_settings` | Read | Get current site settings (e.g., country code, timezone, connectivity monitoring). |
-| `unifi_get_snmp_settings` | Read | Get current SNMP settings for the site (enabled state, community string). |
-| `unifi_get_system_info` | Read | Returns controller version, uptime, hostname, memory/CPU usage, and update availability. |
+| `unifi_get_mdns_settings` | Read | Get site-wide mDNS service settings and read-only network scope. |
+| `unifi_get_mgmt_settings` | Read | Get the site's device management (mgmt) settings, read-only: device SSH state and user name, password-auth flag, authorised-key count, wh... |
+| `unifi_get_network_health` | Read | Returns per-subsystem health for WAN, WWW, LAN, WLAN, and VPN: status, device counts (gateways/switches/APs, adopted, disconnected, pendi... |
+| `unifi_get_site_settings` | Read | Get current site settings: site identity, regulatory country code, timezone, connectivity monitor (enabled, uplink type) and NTP servers. |
+| `unifi_get_snmp_settings` | Read | Get current SNMP settings for the site: v1/v2c enabled state and community string, SNMPv3 enabled state and user name. |
+| `unifi_get_system_info` | Read | Returns controller version, uptime, hostname, device and client counts, update availability, and console CPU and memory usage. |
+| `unifi_get_threat_management_settings` | Read | Get site-wide threat management (IDS/IPS) and traffic identification settings. |
+| `unifi_get_threat_posture` | Read | Get CyberSecure threat posture for HOUR, DAY, WEEK, or MONTH, including allowlisted gateway signature status. |
 | `unifi_list_backups` | Read | List available backups on the controller. |
 | `unifi_create_backup` | Mutate | Create a new backup of the controller configuration. |
 | `unifi_delete_backup` | Mutate | Delete a backup file from the controller. |
 | `unifi_update_autobackup_settings` | Mutate | Update auto-backup settings. |
-| `unifi_update_snmp_settings` | Mutate | Update SNMP settings for the site (enable/disable, set community string). |
+| `unifi_update_mdns_settings` | Mutate | Update site-wide mDNS service mode, predefined services, or custom services. |
+| `unifi_update_snmp_settings` | Mutate | Update SNMP settings for the site: v1/v2c (enabled, community) and SNMPv3 (enabled_v3, username, x_password). |
+| `unifi_update_threat_management_settings` | Mutate | Update site-wide IPS mode/category selection or traffic identification settings and verify persistence. |
 <!-- /AUTO:tools:system,config -->
 
 **Tips:**
@@ -573,30 +623,30 @@ Manage the controller's native Dynamic DNS provider entries (Settings → Intern
 
 ### "Who's eating all the bandwidth?"
 1. `unifi_get_top_clients` → find the top bandwidth consumers
-2. `unifi_get_client_details(mac="...")` → identify the device
-3. `unifi_get_dpi_stats` → see what application categories are using bandwidth
+2. `unifi_get_client_details(mac_address="...")` → identify the device
+3. `unifi_get_site_dpi_traffic` → see what applications and categories are using bandwidth
 
 ### "Client can't connect to WiFi"
 1. `unifi_list_clients` → see if client appears at all
-2. `unifi_lookup_by_ip(ip="...")` → quick lookup if IP is known
+2. `unifi_lookup_by_ip(ip_address="...")` → quick lookup if IP is known
 3. `unifi_list_blocked_clients` → check if it's been blocked
 4. `unifi_list_wlans` → verify SSID is active
 5. `unifi_list_events` → look for connection failure events
 
 ### "Set up a guest network"
 1. `unifi_list_networks` → see existing networks
-2. `unifi_create_network(name="Guest", vlan_id=100, ...)` → create VLAN
-3. `unifi_create_wlan(name="Guest WiFi", network_id="...", security="wpa2", ...)` → create SSID
+2. `unifi_create_network(network_data={"name": "Guest", "purpose": "vlan-only", "vlan": 100})` → create VLAN
+3. `unifi_create_wlan(wlan_data={"name": "Guest WiFi", "networkconf_id": "...", "security": "open"})` → create SSID
 4. `unifi_create_voucher(...)` → create access codes
 
 ### "Open a port for a game server"
-1. `unifi_lookup_by_ip(ip="192.168.1.50")` → confirm the server is on the network
-2. `unifi_create_simple_port_forward(name="Game Server", dst_port=25565, fwd_ip="192.168.1.50", ...)` → create rule
+1. `unifi_lookup_by_ip(ip_address="192.168.1.50")` → confirm the server is on the network
+2. `unifi_create_simple_port_forward(rule={"name": "Game Server", "ext_port": "25565", "to_ip": "192.168.1.50"})` → create rule
 3. `unifi_list_firewall_policies` → verify no firewall rule blocks it
 
 ### "Network health check"
 ```
-unifi_batch(tools=[
+unifi_batch(operations=[
     {"tool": "unifi_get_system_info"},
     {"tool": "unifi_get_network_health"},
     {"tool": "unifi_list_devices"},
@@ -606,6 +656,6 @@ unifi_batch(tools=[
 ```
 
 ### "What happened in the last hour?"
-1. `unifi_list_events(start="<1 hour ago ISO>")` → recent events
+1. `unifi_list_events(within_hours=1, start=0)` → recent events
 2. `unifi_list_alarms` → any active alarms
 3. `unifi_get_alerts` → system alerts

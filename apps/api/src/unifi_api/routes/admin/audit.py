@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +23,7 @@ from unifi_api.auth.middleware import require_scope
 from unifi_api.auth.scopes import Scope
 from unifi_api.db.models import AuditLog
 from unifi_api.routes.admin._common import render
-from unifi_api.services.audit import add_audit_subscriber
+from unifi_api.services.audit import add_audit_subscriber, parse_ts_bound
 from unifi_api.services.pagination import Cursor, InvalidCursor, paginate
 
 router = APIRouter()
@@ -40,6 +39,7 @@ def _row_view(r: AuditLog) -> dict[str, Any]:
         "ts": r.ts.isoformat(),
         "key_id_prefix": r.key_id_prefix,
         "controller": r.controller,
+        "sitemanager_connection": r.sitemanager_connection,
         "target": r.target,
         "outcome": r.outcome,
         "error_kind": r.error_kind,
@@ -54,6 +54,7 @@ def _audit_key(r: AuditLog) -> tuple:
 def _build_filtered_query(
     *,
     controller: str | None,
+    sitemanager_connection: str | None = None,
     outcome: str | None,
     since: str | None,
     until: str | None,
@@ -62,16 +63,18 @@ def _build_filtered_query(
     stmt = select(AuditLog)
     if controller:
         stmt = stmt.where(AuditLog.controller == controller)
+    if sitemanager_connection:
+        stmt = stmt.where(AuditLog.sitemanager_connection == sitemanager_connection)
     if outcome:
         stmt = stmt.where(AuditLog.outcome == outcome)
     if since:
         try:
-            stmt = stmt.where(AuditLog.ts >= datetime.fromisoformat(since))
+            stmt = stmt.where(AuditLog.ts >= parse_ts_bound(since))
         except ValueError:
             raise HTTPException(status_code=400, detail="invalid 'since' timestamp")
     if until:
         try:
-            stmt = stmt.where(AuditLog.ts <= datetime.fromisoformat(until))
+            stmt = stmt.where(AuditLog.ts <= parse_ts_bound(until))
         except ValueError:
             raise HTTPException(status_code=400, detail="invalid 'until' timestamp")
     if q:
@@ -93,6 +96,7 @@ async def audit_page(request: Request):
 async def audit_rows(
     request: Request,
     controller: str | None = Query(None),
+    sitemanager_connection: str | None = Query(None),
     outcome: str | None = Query(None),
     since: str | None = Query(None),
     until: str | None = Query(None),
@@ -103,6 +107,7 @@ async def audit_rows(
     sm = request.app.state.sessionmaker
     stmt = _build_filtered_query(
         controller=controller,
+        sitemanager_connection=sitemanager_connection,
         outcome=outcome,
         since=since,
         until=until,
@@ -130,6 +135,7 @@ async def audit_rows(
         f"{k}={v}"
         for k, v in (
             ("controller", controller),
+            ("sitemanager_connection", sitemanager_connection),
             ("outcome", outcome),
             ("since", since),
             ("until", until),
@@ -183,12 +189,14 @@ async def _admin_audit_event_stream(filter_fn):
         unsub()
 
 
-def _make_filter_fn(*, outcome, q):
+def _make_filter_fn(*, outcome, q, sitemanager_connection=None):
     """Build a filter_fn closure for the live-tail subscriber."""
-    if not outcome and not q:
+    if not outcome and not q and not sitemanager_connection:
         return None
 
     def _fn(row: dict) -> bool:
+        if sitemanager_connection and row.get("sitemanager_connection") != sitemanager_connection:
+            return False
         if outcome and row.get("outcome") != outcome:
             return False
         if q and q.lower() not in str(row.get("target", "")).lower():
@@ -205,11 +213,12 @@ def _make_filter_fn(*, outcome, q):
 )
 async def audit_stream(
     request: Request,
+    sitemanager_connection: str | None = Query(None),
     outcome: str | None = Query(None),
     q: str | None = Query(None),
 ):
     return StreamingResponse(
-        _admin_audit_event_stream(_make_filter_fn(outcome=outcome, q=q)),
+        _admin_audit_event_stream(_make_filter_fn(outcome=outcome, q=q, sitemanager_connection=sitemanager_connection)),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -227,6 +236,7 @@ async def audit_stream(
 async def audit_export_csv(
     request: Request,
     controller: str | None = Query(None),
+    sitemanager_connection: str | None = Query(None),
     outcome: str | None = Query(None),
     since: str | None = Query(None),
     until: str | None = Query(None),
@@ -235,6 +245,7 @@ async def audit_export_csv(
     sm = request.app.state.sessionmaker
     stmt = _build_filtered_query(
         controller=controller,
+        sitemanager_connection=sitemanager_connection,
         outcome=outcome,
         since=since,
         until=until,
@@ -256,6 +267,7 @@ async def audit_export_csv(
                 "outcome",
                 "error_kind",
                 "detail",
+                "sitemanager_connection",
             ]
         )
         yield buf.getvalue()
@@ -272,6 +284,7 @@ async def audit_export_csv(
                     r.outcome,
                     r.error_kind or "",
                     r.detail or "",
+                    r.sitemanager_connection or "",
                 ]
             )
             yield buf.getvalue()

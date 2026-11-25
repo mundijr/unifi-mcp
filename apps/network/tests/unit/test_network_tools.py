@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from unifi_core.redaction import REDACTED
-from unifi_core.write_verification import failed_write, verify_write
+from unifi_core.write_verification import verify_write
 
 os.environ.setdefault("UNIFI_HOST", "127.0.0.1")
 os.environ.setdefault("UNIFI_USERNAME", "test")
@@ -64,23 +64,6 @@ class TestUpdateNetwork:
 
         assert result["success"] is False
         assert "update_data cannot be empty" in result["error"]
-
-    @pytest.mark.asyncio
-    async def test_invalid_field_type(self):
-        """Wrong field types are rejected before preview or controller access."""
-        with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
-            from unifi_network_mcp.tools.network import update_network
-
-            result = await update_network(
-                network_id="net001",
-                update_data={"dhcpd_leasetime": "not-an-int"},
-                confirm=True,
-            )
-
-        assert result["success"] is False
-        assert "Invalid network update data" in result["error"]
-        mock_mgr.get_network_details.assert_not_called()
-        mock_mgr.update_network.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_network_not_found(self):
@@ -149,28 +132,6 @@ class TestUpdateNetwork:
         assert result["details"]["domain_name"] == "new.example.com"
 
     @pytest.mark.asyncio
-    async def test_manager_error_surfaces_verbatim(self):
-        """Controller error detail from the structured manager result reaches the caller."""
-        controller_error = "{'meta': {'rc': 'error', 'msg': 'api.err.MissingIPAddress'}, 'data': []}"
-        with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
-            mock_mgr.get_network_details = AsyncMock(return_value=SAMPLE_NETWORK)
-            mock_mgr.update_network = AsyncMock(return_value=failed_write(controller_error, operation="update"))
-
-            from unifi_network_mcp.tools.network import update_network
-
-            result = await update_network(
-                network_id="net001",
-                update_data={"dhcpguard_enabled": True},
-                confirm=True,
-            )
-
-        assert result["success"] is False
-        assert "api.err.MissingIPAddress" in result["error"]
-        assert "net001" in result["error"]
-        # Ensure we're NOT returning the old misleading constant message
-        assert "might not be fully implemented" not in result["error"]
-
-    @pytest.mark.asyncio
     async def test_manager_structured_result_contract(self):
         """A regression to a bare bool is rejected instead of reporting phantom success."""
         with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
@@ -189,25 +150,6 @@ class TestUpdateNetwork:
         # The tool catches the TypeError in its except block and returns error dict
         assert result["success"] is False
 
-    @pytest.mark.asyncio
-    async def test_vlan_range_validation(self):
-        """VLAN ID outside 1-4094 is rejected by cross-field validation."""
-        with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
-            mock_mgr.get_network_details = AsyncMock(return_value=SAMPLE_NETWORK)
-            mock_mgr.update_network = AsyncMock()
-
-            from unifi_network_mcp.tools.network import update_network
-
-            result = await update_network(
-                network_id="net001",
-                update_data={"vlan": "5000"},
-                confirm=True,
-            )
-
-        assert result["success"] is False
-        assert "1 and 4094" in result["error"]
-        mock_mgr.update_network.assert_not_called()
-
 
 SAMPLE_WAN = {
     "_id": "wan001",
@@ -216,6 +158,8 @@ SAMPLE_WAN = {
     "wan_networkgroup": "WAN",
     "wan_type": "dhcp",
     "wan_dns_preference": "auto",
+    "wan_dns1": "",
+    "wan_dns2": "",
     "wan_smartq_enabled": False,
 }
 
@@ -245,7 +189,9 @@ async def test_update_network_preview_read_failure_returns_structured_error():
     [
         ({"vlan": "not-an-integer"}, "must be an integer"),
         ({"vlan": 5000}, "between 1 and 4094"),
+        ({"vlan": "5000"}, "1 and 4094"),
         ({"ip_subnet": "not-a-cidr"}, "valid IPv4 or IPv6 CIDR"),
+        ({"dhcpd_leasetime": "not-an-int"}, "Invalid network update data"),
     ],
 )
 async def test_update_network_rejects_malformed_values_before_preview(update_data, error_fragment):
@@ -282,6 +228,8 @@ class TestGetNetworkDetailsWanSummary:
         """summary=true,include='wan' exposes the curated WAN config section."""
         wan = {
             **SAMPLE_WAN,
+            "wan_dns1": "1.1.1.1",
+            "wan_dns2": "8.8.8.8",
             "wan_load_balance_type": "weighted",
             "wan_load_balance_weight": 50,
             "wan_failover_priority": 1,
@@ -311,6 +259,8 @@ class TestGetNetworkDetailsWanSummary:
         assert result["success"] is True
         assert result["summary_mode"] is True
         assert result["details"]["wan_type"] == "dhcp"
+        assert result["details"]["wan_dns1"] == "1.1.1.1"
+        assert result["details"]["wan_dns2"] == "8.8.8.8"
         assert result["details"]["wan_load_balance_weight"] == 50
         assert result["details"]["igmp_proxy_for"] == ["net-a"]
         # IPv6 WAN keys present in the curated summary section (guards key typos/drops)
@@ -329,20 +279,46 @@ class TestGetNetworkDetailsWanSummary:
         assert "dhcpd_enabled" not in result["details"]
 
 
+class TestGetNetworkDetailsIpv6Summary:
+    """LAN IPv6 fields in get_network_details summary mode."""
+
+    @pytest.mark.asyncio
+    async def test_ipv6_summary_section_includes_ipv6_subnet(self):
+        static_network = {
+            **SAMPLE_NETWORK,
+            "ipv6_interface_type": "static",
+            "ipv6_subnet": "fd00:0:0:50::1/64",
+        }
+        with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
+            mock_mgr.get_network_details = AsyncMock(return_value=static_network)
+            mock_mgr._connection.site = "default"
+
+            from unifi_network_mcp.tools.network import get_network_details
+
+            result = await get_network_details(network_id="net001", summary=True, include="ipv6")
+
+        assert result["success"] is True
+        assert result["details"]["ipv6_subnet"] == "fd00:0:0:50::1/64"
+
+
 class TestUpdateNetworkWanFields:
     """WAN field updates + connectivity-loss warnings in the confirm-preview."""
 
     @pytest.mark.asyncio
-    async def test_wan_partial_update_forwards_only_changed_field(self):
-        """Tool forwards ONLY the changed field to the manager; the merge/preservation step
-        is the manager's deep_merge (covered in the manager suite), so this asserts forwarding."""
-        updated = {**SAMPLE_WAN, "wan_smartq_enabled": True}
+    async def test_confirmed_update_forwards_firewall_zone_and_wan_monitor_fields(self):
+        fields = {
+            "firewall_zone_id": "zone-v2-1",
+            "wan_sla": "sla-1",
+            "report_wan_event": False,
+        }
+        updated = {**SAMPLE_WAN, **fields}
         with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
-            mock_mgr.get_network_details = AsyncMock(side_effect=[SAMPLE_WAN, updated])
+            mock_mgr._connection.site = "default"
+            mock_mgr.get_network_details = AsyncMock(return_value=SAMPLE_WAN)
             mock_mgr.update_network = AsyncMock(
                 return_value=verify_write(
                     operation="update",
-                    requested={"wan_smartq_enabled": True},
+                    requested=fields,
                     before=SAMPLE_WAN,
                     after=updated,
                 )
@@ -350,15 +326,26 @@ class TestUpdateNetworkWanFields:
 
             from unifi_network_mcp.tools.network import update_network
 
-            result = await update_network(
-                network_id="wan001",
-                update_data={"wan_smartq_enabled": True},
-                confirm=True,
-            )
+            result = await update_network("wan001", fields, confirm=True)
 
         assert result["success"] is True
-        forwarded = mock_mgr.update_network.call_args[0][1]
-        assert forwarded == {"wan_smartq_enabled": True}
+        mock_mgr.update_network.assert_awaited_once_with("wan001", fields)
+
+    @pytest.mark.asyncio
+    async def test_firewall_zone_preview_warns_about_security_scope(self):
+        with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
+            mock_mgr.get_network_details = AsyncMock(return_value=SAMPLE_NETWORK)
+
+            from unifi_network_mcp.tools.network import update_network
+
+            result = await update_network(
+                "net001",
+                {"firewall_zone_id": "zone-v2-1"},
+                confirm=False,
+            )
+
+        warnings = result.get("warnings") or []
+        assert any("security policies" in warning for warning in warnings)
 
     @pytest.mark.asyncio
     async def test_wan_preview_warns_on_connectivity_critical(self):
@@ -382,8 +369,9 @@ class TestUpdateNetworkWanFields:
         mock_mgr.update_network.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_wan_preview_no_warning_for_safe_field(self):
-        """A non-connectivity-critical WAN field (smartq) emits no warning."""
+    @pytest.mark.parametrize("update_data", [{"wan_smartq_enabled": True}, {"ipv6_enabled": True}])
+    async def test_wan_preview_no_warning_for_safe_field(self, update_data):
+        """Non-connectivity-critical WAN fields (smartq, dual-stack IPv6) emit no warning."""
         with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
             mock_mgr.get_network_details = AsyncMock(return_value=SAMPLE_WAN)
             mock_mgr.update_network = AsyncMock()
@@ -392,7 +380,7 @@ class TestUpdateNetworkWanFields:
 
             result = await update_network(
                 network_id="wan001",
-                update_data={"wan_smartq_enabled": True},
+                update_data=update_data,
                 confirm=False,
             )
 
@@ -418,10 +406,13 @@ class TestUpdateNetworkWanFields:
         valid_values = {
             "wan_type": "static",
             "wan_networkgroup": "WAN2",
-            "wan_dns_preference": "manual",
+            "wan_dns_preference": "auto",
+            "wan_dns1": "1.1.1.1",
+            "wan_dns2": "8.8.8.8",
             "wan_load_balance_type": "weighted",
             "wan_load_balance_weight": 50,
             "wan_failover_priority": 1,
+            "wan_sla": "sla-object-id",
             "wan_vlan_enabled": False,
             "mac_override_enabled": False,
         }
@@ -434,6 +425,43 @@ class TestUpdateNetworkWanFields:
             warnings = result.get("warnings") or []
             assert any("interrupt internet" in w for w in warnings), f"{field}: no warning fired"
             assert any(field in w for w in warnings), f"{field}: not named in warning"
+
+    @pytest.mark.asyncio
+    async def test_wan_manual_dns_without_primary_is_not_confirmable(self):
+        with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
+            mock_mgr.get_network_details = AsyncMock(return_value=SAMPLE_WAN)
+            mock_mgr.update_network = AsyncMock()
+            from unifi_network_mcp.tools.network import update_network
+
+            result = await update_network(
+                network_id="wan001",
+                update_data={"wan_dns_preference": "manual"},
+                confirm=False,
+            )
+
+        assert result["success"] is False
+        assert "wan_dns1" in result["error"]
+        assert result.get("requires_confirmation") is not True
+        mock_mgr.update_network.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_wan_manual_dns_with_primary_is_previewed_and_warned(self):
+        with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
+            mock_mgr.get_network_details = AsyncMock(return_value=SAMPLE_WAN)
+            mock_mgr.update_network = AsyncMock()
+            from unifi_network_mcp.tools.network import update_network
+
+            result = await update_network(
+                network_id="wan001",
+                update_data={"wan_dns_preference": "manual", "wan_dns1": "1.1.1.1"},
+                confirm=False,
+            )
+
+        assert result["success"] is True
+        assert result["requires_confirmation"] is True
+        assert result["preview"]["proposed"]["wan_dns1"] == "1.1.1.1"
+        assert any("interrupt internet" in warning for warning in result["warnings"])
+        mock_mgr.update_network.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_wan_preview_no_warning_for_non_wan_network(self):
@@ -482,20 +510,6 @@ class TestUpdateNetworkWanFields:
         assert "0 and 100" in result["error"]
         assert result.get("requires_confirmation") is not True
         mock_mgr.get_network_details.assert_not_called()
-        mock_mgr.update_network.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_wan_ipv6_field_no_connectivity_warning(self):
-        """IPv6 WAN fields are dual-stack and not connectivity-critical -> no warning."""
-        with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
-            mock_mgr.get_network_details = AsyncMock(return_value=SAMPLE_WAN)
-            mock_mgr.update_network = AsyncMock()
-            from unifi_network_mcp.tools.network import update_network
-
-            result = await update_network(network_id="wan001", update_data={"ipv6_enabled": True}, confirm=False)
-
-        assert result.get("requires_confirmation") is True
-        assert not result.get("warnings")
         mock_mgr.update_network.assert_not_called()
 
     @pytest.mark.asyncio
@@ -593,71 +607,39 @@ class TestWlanToolRedaction:
         assert result["preview"]["will_create"]["x_passphrase"] == REDACTED
 
 
-class TestCreateWlanNetworkconfId:
-    """create_wlan must forward networkconf_id to the manager regardless of whether
-    the caller uses the controller field name (networkconf_id) or the model field name (network_id)."""
+class TestCreateWlanFieldsReachManager:
+    """create_wlan must forward fields to the manager: networkconf_id whether the caller uses
+    the controller field name (networkconf_id) or the model field name (network_id), and the
+    roaming fields, which pass through the WLAN_MUTABLE_FIELDS filter."""
 
     @pytest.mark.asyncio
-    async def test_networkconf_id_alias_reaches_manager(self):
-        created = {"_id": "w99", "name": "HomeSSID", "networkconf_id": "net-abc"}
-        with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
-            mock_mgr.create_wlan = AsyncMock(
-                return_value=verify_write(operation="create", requested={}, after=created, metadata={"wlan_id": "w99"})
-            )
-            mock_mgr._connection.site = "default"
-
-            from unifi_network_mcp.tools.network import create_wlan
-
-            result = await create_wlan(
+    @pytest.mark.parametrize(
+        ("extra", "expected"),
+        [
+            ({"networkconf_id": "net-abc"}, {"networkconf_id": "net-abc"}),
+            ({"network_id": "net-abc"}, {"networkconf_id": "net-abc"}),
+            (
+                # rrm_enabled False and the negative RSSIs are deliberate: a
+                # truthiness filter anywhere on this path would silently eat them.
                 {
-                    "name": "HomeSSID",
-                    "security": "wpapsk",
-                    "x_passphrase": "password1",
-                    "networkconf_id": "net-abc",
+                    "rrm_enabled": False,
+                    "roaming_assistant_na_enabled": True,
+                    "roaming_assistant_na_rssi": -77,
+                    "roaming_assistant_6e_enabled": True,
+                    "roaming_assistant_6e_rssi": -88,
                 },
-                confirm=True,
-            )
-
-        assert result["success"] is True
-        payload = mock_mgr.create_wlan.call_args[0][0]
-        assert payload.get("networkconf_id") == "net-abc", (
-            "networkconf_id was silently dropped before reaching the manager"
-        )
-        assert "network_id" not in payload
-
-    @pytest.mark.asyncio
-    async def test_network_id_model_name_also_works(self):
-        created = {"_id": "w99", "name": "HomeSSID", "networkconf_id": "net-abc"}
-        with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
-            mock_mgr.create_wlan = AsyncMock(
-                return_value=verify_write(operation="create", requested={}, after=created, metadata={"wlan_id": "w99"})
-            )
-            mock_mgr._connection.site = "default"
-
-            from unifi_network_mcp.tools.network import create_wlan
-
-            result = await create_wlan(
                 {
-                    "name": "HomeSSID",
-                    "security": "wpapsk",
-                    "x_passphrase": "password1",
-                    "network_id": "net-abc",
+                    "rrm_enabled": False,
+                    "roaming_assistant_na_enabled": True,
+                    "roaming_assistant_na_rssi": -77,
+                    "roaming_assistant_6e_enabled": True,
+                    "roaming_assistant_6e_rssi": -88,
                 },
-                confirm=True,
-            )
-
-        assert result["success"] is True
-        payload = mock_mgr.create_wlan.call_args[0][0]
-        assert payload.get("networkconf_id") == "net-abc"
-
-
-class TestCreateWlanRoamingFields:
-    """Adding the roaming fields to Wlan.MUTABLE_FIELDS also makes create_wlan accept
-    them, since it filters wlan_data through WLAN_MUTABLE_FIELDS. Pin that boundary:
-    the model-conversion tests would still pass if create_wlan dropped them here."""
-
-    @pytest.mark.asyncio
-    async def test_roaming_fields_reach_the_manager(self):
+            ),
+        ],
+        ids=["networkconf_id", "network_id_model_name", "roaming_fields"],
+    )
+    async def test_fields_reach_the_manager(self, extra, expected):
         created = {"_id": "w99", "name": "HomeSSID"}
         with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
             mock_mgr.create_wlan = AsyncMock(
@@ -668,28 +650,16 @@ class TestCreateWlanRoamingFields:
             from unifi_network_mcp.tools.network import create_wlan
 
             result = await create_wlan(
-                {
-                    "name": "HomeSSID",
-                    "security": "wpapsk",
-                    "x_passphrase": "password1",
-                    # rrm_enabled False and the negative RSSIs are deliberate: a
-                    # truthiness filter anywhere on this path would silently eat them.
-                    "rrm_enabled": False,
-                    "roaming_assistant_na_enabled": True,
-                    "roaming_assistant_na_rssi": -77,
-                    "roaming_assistant_6e_enabled": True,
-                    "roaming_assistant_6e_rssi": -88,
-                },
+                {"name": "HomeSSID", "security": "wpapsk", "x_passphrase": "password1", **extra},
                 confirm=True,
             )
 
         assert result["success"] is True
         payload = mock_mgr.create_wlan.call_args[0][0]
-        assert payload.get("rrm_enabled") is False, "rrm_enabled=False dropped before the manager"
-        assert payload.get("roaming_assistant_na_enabled") is True
-        assert payload.get("roaming_assistant_na_rssi") == -77
-        assert payload.get("roaming_assistant_6e_enabled") is True
-        assert payload.get("roaming_assistant_6e_rssi") == -88
+        for key, value in expected.items():
+            assert key in payload, f"{key} dropped before the manager"
+            assert payload[key] == value
+        assert "network_id" not in payload
 
 
 class TestUpdateWlanNetworkconfId:
@@ -761,6 +731,46 @@ async def test_update_wlan_preview_includes_minrate_dependencies():
         "minrate_ng_data_rate_kbps": 6000,
         "minrate_ng_enabled": True,
         "minrate_setting_preference": "manual",
+    }
+
+
+@pytest.mark.asyncio
+async def test_update_wlan_preview_includes_validated_schedule_windows():
+    current = {
+        "_id": "wlan001",
+        "name": "SSID",
+        "schedule_enabled": False,
+        "schedule_reversed": False,
+        "schedule_with_duration": [],
+    }
+    windows = [
+        {
+            "duration_minutes": 360,
+            "name": "Weeknight outage",
+            "start_days_of_week": ["mon", "tue", "wed", "thu", "fri"],
+            "start_hour": 1,
+            "start_minute": 0,
+        }
+    ]
+    with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
+        mock_mgr.get_wlan_details = AsyncMock(return_value=current)
+
+        from unifi_network_mcp.tools.network import update_wlan
+
+        result = await update_wlan(
+            wlan_id="wlan001",
+            update_data={
+                "schedule_enabled": True,
+                "schedule_reversed": True,
+                "schedule_with_duration": windows,
+            },
+            confirm=False,
+        )
+
+    assert result["preview"]["proposed"] == {
+        "schedule_enabled": True,
+        "schedule_reversed": True,
+        "schedule_with_duration": windows,
     }
 
 
@@ -907,3 +917,232 @@ class TestUpdateNetworkIpv6Preview:
 
         warnings = result.get("warnings") or []
         assert not any("delegated prefix" in w for w in warnings), result
+
+
+class TestUpdateNetworkIpv6Subnet:
+    """A static LAN IPv6 interface carries its gateway address and prefix in ipv6_subnet."""
+
+    @pytest.mark.asyncio
+    async def test_preview_accepts_ipv6_subnet_with_static_interface(self):
+        update_data = {"ipv6_interface_type": "static", "ipv6_subnet": "fd00:0:0:50::1/64"}
+        with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
+            mock_mgr.get_network_details = AsyncMock(return_value=SAMPLE_NETWORK)
+            mock_mgr.update_network = AsyncMock()
+
+            from unifi_network_mcp.tools.network import update_network
+
+            result = await update_network(network_id="net001", update_data=update_data, confirm=False)
+
+        assert result["success"] is True, result
+        assert result["requires_confirmation"] is True
+        assert result["preview"]["proposed"]["ipv6_subnet"] == "fd00:0:0:50::1/64"
+        mock_mgr.update_network.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_invalid_ipv6_subnet_is_rejected(self):
+        with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
+            mock_mgr.get_network_details = AsyncMock(return_value=SAMPLE_NETWORK)
+            mock_mgr.update_network = AsyncMock()
+
+            from unifi_network_mcp.tools.network import update_network
+
+            result = await update_network(network_id="net001", update_data={"ipv6_subnet": "not-a-cidr"}, confirm=True)
+
+        assert result["success"] is False
+        assert "'ipv6_subnet' must be a valid IPv6 CIDR" in result["error"]
+        mock_mgr.update_network.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_non_static_interface_type_with_ipv6_subnet_is_rejected(self):
+        with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
+            mock_mgr.get_network_details = AsyncMock(return_value=SAMPLE_NETWORK)
+            mock_mgr.update_network = AsyncMock()
+
+            from unifi_network_mcp.tools.network import update_network
+
+            result = await update_network(
+                network_id="net001",
+                update_data={"ipv6_interface_type": "pd", "ipv6_subnet": "fd00:0:0:50::1/64"},
+                confirm=True,
+            )
+
+        assert result["success"] is False
+        assert "only be set when 'ipv6_interface_type' is 'static'" in result["error"]
+        mock_mgr.update_network.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stored_type", ["pd", "none", None])
+    async def test_ipv6_subnet_alone_is_rejected_for_stored_non_static_network(self, stored_type):
+        stored = {**SAMPLE_NETWORK, "ipv6_interface_type": stored_type}
+        if stored_type is None:
+            stored.pop("ipv6_interface_type")
+        with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
+            mock_mgr.get_network_details = AsyncMock(return_value=stored)
+            mock_mgr.update_network = AsyncMock()
+
+            from unifi_network_mcp.tools.network import update_network
+
+            result = await update_network(
+                network_id="net001", update_data={"ipv6_subnet": "fd00:0:0:50::1/64"}, confirm=True
+            )
+
+        assert result["success"] is False
+        assert "effective 'ipv6_interface_type' is 'static'" in result["error"]
+        mock_mgr.update_network.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_ipv6_subnet_alone_is_accepted_for_stored_static_network(self):
+        stored = {**SAMPLE_NETWORK, "ipv6_interface_type": "static"}
+        with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
+            mock_mgr.get_network_details = AsyncMock(return_value=stored)
+            mock_mgr.update_network = AsyncMock()
+
+            from unifi_network_mcp.tools.network import update_network
+
+            result = await update_network(
+                network_id="net001", update_data={"ipv6_subnet": "fd00:0:0:50::1/64"}, confirm=False
+            )
+
+        assert result["success"] is True, result
+        assert result["requires_confirmation"] is True
+        mock_mgr.update_network.assert_not_called()
+
+
+class TestUpdateNetworkIpv6Dns:
+    """Manual LAN IPv6 DNS servers (dhcpdv6_dns_1..4) beside dhcpdv6_dns_auto."""
+
+    @pytest.mark.asyncio
+    async def test_preview_accepts_manual_ipv6_dns_servers(self):
+        update_data = {
+            "dhcpdv6_dns_auto": False,
+            "dhcpdv6_dns_1": "2606:4700:4700::1111",
+            "dhcpdv6_dns_2": "2001:4860:4860::8888",
+        }
+        with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
+            mock_mgr.get_network_details = AsyncMock(return_value={**SAMPLE_NETWORK, "dhcpdv6_dns_auto": True})
+            mock_mgr.update_network = AsyncMock()
+
+            from unifi_network_mcp.tools.network import update_network
+
+            result = await update_network(network_id="net001", update_data=update_data, confirm=False)
+
+        assert result["success"] is True, result
+        assert result["requires_confirmation"] is True
+        assert result["preview"]["proposed"]["dhcpdv6_dns_auto"] is False
+        assert result["preview"]["proposed"]["dhcpdv6_dns_1"] == "2606:4700:4700::1111"
+        assert result["preview"]["proposed"]["dhcpdv6_dns_2"] == "2001:4860:4860::8888"
+        mock_mgr.update_network.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_confirmed_update_forwards_manual_ipv6_dns_servers(self):
+        before = {**SAMPLE_NETWORK, "dhcpdv6_dns_auto": True}
+        with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
+            mock_mgr._connection.site = "default"
+            mock_mgr.get_network_details = AsyncMock(return_value=before)
+            mock_mgr.update_network = AsyncMock(
+                return_value=verify_write(
+                    operation="update",
+                    requested={"dhcpdv6_dns_auto": False, "dhcpdv6_dns_1": "2606:4700:4700::1111"},
+                    before=before,
+                    after={**before, "dhcpdv6_dns_auto": False, "dhcpdv6_dns_1": "2606:4700:4700::1111"},
+                )
+            )
+
+            from unifi_network_mcp.tools.network import update_network
+
+            result = await update_network(
+                network_id="net001",
+                update_data={"dhcpdv6_dns_auto": False, "dhcpdv6_dns_1": "2606:4700:4700::1111"},
+                confirm=True,
+            )
+
+        assert result["success"] is True, result
+        mock_mgr.update_network.assert_awaited_once_with(
+            "net001", {"dhcpdv6_dns_auto": False, "dhcpdv6_dns_1": "2606:4700:4700::1111"}
+        )
+
+    @pytest.mark.asyncio
+    async def test_invalid_ipv6_dns_server_is_rejected(self):
+        with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
+            mock_mgr.get_network_details = AsyncMock(return_value=SAMPLE_NETWORK)
+            mock_mgr.update_network = AsyncMock()
+
+            from unifi_network_mcp.tools.network import update_network
+
+            result = await update_network(
+                network_id="net001",
+                update_data={"dhcpdv6_dns_auto": False, "dhcpdv6_dns_1": "1.1.1.1"},
+                confirm=True,
+            )
+
+        assert result["success"] is False
+        assert "'dhcpdv6_dns_1' must be a valid IPv6 address" in result["error"]
+        mock_mgr.get_network_details.assert_not_called()
+        mock_mgr.update_network.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("confirm", [False, True])
+    async def test_auto_off_without_servers_in_update_or_record_is_rejected(self, confirm):
+        stored = {**SAMPLE_NETWORK, "dhcpdv6_dns_auto": True}
+        with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
+            mock_mgr.get_network_details = AsyncMock(return_value=stored)
+            mock_mgr.update_network = AsyncMock()
+
+            from unifi_network_mcp.tools.network import update_network
+
+            result = await update_network(network_id="net001", update_data={"dhcpdv6_dns_auto": False}, confirm=confirm)
+
+        assert result["success"] is False
+        assert result.get("requires_confirmation") is not True
+        assert "advertises no IPv6 DNS server" in result["error"]
+        mock_mgr.update_network.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_auto_off_with_server_already_on_record_is_accepted(self):
+        stored = {**SAMPLE_NETWORK, "dhcpdv6_dns_auto": True, "dhcpdv6_dns_1": "2606:4700:4700::1111"}
+        with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
+            mock_mgr.get_network_details = AsyncMock(return_value=stored)
+            mock_mgr.update_network = AsyncMock()
+
+            from unifi_network_mcp.tools.network import update_network
+
+            result = await update_network(network_id="net001", update_data={"dhcpdv6_dns_auto": False}, confirm=False)
+
+        assert result["success"] is True, result
+        assert result["requires_confirmation"] is True
+        mock_mgr.update_network.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_summary_sections_include_dns_server_slots(self):
+        network = {
+            **SAMPLE_NETWORK,
+            "dhcpd_dns_enabled": True,
+            "dhcpd_dns_1": "1.1.1.1",
+            "dhcpd_dns_2": "1.0.0.1",
+            "dhcpd_dns_3": "9.9.9.9",
+            "dhcpd_dns_4": "",
+            "dhcpdv6_dns_auto": False,
+            "dhcpdv6_dns_1": "2606:4700:4700::1111",
+            "dhcpdv6_dns_2": "2001:4860:4860::8888",
+            "dhcpdv6_dns_3": "",
+            "dhcpdv6_dns_4": "",
+        }
+        with patch("unifi_network_mcp.tools.network.network_manager") as mock_mgr:
+            mock_mgr.get_network_details = AsyncMock(return_value=network)
+            mock_mgr._connection.site = "default"
+
+            from unifi_network_mcp.tools.network import get_network_details
+
+            result = await get_network_details(network_id="net001", summary=True, include="dhcp,ipv6")
+
+        assert result["success"] is True
+        details = result["details"]
+        assert details["dhcpd_dns_1"] == "1.1.1.1"
+        assert details["dhcpd_dns_2"] == "1.0.0.1"
+        assert details["dhcpd_dns_3"] == "9.9.9.9"
+        assert details["dhcpd_dns_4"] == ""
+        assert details["dhcpdv6_dns_auto"] is False
+        assert details["dhcpdv6_dns_1"] == "2606:4700:4700::1111"
+        assert details["dhcpdv6_dns_2"] == "2001:4860:4860::8888"
+        assert details["dhcpdv6_dns_3"] == ""
+        assert details["dhcpdv6_dns_4"] == ""

@@ -30,9 +30,11 @@ Each app exposes the following lazy-loading meta-tools:
 
 | App | Prefix | Meta-tools |
 |-----|--------|------------|
-| Network | `unifi_` | `unifi_tool_index`, `unifi_execute`, `unifi_batch`, `unifi_batch_status`, `unifi_load_tools` in lazy mode |
-| Protect | `protect_` | `protect_tool_index`, `protect_execute`, `protect_batch`, `protect_batch_status`, `protect_load_tools` in lazy mode |
-| Access | `access_` | `access_tool_index`, `access_execute`, `access_batch`, `access_batch_status`, `access_load_tools` in lazy mode |
+| Network | `unifi_` | `unifi_tool_index`, `unifi_execute`, `unifi_batch`, `unifi_batch_status`, `unifi_batch_cancel`, `unifi_load_tools` in lazy mode |
+| Protect | `protect_` | `protect_tool_index`, `protect_execute`, `protect_batch`, `protect_batch_status`, `protect_batch_cancel`, `protect_load_tools` in lazy mode |
+| Access | `access_` | `access_tool_index`, `access_execute`, `access_batch`, `access_batch_status`, `access_batch_cancel`, `access_load_tools` in lazy mode |
+| Site Manager | `sitemanager_` | `sitemanager_tool_index`, `sitemanager_execute`, `sitemanager_batch`, `sitemanager_batch_status`, `sitemanager_batch_cancel`, `sitemanager_load_tools` in lazy mode |
+| InnerSpace | `innerspace_` | `innerspace_tool_index`, `innerspace_execute`, `innerspace_batch`, `innerspace_batch_status`, `innerspace_batch_cancel`, `innerspace_load_tools` in lazy mode |
 
 These tools are not replacements for `tools/list`. They are UniFi-specific
 extensions for clients and models that need a compact, filterable catalog or
@@ -41,10 +43,29 @@ response.
 
 ### Tool Index
 
-`*_tool_index` returns the full known catalog from the generated manifest or
-runtime registry. By default it returns compact name and description entries.
-It can be filtered by `category` or `search`, and can include input/output
-schemas with `include_schemas=true`.
+In `lazy` mode, `*_tool_index` returns the full known catalog from the generated
+manifest. In `eager` mode, it returns the registered runtime catalog. In
+`meta_only` mode, it initially returns only the registered meta-tools. Domain
+tools can still be called through `*_execute` when their names are already
+known; that execution lazily registers the tool's module, so later index results
+can include those loaded domain tools. By default the index returns compact name
+and description entries. It can be filtered by `category` or `search`, and can
+include input/output schemas with `include_schemas=true`.
+
+Once you know a tool's name, use `name` to retrieve exactly that entry:
+
+```json
+{"name": "unifi_tool_index", "arguments": {"name": "unifi_list_clients", "include_schemas": true}}
+```
+
+`name` matches the complete, case-sensitive tool name. Unknown names, including
+an empty string, return `tools: []` and `count: 0` in the usual index response.
+Do not combine `name` with `category` or `search`; the index returns an error for
+that combination, even when the other filter is an empty string. Omitting `name`
+preserves the existing category and ranked-search behavior. In `meta_only` mode,
+exact lookup covers the currently registered catalog; it does not load a domain
+module. The same contract applies to Network, Protect, Access, and Site Manager,
+including when their index tools are called through the relay.
 
 Example:
 
@@ -55,7 +76,7 @@ Example:
 Use `*_tool_index` when:
 
 - the client has a limited context window
-- the server is in `lazy` or `meta_only` mode
+- the server is in `lazy` mode
 - the model needs searchable tool descriptions before choosing a tool
 - a relay or sidecar needs a manifest-backed full catalog
 
@@ -77,8 +98,17 @@ Example:
 }
 ```
 
-`*_batch` and `*_batch_status` provide the same indirect execution path
-for multiple parallel operations.
+`*_batch`, `*_batch_status` and `*_batch_cancel` provide the same indirect execution path
+for several operations. Writes run one at a time in submission order; reads run
+concurrently, up to a cap. `*_batch_status` reports a job waiting for an earlier
+job or for its write turn as `queued`, with its `position` (the writes ahead of
+it) once it is in the write queue, and a withdrawn job as `cancelled`.
+`*_batch_cancel` withdraws jobs that are still queued; a running or finished job
+is reported, not cancelled.
+Direct tool calls take their turn at the same per-controller gate, so a batch and
+a direct write never run at once. The guarantee is per server process; see each
+server's configuration page for its `*_WRITE_HOLD_SECONDS`, `*_CALL_WAIT_SECONDS`
+and `*_READ_CONCURRENCY` settings.
 
 ### Load Tools
 
@@ -106,13 +136,55 @@ registered with MCP.
 | Mode | Initial `tools/list` behavior | Full catalog access | Best fit |
 |------|-------------------------------|---------------------|----------|
 | `eager` | Meta-tools plus all selected domain tools are registered directly | Standard `tools/list`; optional `*_tool_index` for compact filtering | Clients that handle large tool lists well, dev consoles, and parity checks |
-| `lazy` (default) | Meta-tools plus `*_load_tools` are registered initially | `*_tool_index` plus `*_execute`, or `*_load_tools` followed by `tools/list` refresh | Production LLM clients with limited context |
-| `meta_only` | Only the core meta-tools are registered initially | `*_tool_index` plus `*_execute`/`*_batch` | Maximum context control; clients that do not need direct domain tools |
+| `lazy` (default) | Meta-tools plus `*_load_tools` are registered initially, with a few read-only domain tools listed directly (each app's `LAZY_DIRECT_TOOLS`) | `*_tool_index` plus `*_execute`, or `*_load_tools` followed by `tools/list` refresh | Production LLM clients with limited context |
+| `meta_only` | Only the core meta-tools are registered and indexed initially; executed domain modules are then registered | `*_execute`/`*_batch` with already-known domain tool names | Maximum initial context control; clients that already know the domain tools they need |
+
+### Site Manager differences
+
+The Site Manager server has nine domain tools, all read-only, and it adjusts
+the shared model in three ways:
+
+- In `lazy` mode it lists all nine domain tools directly, not a few. Its
+  dispatchers carry conservative annotations: `sitemanager_tool_index` and
+  `sitemanager_batch_status` are marked read-only, while `sitemanager_execute`,
+  `sitemanager_batch`, `sitemanager_batch_cancel` and `sitemanager_load_tools`
+  are not, because a
+  dispatcher's hint has to hold for any tool it could run. A client that allows
+  only read-only tools can still call the nine tools by name.
+- In `meta_only` mode the nine tools are reachable only through
+  `sitemanager_execute`, so a client that allows only read-only tools reaches
+  none of them.
+- Without a key it starts in setup mode and registers only
+  `sitemanager_setup_status`, which explains what to set and makes no request.
+
+See [Site Manager permissions](../apps/sitemanager/docs/permissions.md#meta-tools-and-read-only-clients).
+
+### InnerSpace differences
+
+The InnerSpace server has nine domain tools, all read-only, and it adjusts the
+shared model the same way Site Manager does:
+
+- In `lazy` mode it lists all nine domain tools directly. `innerspace_tool_index`
+  and `innerspace_batch_status` are marked read-only, while `innerspace_execute`,
+  `innerspace_batch`, `innerspace_batch_cancel` and `innerspace_load_tools` are not, so the read-only
+  guarantee covers the nine domain tools and not the meta-tools.
+- In `meta_only` mode the nine tools are reachable only through
+  `innerspace_execute`, so a client that allows only read-only tools reaches
+  none of them.
+- Without a host it starts in setup mode and registers only
+  `innerspace_setup_status`, which explains what to set and makes no request.
+- Its categories are `status`, `project`, `floor_plans` and `devices`, for
+  `UNIFI_ENABLED_CATEGORIES` and the `category` filter of `innerspace_tool_index`.
+- Its tool descriptions say that InnerSpace ids are scoped to the InnerSpace
+  tool family and must not be passed to the other servers.
+
+See [InnerSpace permissions](../apps/innerspace/docs/permissions.md#meta-tools-and-read-only-clients).
 
 Standard MCP-only clients remain supported in `eager` mode. In `lazy` and
 `meta_only` modes, `tools/list` is still correct: it reports the tools currently
-registered with the server, while the UniFi extension path exposes the larger
-manifest-backed catalog.
+registered with the server. The UniFi extension path exposes the larger
+manifest-backed catalog in `lazy` mode; `meta_only` starts both direct discovery
+surfaces with meta-tools and expands them only as known domain modules execute.
 
 ## Implementation Notes
 
@@ -124,15 +196,23 @@ manifest-backed catalog.
   `packages/unifi-mcp-shared/src/unifi_mcp_shared/lazy_tools.py`.
 - Generated manifests live in each app package as `tools_manifest.json` and are
   regenerated with `make manifest`.
-- The generated manifest is the source for compact discovery in lazy/meta-only
-  mode; direct MCP `tools/list` remains the source for currently registered
-  tools.
+- The generated manifest is the source for compact discovery in `lazy` mode;
+  direct MCP `tools/list` remains the source for currently registered tools.
 
 ## Extension Guidance
 
 Prefer the standard MCP path whenever it is enough. Add or depend on UniFi
 extensions only when they solve a concrete catalog-size, lazy-loading, or relay
 workflow constraint.
+
+If you are building a custom application, code-execution runtime, or MCP adapter
+that needs dependent calls, joins, loops, or branching, build it against
+[`unifi-api-server`](../apps/api/README.md). Use GraphQL for field-selective
+reads, REST for typed resource reads, `POST /v1/actions/{tool_name}` for
+supported operations, and SSE for live events. An MCP adapter can expose tools
+to its clients while using the API as its backend. The calling application must
+sandbox generated code and enforce its resource limits. Existing MCP clients
+can continue to process tool results in client-side code.
 
 When adopting new MCP spec features:
 
@@ -141,4 +221,6 @@ When adopting new MCP spec features:
 - map future standard metadata surfaces to the generated manifest before adding
   new bespoke discovery APIs
 - keep OAuth and remote exposure concerns scoped to relay/cloud deployments;
-  local servers continue to target local controller access
+  the Network, Protect, Access and InnerSpace servers continue to target local
+  console access, and the Site Manager server targets only Ubiquiti's fixed
+  `api.ui.com` origin

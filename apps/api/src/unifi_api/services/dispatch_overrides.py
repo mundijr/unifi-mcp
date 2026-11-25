@@ -22,7 +22,7 @@ Each entry is ``tool_name → (manager_attr, method)`` exactly matching the
 *after* the AST walk in :func:`build_dispatch_table`, so adding an entry
 here always wins over the AST-derived one.
 
-PR4 of the manager-owned-existence-checks refactor (siblings #172 #173 #175).
+Part of the manager-owned-existence-checks refactor.
 
 Argument translators
 --------------------
@@ -47,7 +47,7 @@ from typing import Any, Callable
 from unifi_core.network.read_views import (
     shape_alerts,
     shape_client_details,
-    shape_client_list,
+    shape_client_inventory,
     shape_dashboard,
     shape_device_details,
     shape_device_list,
@@ -55,13 +55,19 @@ from unifi_core.network.read_views import (
     shape_network_details,
     shape_network_list,
     shape_rogue_ap_list,
+    shape_voucher_list,
     shape_wlan_list,
 )
+from unifi_core.network.time_window import duration_hours, parse_window_bound
 
 from unifi_api.services.action_results import ShapedReadResult
 
 # Format: tool_name -> (manager_attr, method_name)
 DISPATCH_OVERRIDES: dict[str, tuple[str, str]] = {
+    "unifi_create_nat_rule": ("nat_manager", "create_nat_rule_verified"),
+    "unifi_update_nat_rule": ("nat_manager", "update_nat_rule_verified"),
+    "unifi_delete_nat_rule": ("nat_manager", "delete_nat_rule_verified"),
+    "unifi_toggle_nat_rule": ("nat_manager", "toggle_nat_rule_verified"),
     # =========================================================================
     # Network — lookup-then-act tools whose preview needs current state
     # =========================================================================
@@ -75,12 +81,15 @@ DISPATCH_OVERRIDES: dict[str, tuple[str, str]] = {
     "unifi_authorize_guest": ("client_manager", "authorize_guest"),
     "unifi_unauthorize_guest": ("client_manager", "unauthorize_guest"),
     "unifi_set_client_ip_settings": ("client_manager", "set_client_ip_settings"),
+    "unifi_set_client_fixed_ap": ("client_manager", "set_client_fixed_ap"),
     "unifi_forget_client": ("client_manager", "forget_client"),
-    # list_clients branches between get_all_clients (offline+history) and
-    # get_clients (online only) on the include_offline parameter. Default path
-    # is the online list.
-    "unifi_list_clients": ("client_manager", "get_clients"),
+    # list_clients reads through Core's client inventory, which selects the
+    # online, all/historical or Matter/Thread records from filter_type and
+    # include_offline, so the API and the MCP tool share one composition.
+    "unifi_list_clients": ("client_manager", "get_client_inventory"),
     # Network/WLAN/AP-group mutations: preview pre-fetches for current config.
+    # Guest-create previews validate the zone before the mutation call.
+    "unifi_create_network": ("network_manager", "create_network"),
     "unifi_update_network": ("network_manager", "update_network"),
     "unifi_delete_network": ("network_manager", "delete_network"),
     "unifi_update_wlan": ("network_manager", "update_wlan"),
@@ -91,26 +100,41 @@ DISPATCH_OVERRIDES: dict[str, tuple[str, str]] = {
     # Gateway/SNMP settings updates pre-fetch current state for previews.
     "unifi_update_gateway_settings": ("gateway_settings_manager", "update_gateway_settings"),
     "unifi_update_snmp_settings": ("system_manager", "update_settings"),
+    "unifi_update_mdns_settings": ("system_manager", "update_mdns_settings"),
+    "unifi_update_threat_management_settings": ("system_manager", "update_threat_management_settings"),
+    # Auto-backup update pre-fetches get_autobackup_settings for the preview.
+    "unifi_update_autobackup_settings": ("system_manager", "update_autobackup_settings"),
     # Firewall: tool layer pre-fetches list to find policy by id.
     "unifi_toggle_firewall_policy": ("firewall_manager", "toggle_firewall_policy"),
     "unifi_get_firewall_policy_details": ("firewall_manager", "get_firewall_policy_by_id"),
     "unifi_update_firewall_policy": ("firewall_manager", "update_firewall_policy"),
+    "unifi_update_firewall_group": ("firewall_manager", "update_firewall_group"),
     "unifi_reorder_firewall_policies": ("firewall_manager", "reorder_firewall_policies"),
+    "unifi_set_firewall_policy_order": ("firewall_manager", "reorder_firewall_policies_v2"),
+    "unifi_update_firewall_zone": ("firewall_manager", "update_firewall_zone"),
+    "unifi_delete_firewall_zone": ("firewall_manager", "delete_firewall_zone"),
     # Toggle tools: tool body needs current enabled flag to compute new state.
     "unifi_toggle_port_forward": ("firewall_manager", "toggle_port_forward"),
     "unifi_toggle_qos_rule_enabled": ("qos_manager", "toggle_qos_rule_enabled"),
     "unifi_toggle_oon_policy": ("oon_manager", "toggle_oon_policy"),
-    "unifi_toggle_traffic_route": ("traffic_route_manager", "toggle_traffic_route"),
-    # update_traffic_route now pre-fetches the route via get_traffic_route_details
-    # to render a current-vs-proposed preview, so the AST walker captures the read
-    # method first. Pin dispatch to the mutation method.
-    "unifi_update_traffic_route": ("traffic_route_manager", "update_traffic_route"),
     # update_dynamic_dns pre-fetches the entry via get_dynamic_dns to render a
     # current-vs-proposed preview, so the AST walker captures the read method
     # first. Pin dispatch to the mutation method.
     "unifi_update_dynamic_dns": ("dynamic_dns_manager", "update_dynamic_dns"),
+    # Content-filter update now reads the current profile for its preview;
+    # the source scanner otherwise binds the action to that first read.
+    "unifi_update_content_filter": ("content_filter_manager", "update_content_filter"),
+    # Traffic-route update/toggle pre-fetch current state for the preview. The
+    # manager owns the authoritative Internet-route safety guard used by every
+    # write surface.
+    "unifi_update_traffic_route": ("traffic_route_manager", "update_traffic_route"),
+    "unifi_toggle_traffic_route": ("traffic_route_manager", "toggle_traffic_route"),
     # update_device_radio: tool needs current radio_table to identify target band.
     "unifi_update_device_radio": ("device_manager", "update_device_radio"),
+    # The outdoor-mode preview reads the current value first.
+    "unifi_set_device_outdoor_mode": ("device_manager", "set_device_outdoor_mode"),
+    # The IP-settings preview reads the current settings first.
+    "unifi_set_device_ip_settings": ("device_manager", "set_device_ip_settings"),
     # PDU and port-forward updates both pre-fetch current state for preview.
     "unifi_set_outlet_state": ("device_manager", "set_outlet_state"),
     "unifi_update_port_forward": ("firewall_manager", "update_port_forward"),
@@ -118,6 +142,10 @@ DISPATCH_OVERRIDES: dict[str, tuple[str, str]] = {
     "unifi_update_vpn_client_state": ("vpn_manager", "update_vpn_client_state"),
     "unifi_delete_vpn_client": ("vpn_manager", "delete_vpn_client"),
     "unifi_update_vpn_server_state": ("vpn_manager", "update_vpn_server_state"),
+    "unifi_update_vpn_server_alternate_address": ("vpn_manager", "update_vpn_server_alternate_address"),
+    # Teleport: the API preview only validates the range through the translator;
+    # the live read and overlap check run on confirm, inside update_teleport_settings.
+    "unifi_update_teleport_settings": ("vpn_manager", "update_teleport_settings"),
     # Stats: tool combines existence check on client/device with stats fetch.
     "unifi_get_device_stats": ("stats_manager", "get_device_stats_for_identifier"),
     "unifi_get_client_stats": ("stats_manager", "get_client_stats_for_identifier"),
@@ -127,16 +155,16 @@ DISPATCH_OVERRIDES: dict[str, tuple[str, str]] = {
     "unifi_list_events": ("event_manager", "get_events"),
     "unifi_list_alarms": ("event_manager", "get_alarms"),
     "unifi_recent_events": ("event_manager", "get_recent_from_buffer"),
-    "unifi_get_event_types": ("event_manager", "get_event_type_prefixes"),
+    "unifi_get_event_types": ("event_manager", "get_event_types"),
     "unifi_archive_alarm": ("event_manager", "archive_alarm"),
     "unifi_archive_all_alarms": ("event_manager", "archive_all_alarms"),
     # =========================================================================
     # Protect — preview/execute split (preview_X + X, X + apply_X patterns)
     # =========================================================================
-    "protect_alarm_arm": ("alarm_manager", "arm"),
-    "protect_alarm_disarm": ("alarm_manager", "disarm"),
-    # Alarm rule CRUD uses the facade so v2 UUID rules and legacy ObjectID rules
-    # route through the same family-aware path as the Protect MCP tools.
+    # Arm/disarm and alarm rule CRUD use the facade so Global-mode (v2) consoles
+    # and legacy consoles route through the same path as the Protect MCP tools.
+    "protect_alarm_arm": ("alarm_facade", "arm"),
+    "protect_alarm_disarm": ("alarm_facade", "disarm"),
     "protect_alarm_update_rule": ("alarm_facade", "update_rule"),
     "protect_alarm_delete_rule": ("alarm_facade", "delete_rule"),
     "protect_ptz_move": ("camera_manager", "ptz_move"),
@@ -145,7 +173,8 @@ DISPATCH_OVERRIDES: dict[str, tuple[str, str]] = {
     "protect_reboot_camera": ("camera_manager", "apply_reboot_camera"),
     "protect_toggle_recording": ("camera_manager", "apply_toggle_recording"),
     "protect_toggle_rtsp": ("camera_manager", "apply_toggle_rtsp"),
-    "protect_update_camera_settings": ("camera_manager", "update_camera_settings"),
+    "protect_rename_camera_detection_area": ("camera_manager", "apply_rename_camera_detection_area"),
+    "protect_update_camera_settings": ("camera_manager", "apply_camera_settings"),
     "protect_update_sensor_settings": ("sensor_manager", "apply_sensor_settings"),
     "protect_update_chime": ("chime_manager", "apply_chime_settings"),
     "protect_update_light": ("light_manager", "apply_light_settings"),
@@ -216,9 +245,19 @@ DISPATCH_BINDING_OVERRIDES: dict[str, DispatchBindingOverride] = {
 _MCP_SUBSCRIPTION_EXCLUSION_REASON = (
     "returns MCP resource and polling instructions; API SSE and event resources are the authoritative streaming surface"
 )
+_TRAFFIC_ROUTE_CREATE_ACTION_EXCLUSION_REASON = (
+    "requires controller-payload construction that the REST action dispatcher does not provide"
+)
+_INCIDENT_EVIDENCE_EXCLUSION_REASON = (
+    "bounded multi-read evidence collection is served by dedicated incident-evidence routes; "
+    "the action dispatcher invokes a single manager method"
+)
 API_ACTION_EXCLUSIONS: dict[str, ActionExclusion] = {
     "access_subscribe_events": ActionExclusion("access", _MCP_SUBSCRIPTION_EXCLUSION_REASON),
     "protect_subscribe_events": ActionExclusion("protect", _MCP_SUBSCRIPTION_EXCLUSION_REASON),
+    "unifi_create_traffic_route": ActionExclusion("network", _TRAFFIC_ROUTE_CREATE_ACTION_EXCLUSION_REASON),
+    "unifi_get_incident_evidence": ActionExclusion("network", _INCIDENT_EVIDENCE_EXCLUSION_REASON),
+    "protect_get_incident_evidence": ActionExclusion("protect", _INCIDENT_EVIDENCE_EXCLUSION_REASON),
     "unifi_subscribe_events": ActionExclusion("network", _MCP_SUBSCRIPTION_EXCLUSION_REASON),
 }
 
@@ -238,13 +277,18 @@ class ArgTranslatorSpec:
 
     translate: ArgTranslator
     manager_parameters: frozenset[str]
+    preserve_public_preview: bool = False
 
     def __call__(self, args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
         return self.translate(args)
 
 
-def _spec(translate: ArgTranslator, *manager_parameters: str) -> ArgTranslatorSpec:
-    return ArgTranslatorSpec(translate, frozenset(manager_parameters))
+def _spec(
+    translate: ArgTranslator,
+    *manager_parameters: str,
+    preserve_public_preview: bool = False,
+) -> ArgTranslatorSpec:
+    return ArgTranslatorSpec(translate, frozenset(manager_parameters), preserve_public_preview)
 
 
 def _rename_and_drop(
@@ -264,6 +308,19 @@ def _rename_and_drop(
         return (), out
 
     return translate
+
+
+def _translate_firewall_zone_crud(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """Normalize zone identifiers and names before preview or confirmed dispatch."""
+    out = {key: value for key, value in args.items() if key != "confirm"}
+    for key in ("zone_id", "name"):
+        value = out.get(key)
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                raise ValueError(f"{key} is required")
+            out[key] = value
+    return (), out
 
 
 def _pack_fields(
@@ -455,6 +512,28 @@ def _translate_export_clip(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[
     return (), kwargs
 
 
+def _translate_event_list(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """Parse ISO start/end strings and apply the documented range defaults.
+
+    Mirrors the protect event list tools: ``end`` defaults to now and ``start``
+    to 24 hours before ``end``, since the NVR rejects a limit above 100 unless
+    both ends of the range are sent. Naive timestamps are UTC.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    out = dict(args)
+    start = _parse_iso_datetime(out.get("start"))
+    end = _parse_iso_datetime(out.get("end"))
+    if start is not None and start.tzinfo is None:
+        start = start.replace(tzinfo=timezone.utc)
+    if end is not None and end.tzinfo is None:
+        end = end.replace(tzinfo=timezone.utc)
+    end = end or datetime.now(timezone.utc)
+    out["start"] = start or end - timedelta(hours=24)
+    out["end"] = end
+    return (), out
+
+
 def _translate_detection_search(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
     out = dict(args)
     out.setdefault("limit", 100)
@@ -560,6 +639,27 @@ def _alarm_facade_result(result: Any, _args: dict[str, Any], _manager: Any) -> d
     return out
 
 
+def _alarm_profile_list_result(result: Any, _args: dict[str, Any], _manager: Any) -> dict[str, Any]:
+    if not (
+        isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], list) and isinstance(result[1], bool)
+    ):
+        raise ValueError("Alarm facade returned an invalid profile list result")
+    profiles, complete = result
+    out: dict[str, Any] = {"profiles": profiles, "count": len(profiles)}
+    if not complete:
+        out["_meta"] = {
+            "com.github.sirkirby.unifi-mcp/alarm-coverage": {
+                "complete": False,
+                "reason": (
+                    "Showing legacy Protect arm profiles: the UniFi-OS Alarm Manager "
+                    "(/api/v2/alarms) returned no profiles or is unavailable on this console, "
+                    "so v2-only profile fields such as state and state_set_at are not included."
+                ),
+            }
+        }
+    return out
+
+
 def _delete_recording_result(result: Any, _args: dict[str, Any], _manager: Any) -> Any:
     if isinstance(result, dict) and result.get("supported") is False:
         raise ValueError(str(result.get("message") or "Individual recording deletion is not supported"))
@@ -571,6 +671,24 @@ def _delete_recording_result(result: Any, _args: dict[str, Any], _manager: Any) 
 # ---------------------------------------------------------------------------
 # The MCP tool validates agent-facing settings and translates nested
 # snake_case keys to the public API payload before calling the manager.
+
+
+def _translate_camera_settings_update(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    from unifi_core.protect.models.cameras import to_controller_update
+
+    settings = to_controller_update(args.get("settings") or {})
+    if not settings:
+        raise ValueError("No supported camera settings provided")
+    return (), {"camera_id": args["camera_id"], "settings": settings}
+
+
+def _translate_light_settings_update(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    from unifi_core.protect.models.lights import to_controller_update
+
+    settings = to_controller_update(args.get("settings") or {})
+    if not settings:
+        raise ValueError("No supported light settings provided")
+    return (), {"light_id": args["light_id"], "settings": settings}
 
 
 def _translate_sensor_settings_update(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
@@ -629,14 +747,43 @@ def _rename_mac_address_to_client_mac(args: dict[str, Any]) -> tuple[tuple[Any, 
 
 
 def _translate_list_clients(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
-    """Pass only the Core client-source selector to ``get_clients``."""
-    return (), {"include_offline": args.get("include_offline", False)}
+    """Pass only the Core inventory selectors to ``get_client_inventory``.
+
+    An unknown ``filter_type`` is passed through: the result shaper refuses it
+    with the valid values, as ``shape_client_inventory`` does for the MCP tool.
+    """
+    return (), {
+        "filter_type": args.get("filter_type", "all"),
+        "include_offline": args.get("include_offline", False),
+    }
 
 
 # ---------------------------------------------------------------------------
-# Network — update_firewall_policy
+# Network — firewall policy create/update validation
 # ---------------------------------------------------------------------------
-# Tool exposes ``update_data``; manager method takes ``updates``.
+# Create validates port targeting; update also renames ``update_data`` to ``updates``.
+
+
+def _translate_create_firewall_policy(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """Apply shared port and selector validation before the API preview/execute split.
+
+    Both checks also run in ``FirewallManager.create_firewall_policy``; running them
+    here as well is what gives the API preview the same verdict as its execute, since
+    neither needs stored controller state.
+    """
+    from unifi_core.network.models.firewall import (
+        normalize_policy_endpoint_enums,
+        validate_policy_port_targeting,
+        validate_policy_selectors,
+        validate_zone_targeting,
+    )
+
+    policy_data = normalize_policy_endpoint_enums(args["policy_data"])
+    if zone_error := validate_zone_targeting(policy_data):
+        raise ValueError(zone_error)
+    validate_policy_port_targeting(policy_data)
+    validate_policy_selectors(policy_data)
+    return (), {"policy_data": policy_data}
 
 
 def _translate_update_firewall_policy(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
@@ -646,6 +793,27 @@ def _translate_update_firewall_policy(args: dict[str, Any]) -> tuple[tuple[Any, 
     return (), {
         "policy_id": args["policy_id"],
         "updates": normalize_policy_update(args.get("update_data") or {}),
+    }
+
+
+def _translate_create_firewall_group(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """Validate and translate the public firewall-group create payload."""
+    from unifi_core.network.models.firewall import validate_group_create
+
+    return (), {"group_data": validate_group_create(args.get("group_data") or {})}
+
+
+def _translate_update_firewall_group(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """Validate and translate the public firewall-group partial update."""
+    from unifi_core.network.models.firewall import validate_group_update
+
+    group_id = args.get("group_id")
+    if not isinstance(group_id, str) or not group_id.strip():
+        raise ValueError("group_id is required")
+
+    return (), {
+        "group_id": group_id,
+        "group_data": validate_group_update(args.get("update_data") or {}),
     }
 
 
@@ -685,6 +853,7 @@ _RADIO_UPDATE_FIELDS = frozenset(
         "min_rssi",
         "assisted_roaming_enabled",
         "antenna_gain",
+        "antenna_id",
         "vwire_enabled",
         "sens_level_enabled",
         "sens_level",
@@ -721,20 +890,26 @@ def _translate_update_device_radio(args: dict[str, Any]) -> tuple[tuple[Any, ...
 # string like "daily") and ``limit``; manager expects ``duration_hours``
 # (an integer).
 
-_DURATION_HOURS: dict[str, int] = {
-    "hourly": 1,
-    "daily": 24,
-    "weekly": 168,
-    "monthly": 720,
-}
+
+def _window_kwargs(out: dict[str, Any]) -> None:
+    """Move the tools' ``start``/``end`` bounds to the managers' epoch-ms arguments."""
+    for source, target in (("start", "start_ms"), ("end", "end_ms")):
+        if source in out:
+            out[target] = parse_window_bound(out.pop(source))
 
 
 def _translate_get_top_clients(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
     """Convert ``duration`` string → ``duration_hours`` int for stats_manager.get_top_clients."""
     out = dict(args)
-    duration = out.pop("duration", "daily")
-    duration_hours = _DURATION_HOURS.get(str(duration), 1)
-    return (), {"duration_hours": duration_hours, "limit": out.get("limit", 10)}
+    kwargs: dict[str, Any] = {
+        "duration_hours": duration_hours(out.pop("duration", "daily")),
+        "limit": out.get("limit", 10),
+    }
+    _window_kwargs(out)
+    for key in ("start_ms", "end_ms", "granularity", "sort_by"):
+        if out.get(key) is not None:
+            kwargs[key] = out[key]
+    return (), kwargs
 
 
 def _translate_list_events(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
@@ -748,10 +923,13 @@ def _translate_list_events(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[
 
 
 def _translate_client_ip_settings(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
-    """Rename the MAC and remove the wrapper-only network lookup hint."""
+    """Rename the MAC and keep the reservation's network, which the shared input model does not carry."""
     from unifi_core.network.models._actions import SetClientIpSettingsInput
 
-    model = SetClientIpSettingsInput(**args)
+    network_id = args.get("network_id")
+    if network_id is not None and (not isinstance(network_id, str) or not network_id.strip()):
+        raise ValueError("network_id must be a non-empty network ID.")
+    model = SetClientIpSettingsInput(**{key: value for key, value in args.items() if key != "network_id"})
     public = model.model_dump(exclude_none=True)
     client_mac = public.pop("mac_address")
     if not public:
@@ -759,7 +937,19 @@ def _translate_client_ip_settings(args: dict[str, Any]) -> tuple[tuple[Any, ...]
             "At least one setting must be provided "
             "(use_fixedip, fixed_ip, local_dns_record_enabled, or local_dns_record)."
         )
+    if network_id is not None:
+        public["network_id"] = network_id
     return (), {"client_mac": client_mac, **public}
+
+
+def _translate_client_fixed_ap(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """Validate the shared fixed-AP action input and rename its client MAC."""
+    from unifi_core.network.models._actions import SetClientFixedApInput
+
+    # None means no AP argument when disabling, not a null controller write.
+    public = SetClientFixedApInput(**args).model_dump()
+    public["client_mac"] = public.pop("mac_address")
+    return (), public
 
 
 def _translate_authorize_guest(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
@@ -790,7 +980,8 @@ def _translate_duration(
     out = {key: value for key, value in args.items() if key not in drop}
     duration = out.pop("duration", None)
     if duration is not None:
-        out["duration_hours"] = _DURATION_HOURS.get(str(duration), default_hours)
+        out["duration_hours"] = duration_hours(duration)
+    _window_kwargs(out)
     for source, target in (rename or {}).items():
         if source in out:
             out[target] = out.pop(source)
@@ -809,6 +1000,11 @@ def _translate_traffic_flows(args: dict[str, Any]) -> tuple[tuple[Any, ...], dic
         if isinstance(value, list):
             return [str(item) for item in value]
         return [str(value)]
+
+    def as_port_list(value: Any) -> list[Any] | None:
+        if value is None:
+            return None
+        return list(value) if isinstance(value, list) else [value]
 
     time_from = args.get("time_from")
     time_to = args.get("time_to")
@@ -836,8 +1032,10 @@ def _translate_traffic_flows(args: dict[str, Any]) -> tuple[tuple[Any, ...], dic
         source_ip=as_list(args.get("source_ip")),
         source_host=as_list(args.get("source_name")),
         source_network_id=as_list(args.get("source_network_id")),
+        source_port=as_port_list(args.get("source_port")),
         destination_domain=as_list(args.get("destination_domain")),
         destination_ip=as_list(args.get("destination_ip")),
+        destination_port=as_port_list(args.get("destination_port")),
         destination_region=as_list(args.get("destination_region")),
     )
     return (), {"query": query}
@@ -872,17 +1070,45 @@ def _translate_wlan_update(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[
 
 
 def _translate_snmp_update(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
-    from unifi_core.network.models.system import snmp_to_controller_update
+    from unifi_core.network.models.system import SNMPSETTINGS_MUTABLE_FIELDS, snmp_to_controller_update
 
-    updates = {"enabled": args["enabled"]}
-    if args.get("community") is not None:
-        updates["community"] = args["community"]
-    return (), {"section": "snmp", "settings_data": snmp_to_controller_update(updates)}
+    updates = {key: args[key] for key in SNMPSETTINGS_MUTABLE_FIELDS if args.get(key) is not None}
+    settings_data = snmp_to_controller_update(updates)
+    if not settings_data:
+        raise ValueError("Update data is effectively empty or invalid.")
+    return (), {"section": "snmp", "settings_data": settings_data}
+
+
+def _translate_mdns_update(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    from unifi_core.network.models.mdns import mdns_to_controller_update
+
+    return (), {"update_data": mdns_to_controller_update(dict(args["update_data"]))}
+
+
+def _translate_threat_management_update(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    from unifi_core.network.models.threat_management import threat_management_to_controller_update
+
+    return (), {"update_data": threat_management_to_controller_update(args["update_data"])}
+
+
+def _translate_vpn_alternate_address(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    from unifi_core.network.models.vpn import validate_alternate_address_update
+
+    return (), {
+        "server_id": args["server_id"],
+        "update_data": validate_alternate_address_update(args["update_data"]),
+    }
+
+
+def _translate_teleport_update(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    from unifi_core.network.models.teleport import teleport_to_controller_update
+
+    return (), {"update_data": teleport_to_controller_update({"subnet_cidr": args["subnet_cidr"]})}
 
 
 def _translate_switch_stp(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
     return (), {
-        "device_mac": args["device_mac"],
+        "device_mac": args["mac_address"],
         "config_data": {
             "stp_priority": str(args.get("stp_priority", 32768)),
             "stp_version": args.get("stp_version", "rstp"),
@@ -892,7 +1118,7 @@ def _translate_switch_stp(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[s
 
 def _translate_jumbo_frames(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
     return (), {
-        "device_mac": args["device_mac"],
+        "device_mac": args["mac_address"],
         "config_data": {"jumboframe_enabled": args["enabled"]},
     }
 
@@ -921,6 +1147,10 @@ def _translate_update_port_forward(args: dict[str, Any]) -> tuple[tuple[Any, ...
 
     model = PortForwardUpdateInput(**(args.get("update_data") or {}))
     public = model.model_dump(exclude_none=True)
+    if "src_ip" in model.model_fields_set:
+        public["src_ip"] = model.src_ip
+    if "destination_ip" in model.model_fields_set:
+        public["destination_ip"] = model.destination_ip
     if "protocol" in public:
         public["fwd_protocol"] = public.pop("protocol")
     if "src_ip" in public:
@@ -961,6 +1191,7 @@ def _port_forward_payload(model: Any) -> dict[str, Any]:
         dst_port=model.dst_port,
         fwd_port=model.fwd_port,
         fwd_ip=model.fwd_ip,
+        destination_ip=model.destination_ip,
         fwd_protocol=model.protocol,
         enabled=model.enabled,
         src=model.src_ip or None,
@@ -1066,7 +1297,11 @@ def _translate_model_update(
 
 
 def _translate_content_filter_update(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
-    from unifi_core.network.models.content_filter import to_controller_update
+    from unifi_core.network.models.content_filter import MUTABLE_FIELDS, to_controller_update
+
+    unknown = set(args.get("filter_data") or {}) - MUTABLE_FIELDS - {"categories"}
+    if unknown:
+        raise ValueError(f"Unknown or read-only content filter fields: {sorted(unknown)}")
 
     return _translate_model_update(
         args,
@@ -1076,6 +1311,14 @@ def _translate_content_filter_update(args: dict[str, Any]) -> tuple[tuple[Any, .
         payload_target="update_data",
         converter=to_controller_update,
     )
+
+
+def _translate_content_filter_create(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    from unifi_core.network.models.content_filter import to_controller_create, with_create_defaults
+
+    # The manager validates again so direct Core callers obey the same scope rule.
+    to_controller_create(args.get("filter_data") or {})
+    return (), {"filter_data": with_create_defaults(args["filter_data"])}
 
 
 def _translate_client_group_update(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
@@ -1157,6 +1400,12 @@ def _translate_port_profile_create(args: dict[str, Any]) -> tuple[tuple[Any, ...
         "stp_bpdu_guard_enabled",
         "stp_uplink",
         "dot1x_ctrl",
+        "stormctrl_bcast_enabled",
+        "stormctrl_bcast_rate",
+        "stormctrl_mcast_enabled",
+        "stormctrl_mcast_rate",
+        "stormctrl_ucast_enabled",
+        "stormctrl_ucast_rate",
     }
     supplied = {key: value for key, value in args.items() if key in accepted and value is not None}
     if not supplied.get("name") or not supplied.get("forward"):
@@ -1207,7 +1456,25 @@ def _translate_device_led(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[s
     valid_states = ("on", "off", "default")
     if led_state not in valid_states:
         raise ValueError(f"Invalid led_state '{led_state}'. Must be one of: {', '.join(valid_states)}")
-    return (), {"device_mac": args["device_mac"], "led_override": led_state}
+    return (), {"device_mac": args["mac_address"], "led_override": led_state}
+
+
+def _translate_device_outdoor_mode(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    from unifi_core.network.models._actions import SetDeviceOutdoorModeInput
+
+    validated = SetDeviceOutdoorModeInput(device_mac=args["mac_address"], mode=args["mode"])
+    return (), {"device_mac": validated.device_mac, "mode": validated.mode}
+
+
+_DEVICE_IP_FIELDS = ("ip", "netmask", "gateway", "dns1", "dns2")
+
+
+def _translate_device_ip_settings(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    from unifi_core.network.models._actions import SetDeviceIpSettingsInput
+
+    fields = {key: args[key] for key in _DEVICE_IP_FIELDS if args.get(key) is not None}
+    validated = SetDeviceIpSettingsInput(device_mac=args["mac_address"], mode=args["mode"], **fields)
+    return (), {"device_mac": validated.device_mac, "mode": validated.mode, **fields}
 
 
 def _snapshot_direct_result(args: dict[str, Any]) -> tuple[bool, Any]:
@@ -1255,23 +1522,29 @@ def _manager_site(manager: Any) -> str:
 
 
 def _list_clients_result(result: Any, args: dict[str, Any], manager: Any) -> ShapedReadResult:
-    payload = shape_client_list(
+    filter_type = args.get("filter_type", "all")
+    payload = shape_client_inventory(
         result,
         site=_manager_site(manager),
-        filter_type=args.get("filter_type", "all"),
+        filter_type=filter_type,
         search=args.get("search"),
         limit=args.get("limit", 100),
         fields=args.get("fields"),
     )
-    return ShapedReadResult(
-        payload,
-        "clients",
-        {
+    if filter_type == "thread":
+        # Thread end devices have no MAC; their controller id keys the rows.
+        render_hints = {
+            "primary_key": "thread_client_id",
+            "display_columns": ["name", "thread_network_name", "border_router_name", "status"],
+            "sort_default": "name:asc",
+        }
+    else:
+        render_hints = {
             "primary_key": "mac",
             "display_columns": ["name", "ip", "connection_type", "status"],
             "sort_default": "name:asc",
-        },
-    )
+        }
+    return ShapedReadResult(payload, "clients", render_hints)
 
 
 def _alerts_result(result: Any, args: dict[str, Any], manager: Any) -> ShapedReadResult:
@@ -1345,6 +1618,7 @@ def _list_devices_result(result: Any, args: dict[str, Any], manager: Any) -> Sha
         limit=args.get("limit"),
         include_details=args.get("include_details", False),
         summary=args.get("summary", True),
+        fields=args.get("fields"),
     )
     return ShapedReadResult(
         payload,
@@ -1443,6 +1717,47 @@ def _wlans_result(result: Any, args: dict[str, Any], manager: Any) -> ShapedRead
     )
 
 
+def _vouchers_result(result: Any, args: dict[str, Any], manager: Any) -> Any:
+    limit = args.get("limit")
+    offset = args.get("offset") or 0
+    search = args.get("search")
+    fields = args.get("fields")
+
+    shaping_requested = (
+        limit is not None
+        or (isinstance(offset, int) and offset > 0)
+        or bool(search and search.strip())
+        or bool(fields and any(field.strip() for field in fields.split(",")))
+    )
+    if not shaping_requested:
+        return result
+
+    payload = shape_voucher_list(
+        result,
+        site=_manager_site(manager),
+        search=search,
+        limit=limit,
+        offset=offset,
+        fields=fields,
+    )
+    return ShapedReadResult(
+        payload,
+        "vouchers",
+        {
+            "primary_key": "id",
+            "display_columns": ["code", "duration", "status", "quota", "used", "note"],
+            "sort_default": "created_at:desc",
+        },
+    )
+
+
+def _innerspace_page_result(result: Any, args: dict[str, Any], _manager: Any) -> dict[str, Any]:
+    """A wall or placed-device page with the limit it was cut at, as REST and GraphQL report it."""
+    from unifi_api.services.innerspace import DEFAULT_LIMIT, page_with_limit
+
+    return page_with_limit(result, args.get("limit", DEFAULT_LIMIT))
+
+
 UNSUPPORTED_ACTION_PARAMETERS: dict[str, frozenset[str]] = {}
 
 DirectResultAdapter = Callable[[dict[str, Any]], tuple[bool, Any]]
@@ -1453,8 +1768,11 @@ DISPATCH_DIRECT_RESULT_ADAPTERS: dict[str, DirectResultAdapter] = {
 }
 
 DISPATCH_RESULT_ADAPTERS: dict[str, ResultAdapter] = {
+    "innerspace_list_walls": _innerspace_page_result,
+    "innerspace_list_placed_devices": _innerspace_page_result,
     "protect_get_snapshot": _snapshot_result,
     "protect_recent_events": _recent_events_result,
+    "protect_alarm_list_profiles": _alarm_profile_list_result,
     "protect_alarm_create_rule": _alarm_facade_result,
     "protect_alarm_update_rule": _alarm_facade_result,
     "protect_alarm_delete_rule": _alarm_facade_result,
@@ -1469,6 +1787,7 @@ DISPATCH_RESULT_ADAPTERS: dict[str, ResultAdapter] = {
     "unifi_list_firewall_policies": _firewall_policies_result,
     "unifi_list_networks": _list_networks_result,
     "unifi_list_rogue_aps": _rogue_aps_result,
+    "unifi_list_vouchers": _vouchers_result,
     "unifi_list_wlans": _wlans_result,
 }
 
@@ -1480,7 +1799,70 @@ def _translate_access_users(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict
     return (), out
 
 
+def _translate_nat_create(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    from unifi_core.network.models.nat import normalize_nat_verified_write
+
+    return (), {"rule_data": normalize_nat_verified_write(args["rule_data"], create=True)}
+
+
+def _translate_nat_update(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    from unifi_core.network.models.nat import normalize_nat_verified_write
+
+    _, ident = _translate_nat_id(args)
+    return (), {
+        "rule_id": ident["rule_id"],
+        "update_data": normalize_nat_verified_write(args["update_data"]),
+    }
+
+
+def _translate_nat_id(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    rule_id = args.get("rule_id")
+    if not isinstance(rule_id, str) or not rule_id.strip():
+        raise ValueError("rule_id must be a nonempty V2 NAT rule ID.")
+    return (), {"rule_id": rule_id}
+
+
+def _translate_nat_toggle(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    _, keyword = _translate_nat_id(args)
+    if type(args.get("enabled")) is not bool:
+        raise ValueError("enabled must be a boolean.")
+    keyword["enabled"] = args["enabled"]
+    return (), keyword
+
+
+def _translate_sitemanager_page(args):
+    result = dict(args)
+    if "cursor" in result:
+        result["next_token"] = result.pop("cursor")
+    return (), result
+
+
+def _translate_sitemanager_metrics(args):
+    from unifi_core.sitemanager.models.isp_metrics import SiteManagerMetricsGetInput
+
+    return (), SiteManagerMetricsGetInput.model_validate(args).model_dump(exclude_none=True)
+
+
+def _translate_sitemanager_query(args):
+    from unifi_core.sitemanager.models.isp_metrics import SiteManagerMetricsQueryInput
+
+    return (), SiteManagerMetricsQueryInput.model_validate(args).model_dump(exclude_none=True)
+
+
 DISPATCH_ARG_TRANSLATORS: dict[str, ArgTranslatorSpec] = {
+    "sitemanager_list_hosts": _spec(_translate_sitemanager_page, "page_size", "next_token"),
+    "sitemanager_list_sites": _spec(_translate_sitemanager_page, "page_size", "next_token"),
+    "sitemanager_list_devices": _spec(
+        _translate_sitemanager_page, "host_ids", "updated_since", "page_size", "next_token"
+    ),
+    "sitemanager_get_isp_metrics": _spec(
+        _translate_sitemanager_metrics, "metric_type", "duration", "begin_timestamp", "end_timestamp", "period_limit"
+    ),
+    "sitemanager_query_isp_metrics": _spec(_translate_sitemanager_query, "metric_type", "sites", "period_limit"),
+    "unifi_create_nat_rule": _spec(_translate_nat_create, "rule_data"),
+    "unifi_update_nat_rule": _spec(_translate_nat_update, "rule_id", "update_data"),
+    "unifi_delete_nat_rule": _spec(_translate_nat_id, "rule_id"),
+    "unifi_toggle_nat_rule": _spec(_translate_nat_toggle, "rule_id", "enabled"),
     "unifi_create_acl_rule": _spec(_translate_acl_create, "rule_data"),
     "unifi_update_acl_rule": _spec(_translate_acl_update, "rule_id", "update_data"),
     "unifi_update_gateway_settings": _spec(_translate_gateway_settings_update, "update_data"),
@@ -1489,6 +1871,27 @@ DISPATCH_ARG_TRANSLATORS: dict[str, ArgTranslatorSpec] = {
     "unifi_create_dynamic_dns": _spec(_translate_create_dynamic_dns, "entry_data"),
     "unifi_update_dynamic_dns": _spec(_translate_update_dynamic_dns, "entry_id", "entry_data"),
     "protect_export_clip": _spec(_translate_export_clip, "camera_id", "start", "end", "channel_index", "fps"),
+    "protect_list_events": _spec(
+        _translate_event_list,
+        "start",
+        "end",
+        "event_type",
+        "camera_id",
+        "limit",
+        "compact",
+        "metadata_fields",
+    ),
+    "protect_list_smart_detections": _spec(
+        _translate_event_list,
+        "start",
+        "end",
+        "camera_id",
+        "detection_type",
+        "min_confidence",
+        "limit",
+        "compact",
+        "metadata_fields",
+    ),
     "protect_search_detections": _spec(
         _translate_detection_search,
         "labels",
@@ -1506,6 +1909,8 @@ DISPATCH_ARG_TRANSLATORS: dict[str, ArgTranslatorSpec] = {
     "access_unlock_door": _spec(_translate_access_unlock, "door_id", "duration"),
     "protect_delete_recording": _spec(_translate_delete_recording, "camera_id", "start", "end"),
     "protect_update_chime": _spec(_translate_chime_update, "chime_id", "settings"),
+    "protect_update_camera_settings": _spec(_translate_camera_settings_update, "camera_id", "settings"),
+    "protect_update_light": _spec(_translate_light_settings_update, "light_id", "settings"),
     "protect_update_sensor_settings": _spec(_translate_sensor_settings_update, "sensor_id", "settings"),
     # Network — client mutations: tool uses mac_address, manager uses client_mac
     "unifi_block_client": _spec(_rename_mac_address_to_client_mac, "client_mac"),
@@ -1538,11 +1943,19 @@ DISPATCH_ARG_TRANSLATORS: dict[str, ArgTranslatorSpec] = {
         "fixed_ip",
         "local_dns_record_enabled",
         "local_dns_record",
+        "network_id",
+    ),
+    "unifi_set_client_fixed_ap": _spec(
+        _translate_client_fixed_ap,
+        "client_mac",
+        "fixed_ap_enabled",
+        "fixed_ap_mac",
     ),
     "unifi_forget_client": _spec(_rename_mac_address_to_client_mac, "client_mac"),
     # Network — list clients: Core selects online or all/historical clients.
-    "unifi_list_clients": _spec(_translate_list_clients, "include_offline"),
-    # Network — firewall: kwarg rename
+    "unifi_list_clients": _spec(_translate_list_clients, "filter_type", "include_offline"),
+    # Network — firewall: shared validation and update kwarg rename
+    "unifi_create_firewall_policy": _spec(_translate_create_firewall_policy, "policy_data"),
     "unifi_update_firewall_policy": _spec(_translate_update_firewall_policy, "policy_id", "updates"),
     # Network — port forward toggle/delete: kwarg rename (port_forward_id → rule_id)
     "unifi_toggle_port_forward": _spec(_rename_port_forward_id_to_rule_id, "rule_id"),
@@ -1550,7 +1963,9 @@ DISPATCH_ARG_TRANSLATORS: dict[str, ArgTranslatorSpec] = {
     # Network — device radio update: flatten → (device_mac, radio_id, updates)
     "unifi_update_device_radio": _spec(_translate_radio_update, "device_mac", "radio_id", "updates"),
     # Network — stats: convert duration string to duration_hours integer
-    "unifi_get_top_clients": _spec(_translate_get_top_clients, "duration_hours", "limit"),
+    "unifi_get_top_clients": _spec(
+        _translate_get_top_clients, "duration_hours", "limit", "start_ms", "end_ms", "granularity", "sort_by"
+    ),
     # Network — event tool names differ from the Core manager signatures.
     "unifi_list_events": _spec(
         _translate_list_events, "event_type", "within", "limit", "start", "categories", "severities"
@@ -1575,9 +1990,21 @@ DISPATCH_ARG_TRANSLATORS: dict[str, ArgTranslatorSpec] = {
     "unifi_get_port_forward": _spec(_rename_and_drop(rename={"port_forward_id": "rule_id"}), "rule_id"),
     # Network create/update payload packing.
     "unifi_create_client_group": _spec(_translate_create_client_group, "group_data"),
+    "unifi_create_content_filter": _spec(_translate_content_filter_create, "filter_data"),
     "unifi_create_firewall_group": _spec(
-        _pack_fields("group_data", frozenset({"name", "group_type", "group_members"})), "group_data"
+        _translate_create_firewall_group,
+        "group_data",
+        preserve_public_preview=True,
     ),
+    "unifi_update_firewall_group": _spec(
+        _translate_update_firewall_group,
+        "group_id",
+        "group_data",
+        preserve_public_preview=True,
+    ),
+    "unifi_create_firewall_zone": _spec(_translate_firewall_zone_crud, "name"),
+    "unifi_update_firewall_zone": _spec(_translate_firewall_zone_crud, "zone_id", "name"),
+    "unifi_delete_firewall_zone": _spec(_translate_firewall_zone_crud, "zone_id"),
     "unifi_create_oon_policy": _spec(_translate_create_oon_policy, "policy_data"),
     "unifi_create_port_forward": _spec(_translate_create_port_forward, "rule_data"),
     "unifi_create_simple_port_forward": _spec(_translate_create_simple_port_forward, "rule_data"),
@@ -1620,18 +2047,30 @@ DISPATCH_ARG_TRANSLATORS: dict[str, ArgTranslatorSpec] = {
         _rename_and_drop(rename={"mac_address": "client_mac"}, drop=frozenset({"include", "summary"})),
         "client_mac",
     ),
-    "unifi_get_client_dpi_traffic": _spec(_rename_and_drop(rename={"group_by": "by"}), "client_mac", "by"),
+    "unifi_get_client_dpi_traffic": _spec(
+        lambda args: _translate_duration(
+            args, default_hours=24, rename={"mac_address": "client_mac", "group_by": "by"}
+        ),
+        "client_mac",
+        "by",
+        "duration_hours",
+        "start_ms",
+        "end_ms",
+    ),
     "unifi_get_client_sessions": _spec(
-        lambda args: _translate_duration(args, default_hours=24),
+        lambda args: _translate_duration(args, default_hours=24, rename={"mac_address": "client_mac"}),
         "client_mac",
         "duration_hours",
         "limit",
     ),
+    "unifi_get_client_wifi_details": _spec(_rename_and_drop(rename={"mac_address": "client_mac"}), "client_mac"),
     "unifi_get_client_stats": _spec(
         lambda args: _translate_duration(args, default_hours=1),
         "client_id",
         "duration_hours",
         "granularity",
+        "start_ms",
+        "end_ms",
     ),
     "unifi_get_dashboard": _spec(_rename_and_drop(drop=frozenset({"summary"})), "history_seconds"),
     "unifi_get_device_details": _spec(
@@ -1648,16 +2087,26 @@ DISPATCH_ARG_TRANSLATORS: dict[str, ArgTranslatorSpec] = {
         lambda args: _translate_duration(args, default_hours=24), "duration_hours", "granularity"
     ),
     "unifi_get_ips_events": _spec(lambda args: _translate_duration(args, default_hours=24), "duration_hours", "limit"),
+    "unifi_recent_events": _spec(_rename_and_drop(rename={"mac_address": "mac"}), "event_type", "mac", "limit"),
     "unifi_get_network_details": _spec(_rename_and_drop(drop=frozenset({"include", "summary"})), "network_id"),
     "unifi_get_network_stats": _spec(
         lambda args: _translate_duration(args, default_hours=1), "duration_hours", "granularity"
     ),
-    "unifi_get_site_dpi_traffic": _spec(_rename_and_drop(rename={"group_by": "by"}), "by"),
+    "unifi_get_site_dpi_traffic": _spec(
+        lambda args: _translate_duration(args, default_hours=24, rename={"group_by": "by"}),
+        "by",
+        "duration_hours",
+        "start_ms",
+        "end_ms",
+    ),
     "unifi_get_snmp_settings": _spec(_rename_and_drop(constants={"section": "snmp"}), "section"),
+    "unifi_get_mgmt_settings": _spec(_rename_and_drop(constants={"section": "mgmt"}), "section"),
     "unifi_get_speedtest_results": _spec(lambda args: _translate_duration(args, default_hours=24), "duration_hours"),
     "unifi_get_traffic_flows": _spec(_translate_traffic_flows, "query"),
     "unifi_list_devices": _spec(
-        _rename_and_drop(drop=frozenset({"device_type", "status", "search", "limit", "include_details", "summary"}))
+        _rename_and_drop(
+            drop=frozenset({"device_type", "status", "search", "limit", "include_details", "summary", "fields"})
+        )
     ),
     "unifi_list_firewall_policies": _spec(
         _rename_and_drop(drop=frozenset({"search", "action", "enabled_only", "limit", "summary"})),
@@ -1668,6 +2117,7 @@ DISPATCH_ARG_TRANSLATORS: dict[str, ArgTranslatorSpec] = {
         _rename_and_drop(drop=frozenset({"channel", "limit", "min_signal", "offset", "summary"})),
         "within_hours",
     ),
+    "unifi_list_vouchers": _spec(_rename_and_drop(drop=frozenset({"fields", "limit", "offset", "search"}))),
     "unifi_list_wlans": _spec(_rename_and_drop(drop=frozenset({"enabled_only", "limit", "search"}))),
     # Network mutation payload transforms.
     "unifi_create_network": _spec(_translate_network_create, "network_data"),
@@ -1675,6 +2125,25 @@ DISPATCH_ARG_TRANSLATORS: dict[str, ArgTranslatorSpec] = {
     "unifi_create_wlan": _spec(_translate_wlan_create, "wlan_data"),
     "unifi_update_wlan": _spec(_translate_wlan_update, "wlan_id", "update_data"),
     "unifi_set_device_led": _spec(_translate_device_led, "device_mac", "led_override"),
+    "unifi_set_device_outdoor_mode": _spec(_translate_device_outdoor_mode, "device_mac", "mode"),
+    "unifi_set_device_ip_settings": _spec(_translate_device_ip_settings, "device_mac", "mode", *_DEVICE_IP_FIELDS),
+    "unifi_locate_device": _spec(_rename_and_drop(rename={"mac_address": "device_mac"}), "device_mac", "enabled"),
+    "unifi_force_provision_device": _spec(_rename_and_drop(rename={"mac_address": "device_mac"}), "device_mac"),
+    "unifi_toggle_device": _spec(_rename_and_drop(rename={"mac_address": "device_mac"}), "device_mac", "disabled"),
+    "unifi_get_switch_ports": _spec(_rename_and_drop(rename={"mac_address": "device_mac"}), "device_mac"),
+    "unifi_get_port_stats": _spec(_rename_and_drop(rename={"mac_address": "device_mac"}), "device_mac"),
+    "unifi_get_lldp_neighbors": _spec(_rename_and_drop(rename={"mac_address": "device_mac"}), "device_mac"),
+    "unifi_get_switch_capabilities": _spec(_rename_and_drop(rename={"mac_address": "device_mac"}), "device_mac"),
+    "unifi_set_switch_port_profile": _spec(
+        _rename_and_drop(rename={"mac_address": "device_mac"}), "device_mac", "port_overrides", "remove_port_idxs"
+    ),
+    "unifi_power_cycle_port": _spec(_rename_and_drop(rename={"mac_address": "device_mac"}), "device_mac", "port_idx"),
+    "unifi_configure_port_mirror": _spec(
+        _rename_and_drop(rename={"mac_address": "device_mac"}), "device_mac", "port_overrides", "remove_port_idxs"
+    ),
+    "unifi_configure_port_aggregation": _spec(
+        _rename_and_drop(rename={"mac_address": "device_mac"}), "device_mac", "port_overrides", "remove_port_idxs"
+    ),
     "unifi_set_jumbo_frames": _spec(_translate_jumbo_frames, "device_mac", "config_data"),
     "unifi_set_outlet_state": _spec(
         _rename_and_drop(rename={"mac_address": "device_mac"}),
@@ -1684,5 +2153,9 @@ DISPATCH_ARG_TRANSLATORS: dict[str, ArgTranslatorSpec] = {
         "cycle_enabled",
     ),
     "unifi_update_snmp_settings": _spec(_translate_snmp_update, "section", "settings_data"),
+    "unifi_update_mdns_settings": _spec(_translate_mdns_update, "update_data"),
+    "unifi_update_threat_management_settings": _spec(_translate_threat_management_update, "update_data"),
+    "unifi_update_vpn_server_alternate_address": _spec(_translate_vpn_alternate_address, "server_id", "update_data"),
+    "unifi_update_teleport_settings": _spec(_translate_teleport_update, "update_data"),
     "unifi_update_switch_stp": _spec(_translate_switch_stp, "device_mac", "config_data"),
 }

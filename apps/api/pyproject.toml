@@ -8,25 +8,66 @@ dependencies = [
     # API server registers controllers across all three products, so it
     # needs every product extra. unifi-core's optional extras pull in
     # aiounifi / uiprotect / py-unifi-access transparently. Access event
-    # identity and paged lookup require Core 0.4.30.
-    "unifi-core[network,protect,access]>=0.4.30,<0.5",
+    # identity and paged lookup require Core 0.4.30; shared MAC comparison
+    # across the GraphQL and SSE surfaces requires Core 0.4.31; firewall-zone
+    # actions require Core 0.4.32; Access system-log event normalization
+    # requires Core 0.4.33; WLAN schedule-window projection requires Core
+    # 0.4.34; Protect camera detail fields require Core 0.4.35; traffic-flow
+    # DPI name enrichment requires Core 0.4.36; exact Network event-key
+    # filtering and discovery require Core 0.4.37; explicit zero event limits
+    # require Core 0.4.39. UTC device timestamps in action read views require
+    # Core 0.4.43.
+    # Firewall index rejection and uncapped client lookup require Core 0.4.44.
+    # Shared firewall create-port validation requires Core 0.4.45.
+    # Owned event listeners and controller-session cleanup require Core 0.4.49.
+    # Global alarm status aggregation requires Core 0.4.50.
+    # Controller credential redaction requires Core 0.4.51.
+    # Key-backed inventory, public projections and auth requirements need Core 0.4.53.
+    # WAN DNS and firewall-group public contracts require Core 0.4.55.
+    # Bounded incident evidence collection and its client view require Core 0.4.71.
+    # Windowed stats and 10.x DPI/IPS (unifi_core.network.time_window) require Core 0.4.76.
+    # Reporting IPS fallback failures instead of an empty threat log requires Core 0.4.77.
+    # The Protect alarm trigger/action catalog and webhook firing require Core 0.4.87.
+    # INTERNET routes with several clients or a VPN client target, and a bounded
+    # connection cache, require Core 0.4.88.
+    # API-managed Site Manager connection inputs require Core 0.4.90.
+    # Live state in offline-inclusive client lists, last_ip lookups and radio tx power summaries require Core 0.4.91.
+    # Stats lookups by _id, client sessions, Teleport settings, V2 active routes,
+    # zone membership, address-free controller errors, local-midnight stats
+    # buckets, complete network health and keyless DPI catalog errors require Core 0.4.93.
+    # Static LAN IPv6 subnets, AP antenna selection and outdoor mode, and address-free
+    # Protect and Access errors require Core 0.4.94. Device IP settings require Core 0.4.96.
+    # Camera crossing lines and smart-detect zones require Core 0.4.97.
+    # Keeping Literal choices (enum/const) in inferred tool input schemas requires Core 0.4.99.
+    # Reading and setting the V2 firewall policy order requires Core 0.4.100.
+    # Reading one firewall policy per update requires Core 0.4.101.
+    # Manual IPv6 DNS servers on network updates, and InnerSpace reads, require Core 0.4.105.
+    "unifi-core[network,protect,access]>=0.4.107,<0.5",
+    # The API server is a deployable Network client too. Pin the authentication
+    # transport exactly so a released API version has a reproducible login stack
+    # even when installed from PyPI without the workspace uv.lock.
+    "aiounifi==95",
+    "aiohttp==3.14.5",
     "fastapi>=0.141.1",
-    "uvicorn[standard]>=0.52.1",
-    "sqlalchemy[asyncio]>=2.0.51",
-    "alembic>=1.19.0",
+    "uvicorn[standard]>=0.54.0",
+    "sqlalchemy[asyncio]>=2.1.1",
+    "alembic>=1.19.2",
     "aiosqlite>=0.20.0",
     # Published wheels do not consume uv.lock; keep security floors exposed by
     # FastAPI, Strawberry, Uvicorn, and uiprotect explicit at this boundary.
-    "cryptography>=50.0.0",
-    "PyJWT>=2.13.0",
+    "cryptography>=50.0.1",
+    "PyJWT>=2.15.0",
     "python-multipart>=0.0.31",
-    "starlette>=1.3.1",
+    "anyio>=4.14.2",
+    "starlette>=1.7.0",
     "click>=8.3.3",
+    "multidict>=6.9.1",
+    "Mako>=1.4.2",
     "argon2-cffi>=23.1.0",
     "typer>=0.26.8",
-    "pydantic>=2.10.0",
+    "pydantic>=2.13.5",
     "jinja2>=3.1.0",
-    "strawberry-graphql[fastapi]>=0.323.2,<0.324.0",
+    "strawberry-graphql[fastapi]>=0.327.7,<0.328.0",
     "pyyaml>=6.0",
     "omegaconf>=2.3.0",
     "python-dotenv>=1.2.2",
@@ -65,8 +106,12 @@ version-file = "src/unifi_api/_version.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/unifi_api"]
+# The repository's logs/ ignore rule also matches these packaged HTML templates.
+# Artifacts bypass VCS ignores without adding duplicate force-include entries.
+artifacts = ["src/unifi_api/templates/admin/logs/*.html"]
 
 [tool.hatch.build.targets.sdist]
+artifacts = ["src/unifi_api/templates/admin/logs/*.html"]
 include = [
     "/src/unifi_api",
     "/alembic",

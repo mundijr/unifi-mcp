@@ -1,5 +1,9 @@
 # Troubleshooting
 
+## Generate a reviewed support bundle first
+
+If the server starts, run `unifi_get_support_bundle(probe="summary")` and review the JSON locally before sharing it. Use `probe="connectivity"` only after agreeing to one bounded read-only controller request. See the canonical [support bundle guide](../../../docs/support-bundles.md) for the privacy boundary, direct and marketplace flows, and pre-start fallback. Ordinary `UNIFI_MCP_DIAGNOSTICS` logs are not automatically safe to post publicly.
+
 ## Connection Issues
 
 ### Cannot connect to controller
@@ -14,13 +18,14 @@
 
 ### Authentication failures
 
-**Symptoms:** 401 Unauthorized, "invalid credentials" errors.
+**Symptoms:** 401 Unauthorized, "invalid credentials" or "no Network controller credentials are configured" errors. The last one means no username and password or API key reached the server, so no login was sent.
 
 **Check:**
-1. Verify `UNIFI_USERNAME` and `UNIFI_PASSWORD` are correct
-2. Ensure the account is a **local admin** (not a Ubiquiti SSO account)
-3. Try logging into the controller web UI with the same credentials
-4. If using an API key: note that API key auth is experimental and limited to read-only operations — username/password are still required for full functionality
+1. Look for `UNIFI_PASSWORD is set but not used` (or `UNIFI_USERNAME`, `UNIFI_API_KEY`) in the login error a tool call returns or in the startup log. Newer server releases send the shared credentials only to the `UNIFI_HOST` console, so when `UNIFI_NETWORK_HOST` names another console (an IP address and a hostname for one console count as different) or `UNIFI_HOST` is unset, set `UNIFI_NETWORK_USERNAME` and `UNIFI_NETWORK_PASSWORD` (or `UNIFI_NETWORK_API_KEY`). See [credentials follow the host](configuration.md).
+2. Verify `UNIFI_USERNAME` and `UNIFI_PASSWORD` are correct
+3. Ensure the account is a **local admin** (not a Ubiquiti SSO account)
+4. Try logging into the controller web UI with the same credentials
+5. If using an API key: device, active-client, network and WLAN lists can run without username/password. Legacy-key support varies by controller; public fallback exposes limited fields and separate Integration UUIDs. Full details, legacy mutations and websockets may still require session credentials. Check each tool's auth requirement in the tool index.
 
 ### SSO/MFA auth fails but tools say "Not connected"
 
@@ -41,40 +46,68 @@ If logs show `SSO MFA required but no totp_secret configured`, the controller is
 
 ### SSL certificate verification errors
 
-**Symptoms:** `SSL: CERTIFICATE_VERIFY_FAILED` or similar errors.
+**Symptoms:** A `CertificateVerificationError`, `CERTIFICATE_VERIFY_FAILED` or similar error.
 
-**Fix:** Set `UNIFI_VERIFY_SSL=false` (most UniFi controllers use self-signed certificates).
+**Cause:** `UNIFI_VERIFY_SSL=true` is set and the certificate isn't trusted for that address, or a pinned fingerprint no longer matches.
+
+**Fix:** For a self-signed console certificate, pin it:
 
 ```bash
-export UNIFI_VERIFY_SSL=false
+openssl s_client -connect <console>:443 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
+export UNIFI_NETWORK_SSL_FINGERPRINT=AB:CD:...    # the value printed above
 ```
 
-This is the default, so this error typically only occurs if you explicitly set it to `true`.
+If a fingerprint is already set, the certificate has changed. Confirm the change is expected before you update it.
+
+To turn the check off instead, clear any fingerprint and set `UNIFI_VERIFY_SSL=false`.
+
+See [Checking the controller's identity](../../../docs/tls-verification.md).
 
 ## Missing Tools
 
 ### Tool not appearing in client tool list
 
-**Cause:** The tool's permission is disabled.
+Policy gates do not hide tools. In `lazy` mode, domain tools are discovered
+through `unifi_tool_index` and called through `unifi_execute`; they are not all
+registered directly with the client at startup. In `meta_only` mode, the index
+initially contains only meta-tools, and `unifi_execute` can run a domain tool
+when its name is already known. That execution lazily registers the tool's
+module, so later client lists and index results can include its domain tools.
 
 **Fix:**
-1. Check [permissions.md](permissions.md) for the relevant category
-2. Enable via environment variable:
-   ```bash
-   export UNIFI_PERMISSIONS_<CATEGORY>_<ACTION>=true
-   ```
-3. Restart the server
-
-**Example:** If `unifi_create_network` is missing:
-```bash
-export UNIFI_PERMISSIONS_NETWORKS_CREATE=true
-```
+1. Use the default `lazy` mode with `unifi_tool_index` for discovery
+2. Use `unifi_execute` to call the tool, or set `UNIFI_TOOL_REGISTRATION_MODE=eager` to register all tools directly
+3. In `eager` mode, check whether `UNIFI_ENABLED_CATEGORIES` or `UNIFI_ENABLED_TOOLS` is limiting registration
 
 ### Tool returns "permission denied" via unifi_execute
 
-**Cause:** In lazy/meta_only mode, `unifi_tool_index` shows all tools (from the static manifest), but disabled tools return permission errors when called.
+**Cause:** A policy gate is denying the action at call time. Policy checks run
+before preview/confirmation, so `confirm=true` does not bypass a denied policy.
 
-**Fix:** Same as above — enable the permission and restart.
+**Fix:** Check [permissions.md](permissions.md) for the relevant category and set
+the exact policy variable named in the error, then restart the server so it
+inherits the updated environment.
+
+**Example:** To allow Network creation tools when the Networks category gate is
+denying the call:
+```bash
+export UNIFI_POLICY_NETWORK_NETWORKS_CREATE=true
+```
+
+### Policy variable set but the action is still denied
+
+**Cause:** The variable name does not match a gate this server registers, so it
+is never read. Category names in `UNIFI_POLICY_NETWORK_<CATEGORY>_<ACTION>`
+are the config keys listed in [permissions.md](permissions.md), which differ from
+the `permission_category` shorthand in `tools_manifest.json`.
+
+**Fix:** At startup the server logs every unrecognized `UNIFI_POLICY_*` variable
+with the closest valid names:
+```
+[policy] Unrecognized env var UNIFI_POLICY_NETWORK_CLIENT_GROUP_DELETE: no gate in the network tool manifest matches it. Did you mean UNIFI_POLICY_NETWORK_CLIENT_GROUPS_DELETE, ...?
+```
+Rename the variable to the suggested name and restart the server. The same applies
+in the deny direction: a misnamed variable set to `false` blocks nothing.
 
 ### No tools visible at all
 

@@ -10,7 +10,9 @@ from unifi_core.policy_gate import (
     _TRUTHY,
     PolicyGateChecker,
     check_deprecated_env_vars,
+    check_unknown_policy_env_vars,
     resolve_permission_mode,
+    resolve_read_only,
 )
 
 logger = logging.getLogger(__name__)
@@ -82,6 +84,8 @@ def _get_nested_config_value(config: Any | None, path: tuple[str, ...]) -> Any |
 __all__ = [
     "PolicyGateChecker",
     "check_deprecated_env_vars",
+    "check_unknown_policy_env_vars",
     "resolve_permission_mode",
+    "resolve_read_only",
     "should_redact_sensitive_fields",
 ]

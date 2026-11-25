@@ -5,7 +5,7 @@ events from the websocket buffer (in-memory), and managing event state.
 """
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Dict, Optional
 
 from mcp.types import ToolAnnotations
@@ -45,6 +45,15 @@ def _parse_datetime(value: Optional[str]) -> Optional[datetime]:
         return None
 
 
+def _default_window(start: Optional[datetime], end: Optional[datetime]) -> tuple[datetime, datetime]:
+    """Apply the documented range defaults: ``end`` is now, ``start`` 24 hours before ``end``.
+
+    The NVR rejects a ``limit`` above 100 unless both ends of the range are sent.
+    """
+    end = end or datetime.now(timezone.utc)
+    return start or end - timedelta(hours=24), end
+
+
 # ---------------------------------------------------------------------------
 # Read-only tools
 # ---------------------------------------------------------------------------
@@ -61,7 +70,7 @@ def _parse_datetime(value: Optional[str]) -> Optional[datetime]:
         "fields, when Protect provides them. For real-time buffer events use "
         "protect_recent_events."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def protect_list_events(
     start: Annotated[
@@ -86,7 +95,7 @@ async def protect_list_events(
     ] = None,
     limit: Annotated[
         int,
-        Field(description="Maximum number of events to return (default 30)."),
+        Field(description="Maximum number of events to return; must be zero or greater (default 30)."),
     ] = 30,
     compact: Annotated[
         bool,
@@ -108,13 +117,16 @@ async def protect_list_events(
     ] = None,
 ) -> Dict[str, Any]:
     """List events from the NVR."""
+    if limit < 0:
+        return {"success": False, "error": "Failed to list events: limit must be zero or greater"}
     logger.info(
         "protect_list_events called (type=%s, camera=%s, limit=%s, compact=%s)", event_type, camera_id, limit, compact
     )
     try:
+        start_at, end_at = _default_window(_parse_datetime(start), _parse_datetime(end))
         raw_events = await event_manager.list_events(
-            start=_parse_datetime(start),
-            end=_parse_datetime(end),
+            start=start_at,
+            end=end_at,
             event_type=event_type,
             camera_id=camera_id,
             limit=limit,
@@ -136,7 +148,7 @@ async def protect_list_events(
         "recognized Known Face and license-plate (LPR) identity fields when "
         "Protect provides them."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def protect_get_event(
     event_id: Annotated[str, Field(description="Event UUID (from protect_list_events or protect_recent_events)")],
@@ -172,7 +184,7 @@ async def protect_get_event(
         "Thumbnails are generated after an event ends; in-progress events may "
         "not have thumbnails yet. Optionally specify width/height to resize."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def protect_get_event_thumbnail(
     event_id: Annotated[str, Field(description="Event UUID (from protect_list_events or protect_recent_events)")],
@@ -212,7 +224,7 @@ async def protect_get_event_thumbnail(
         "license-plate (LPR) detections include recognized plate identity fields, "
         "when Protect provides them."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def protect_list_smart_detections(
     start: Annotated[
@@ -271,9 +283,10 @@ async def protect_list_smart_detections(
         compact,
     )
     try:
+        start_at, end_at = _default_window(_parse_datetime(start), _parse_datetime(end))
         raw_detections = await event_manager.list_smart_detections(
-            start=_parse_datetime(start),
-            end=_parse_datetime(end),
+            start=start_at,
+            end=end_at,
             camera_id=camera_id,
             detection_type=detection_type,
             min_confidence=min_confidence,
@@ -299,7 +312,7 @@ async def protect_list_smart_detections(
         "smart detection events. excludeMotion defaults to true so plain motion "
         "events are filtered out."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def protect_search_detections(
     labels: Annotated[
@@ -379,7 +392,7 @@ async def protect_search_detections(
         "types, event types, etc.) that the 'Find Anything' panel offers. Use the "
         "returned values as labels for protect_search_detections."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def protect_detection_search_labels() -> Dict[str, Any]:
     """List the detection-search filter vocabulary."""
@@ -405,7 +418,7 @@ async def protect_detection_search_labels() -> Dict[str, Any]:
         "when Protect provides them. Use this for real-time monitoring; use "
         "protect_list_events for historical queries."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def protect_recent_events(
     event_type: Annotated[
@@ -490,7 +503,7 @@ async def protect_recent_events(
         "Provides the MCP resource URI for the event stream and guidance on "
         "polling intervals. Use this to set up continuous event monitoring."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def protect_subscribe_events() -> Dict[str, Any]:
     """Return subscription instructions for event streaming."""
@@ -527,7 +540,7 @@ async def protect_subscribe_events() -> Dict[str, Any]:
         "This is the closest equivalent to 'marking as read' in the Protect "
         "system. Requires confirm=True to apply."
     ),
-    annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
     permission_category="event",
     permission_action="update",
 )

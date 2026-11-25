@@ -1,6 +1,7 @@
 """Action endpoint tests (with mocked dispatcher)."""
 
 import uuid
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -13,6 +14,7 @@ from unifi_api.config import ApiConfig, DbConfig, HttpConfig, LoggingConfig, Pol
 from unifi_api.db.crypto import ColumnCipher, derive_key
 from unifi_api.db.models import ApiKey, AuditLog, Base, Controller
 from unifi_api.server import create_app
+from unifi_api.services.manifest import ManifestRegistry
 
 
 def _cfg(tmp_path: Path, *, redact_sensitive_fields: bool = True) -> ApiConfig:
@@ -29,6 +31,7 @@ async def _bootstrap(
     *,
     redact_sensitive_fields: bool = True,
     product_kinds: str = "network",
+    scopes: str = "write",
 ):
     config = _cfg(tmp_path, redact_sensitive_fields=redact_sensitive_fields)
     app = create_app(config)
@@ -45,7 +48,7 @@ async def _bootstrap(
                 id=str(uuid.uuid4()),
                 prefix=material.prefix,
                 hash=hash_key(material.plaintext),
-                scopes="write",
+                scopes=scopes,
                 name="t",
                 created_at=datetime.now(timezone.utc),
             )
@@ -72,6 +75,46 @@ class _FakeClient:
 
     def __init__(self, raw: dict) -> None:
         self.raw = raw
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redact", [True, False])
+@pytest.mark.parametrize("domain", ["device", "network"])
+async def test_action_endpoint_redacts_controller_private_keys(tmp_path, monkeypatch, redact, domain):
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    app, key, cid = await _bootstrap(tmp_path, redact_sensitive_fields=redact)
+    raw = {
+        "mac": "aa:bb:cc:00:00:10",
+        "_id": "vpn",
+        "name": "fixture",
+        "x_authkey": "synthetic-device-key",
+        "x_ca_key": "synthetic-vpn-key",
+        "nested": [{"syslog_key": "synthetic-syslog-key"}],
+        "x_ca_crt": "public",
+    }
+    manager = MagicMock()
+    manager._connection.site = "default"
+    manager.get_device_details = AsyncMock(return_value=_FakeClient(raw))
+    manager.get_network_details = AsyncMock(return_value=raw)
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=manager)
+    app.state.manager_factory = factory
+    args = {"mac_address": raw["mac"]} if domain == "device" else {"network_id": "vpn"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            f"/v1/actions/unifi_get_{domain}_details",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"site": "default", "controller": cid, "args": args, "confirm": False},
+        )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["success"] is True
+    assert body["data"]["x_authkey"] == ("***REDACTED***" if redact else raw["x_authkey"])
+    assert body["data"]["x_ca_key"] == ("***REDACTED***" if redact else raw["x_ca_key"])
+    assert body["data"]["nested"][0]["syslog_key"] == ("***REDACTED***" if redact else raw["nested"][0]["syslog_key"])
+    assert body["data"]["x_ca_crt"] == "public"
+    assert raw["x_authkey"] == "synthetic-device-key"
+    await app.state.engine.dispose()
 
 
 @pytest.mark.asyncio
@@ -132,6 +175,269 @@ async def test_action_endpoint_enforces_confirmation_before_manager_interaction(
         assert confirmed_response.status_code == 200
         assert confirmed_response.json()["success"] is True
         manager.apply_unlock_door.assert_awaited_once_with(door_id="door-1", duration=2)
+
+
+@pytest.mark.asyncio
+async def test_action_endpoint_unwraps_alarm_profile_facade_tuple(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    app, key, cid = await _bootstrap(tmp_path, product_kinds="protect", scopes="admin")
+
+    manager = MagicMock()
+    manager.list_profiles = AsyncMock(
+        return_value=(
+            [
+                {
+                    "id": "01a06cca-1111-4222-8333-444444444444",
+                    "name": "Away",
+                    "state": "armed",
+                    "state_set_at": "2026-09-04T12:00:00Z",
+                    "id_family": "alarm_manager_v2",
+                    "arm_compatible": False,
+                }
+            ],
+            True,
+        )
+    )
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=manager)
+    app.state.manager_factory = factory
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/v1/actions/protect_alarm_list_profiles",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"site": "default", "controller": cid, "args": {}, "confirm": False},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["success"] is True
+    assert body["data"] == {
+        "profiles": [
+            {
+                "id": "01a06cca-1111-4222-8333-444444444444",
+                "name": "Away",
+                "state": "armed",
+                "state_set_at": "2026-09-04T12:00:00Z",
+                "id_family": "alarm_manager_v2",
+                "arm_compatible": False,
+            }
+        ],
+        "count": 1,
+    }
+    assert "result" not in body["data"]
+    manager.list_profiles.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_action_endpoint_alarm_catalog_and_webhook_fire(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    app, key, cid = await _bootstrap(tmp_path, product_kinds="protect", scopes="admin")
+
+    catalog = {
+        "triggers": [{"trigger_id": "protect:incoming.webhook", "title": "Webhook"}],
+        "actions": [{"action_id": "protect:notify", "title": "Notify"}],
+        "scope": {"mode": "include"},
+    }
+    manager = MagicMock()
+    manager.list_catalog = AsyncMock(return_value=catalog)
+    manager.fire_webhook = AsyncMock(return_value={"fired": True, "trigger_id": "door-test"})
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=manager)
+    app.state.manager_factory = factory
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        catalog_response = await client.post(
+            "/v1/actions/protect_alarm_get_catalog",
+            headers={"Authorization": f"Bearer {key}"},
+            json={
+                "site": "default",
+                "controller": cid,
+                "args": {"search": "webhook", "include_schemas": True},
+                "confirm": False,
+            },
+        )
+        preview_response = await client.post(
+            "/v1/actions/protect_alarm_fire_webhook",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"site": "default", "controller": cid, "args": {"trigger_id": "door-test"}, "confirm": False},
+        )
+        manager.fire_webhook.assert_not_awaited()
+        fire_response = await client.post(
+            "/v1/actions/protect_alarm_fire_webhook",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"site": "default", "controller": cid, "args": {"trigger_id": "door-test"}, "confirm": True},
+        )
+
+    assert catalog_response.status_code == 200
+    assert catalog_response.json()["data"] == catalog
+    manager.list_catalog.assert_awaited_once_with(search="webhook", include_schemas=True)
+    assert preview_response.status_code == 200
+    preview = preview_response.json()
+    assert preview["requires_confirmation"] is True
+    assert preview["resource_id"] == "door-test"
+    assert fire_response.status_code == 200
+    assert fire_response.json()["data"] == {"fired": True, "trigger_id": "door-test"}
+    manager.fire_webhook.assert_awaited_once_with(trigger_id="door-test")
+
+
+@pytest.mark.asyncio
+async def test_action_endpoint_lists_and_renames_camera_detection_areas(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    app, key, cid = await _bootstrap(tmp_path, product_kinds="protect", scopes="admin")
+
+    listing = {
+        "camera_id": "cam-1",
+        "camera_name": "Front Door",
+        "areas": [{"id": "1", "name": "Driveway", "kind": "line", "object_types": ["person"], "direction": "AB"}],
+        "count": 1,
+    }
+    renamed = {"camera_id": "cam-1", "area_id": "1", "kind": "line", "name": "Street", "changed": True}
+    manager = MagicMock()
+    manager.list_camera_detection_areas = AsyncMock(return_value=listing)
+    manager.apply_rename_camera_detection_area = AsyncMock(return_value=renamed)
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=manager)
+    app.state.manager_factory = factory
+    args = {"camera_id": "cam-1", "kind": "line", "area_id": "1", "new_name": "Street"}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        list_response = await client.post(
+            "/v1/actions/protect_list_camera_detection_areas",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"site": "default", "controller": cid, "args": {"camera_id": "cam-1"}, "confirm": False},
+        )
+        preview_response = await client.post(
+            "/v1/actions/protect_rename_camera_detection_area",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"site": "default", "controller": cid, "args": args, "confirm": False},
+        )
+        manager.apply_rename_camera_detection_area.assert_not_awaited()
+        rename_response = await client.post(
+            "/v1/actions/protect_rename_camera_detection_area",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"site": "default", "controller": cid, "args": args, "confirm": True},
+        )
+
+    assert list_response.status_code == 200
+    assert list_response.json()["data"] == listing
+    manager.list_camera_detection_areas.assert_awaited_once_with(camera_id="cam-1")
+    assert preview_response.status_code == 200
+    assert preview_response.json()["requires_confirmation"] is True
+    assert rename_response.status_code == 200
+    assert rename_response.json()["data"] == renamed
+    manager.apply_rename_camera_detection_area.assert_awaited_once_with(**args)
+
+
+_PROTECT_AREA = {"camera_id": "cam-1", "kind": "fence", "area_id": "1", "new_name": "Street"}
+_INNERSPACE_WALLS = {"plan_id": "plan-1", "unit": "furlongs"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("product", "action", "args", "field", "value", "confirm"),
+    [
+        ("protect", "protect_rename_camera_detection_area", _PROTECT_AREA, "kind", "fence", False),
+        ("protect", "protect_rename_camera_detection_area", _PROTECT_AREA, "kind", "fence", True),
+        ("innerspace", "innerspace_list_walls", _INNERSPACE_WALLS, "unit", "furlongs", False),
+    ],
+)
+async def test_action_endpoint_refuses_a_value_outside_a_literal_parameter(
+    tmp_path, monkeypatch, product, action, args, field, value, confirm
+) -> None:
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    app, key, cid = await _bootstrap(tmp_path, product_kinds=product, scopes="admin")
+    manager = MagicMock()
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=manager)
+    app.state.manager_factory = factory
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            f"/v1/actions/{action}",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"site": "default", "controller": cid, "args": args, "confirm": confirm},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "success": False,
+        "error": "Failed to execute action. Check the server audit log for details.",
+    }
+    factory.get_domain_manager.assert_not_awaited()
+    assert manager.method_calls == []
+
+    async with app.state.sessionmaker() as session:
+        rows = (await session.execute(select(AuditLog))).scalars().all()
+    [row] = [row for row in rows if row.target == action]
+    assert row.outcome == "error"
+    assert f"at args.{field}: does not satisfy 'enum'" in row.detail
+    assert value not in row.detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read_only_var", ["UNIFI_READ_ONLY", "UNIFI_PROTECT_READ_ONLY"])
+async def test_action_endpoint_read_only_mode_refuses_area_rename_and_serves_the_list(
+    tmp_path, monkeypatch, read_only_var
+) -> None:
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    for var in ("UNIFI_READ_ONLY", "UNIFI_PROTECT_READ_ONLY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv(read_only_var, "true")
+    app, key, cid = await _bootstrap(tmp_path, product_kinds="protect", scopes="admin")
+
+    manager = MagicMock()
+    manager.list_camera_detection_areas = AsyncMock(return_value={"camera_id": "cam-1", "areas": [], "count": 0})
+    manager.apply_rename_camera_detection_area = AsyncMock(return_value={"changed": True})
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=manager)
+    app.state.manager_factory = factory
+    args = {"camera_id": "cam-1", "kind": "line", "area_id": "1", "new_name": "Street"}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        statuses = []
+        for confirm in (False, True):
+            response = await client.post(
+                "/v1/actions/protect_rename_camera_detection_area",
+                headers={"Authorization": f"Bearer {key}"},
+                json={"site": "default", "controller": cid, "args": args, "confirm": confirm},
+            )
+            statuses.append(response.status_code)
+        list_response = await client.post(
+            "/v1/actions/protect_list_camera_detection_areas",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"site": "default", "controller": cid, "args": {"camera_id": "cam-1"}, "confirm": False},
+        )
+
+    assert statuses == [403, 403]
+    manager.apply_rename_camera_detection_area.assert_not_awaited()
+    assert list_response.status_code == 200
+    await app.state.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_action_endpoint_preserves_incomplete_alarm_profile_coverage(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    app, key, cid = await _bootstrap(tmp_path, product_kinds="protect", scopes="admin")
+
+    manager = MagicMock()
+    manager.list_profiles = AsyncMock(return_value=([], False))
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=manager)
+    app.state.manager_factory = factory
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/v1/actions/protect_alarm_list_profiles",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"site": "default", "controller": cid, "args": {}, "confirm": False},
+        )
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["profiles"] == []
+    assert data["count"] == 0
+    assert data["_meta"]["com.github.sirkirby.unifi-mcp/alarm-coverage"]["complete"] is False
 
 
 @pytest.mark.parametrize(
@@ -211,6 +517,102 @@ async def test_action_endpoint_redacts_sensitive_preview_fields(tmp_path, monkey
     assert preview["preview"]["will_create"]["wlan_data"]["x_passphrase"] == "***REDACTED***"
     assert "do-not-return-this" not in response.text
     factory.get_domain_manager.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read_only_var", ["UNIFI_READ_ONLY", "UNIFI_ACCESS_READ_ONLY"])
+async def test_action_endpoint_read_only_mode_forbids_mutations_and_serves_reads(
+    tmp_path, monkeypatch, read_only_var
+) -> None:
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    for var in ("UNIFI_READ_ONLY", "UNIFI_ACCESS_READ_ONLY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv(read_only_var, "true")
+    app, key, cid = await _bootstrap(tmp_path, product_kinds="access")
+
+    manager = MagicMock()
+    manager.list_doors = AsyncMock(return_value=[])
+    manager.apply_unlock_door = AsyncMock(return_value=True)
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=manager)
+    app.state.manager_factory = factory
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        read_response = await client.post(
+            "/v1/actions/access_list_doors",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"site": "default", "controller": cid, "args": {}, "confirm": False},
+        )
+        assert read_response.status_code == 200
+        assert read_response.json()["success"] is True
+        manager.list_doors.assert_awaited_once_with()
+
+        factory.get_domain_manager.reset_mock()
+        mutation_statuses = []
+        for confirm in (False, True):
+            response = await client.post(
+                "/v1/actions/access_unlock_door",
+                headers={"Authorization": f"Bearer {key}"},
+                json={
+                    "site": "default",
+                    "controller": cid,
+                    "args": {"door_id": "door-1", "duration": 2},
+                    "confirm": confirm,
+                },
+            )
+            mutation_statuses.append((response.status_code, response.json()["detail"]))
+
+    denial = "Update is disabled for door: the access server is in read-only mode, which no policy gate overrides."
+    assert mutation_statuses == [(403, denial), (403, denial)]
+    factory.get_domain_manager.assert_not_awaited()
+    manager.apply_unlock_door.assert_not_awaited()
+
+    async with app.state.sessionmaker() as session:
+        rows = (await session.execute(select(AuditLog))).scalars().all()
+    denied = [(row.outcome, row.error_kind) for row in rows if row.target == "access_unlock_door"]
+    assert denied == [("denied", "read_only_mode")] * 2
+    await app.state.engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read_only_var", ["UNIFI_READ_ONLY", "UNIFI_PROTECT_READ_ONLY"])
+async def test_action_endpoint_read_only_mode_refuses_webhook_fire_and_serves_the_catalog(
+    tmp_path, monkeypatch, read_only_var
+) -> None:
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    for var in ("UNIFI_READ_ONLY", "UNIFI_PROTECT_READ_ONLY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv(read_only_var, "true")
+    app, key, cid = await _bootstrap(tmp_path, product_kinds="protect", scopes="admin")
+
+    manager = MagicMock()
+    manager.list_catalog = AsyncMock(return_value={"triggers": [], "actions": []})
+    manager.fire_webhook = AsyncMock(return_value={"fired": True, "trigger_id": "door-test"})
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=manager)
+    app.state.manager_factory = factory
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        statuses = []
+        for confirm in (False, True):
+            response = await client.post(
+                "/v1/actions/protect_alarm_fire_webhook",
+                headers={"Authorization": f"Bearer {key}"},
+                json={"site": "default", "controller": cid, "args": {"trigger_id": "door-test"}, "confirm": confirm},
+            )
+            statuses.append(response.status_code)
+        catalog_response = await client.post(
+            "/v1/actions/protect_alarm_get_catalog",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"site": "default", "controller": cid, "args": {}, "confirm": False},
+        )
+
+    assert statuses == [403, 403]
+    manager.fire_webhook.assert_not_awaited()
+    assert catalog_response.status_code == 200
+    assert catalog_response.json()["data"] == {"triggers": [], "actions": []}
+    manager.list_catalog.assert_awaited_once_with()
+    await app.state.engine.dispose()
 
 
 @pytest.mark.asyncio
@@ -355,7 +757,9 @@ async def test_action_endpoint_rejects_malformed_shared_read_shape(tmp_path, mon
 
     assert response.status_code == 500
     assert response.json()["detail"]["kind"] == "serializer_contract_error"
-    assert "shared read view returned dict" in response.json()["detail"]["detail"]
+    assert response.json()["detail"]["detail"] == (
+        "Failed to serialize action result. Contact the server administrator."
+    )
 
 
 @pytest.mark.asyncio
@@ -424,6 +828,32 @@ async def test_action_endpoint_update_ack_tuple_success(tmp_path, monkeypatch) -
 
 
 @pytest.mark.asyncio
+async def test_action_endpoint_snmp_update_accepts_v3_fields_without_enabled(tmp_path, monkeypatch) -> None:
+    """The regenerated catalog no longer requires ``enabled`` and knows the v3 fields."""
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    app, key, cid = await _bootstrap(tmp_path)
+
+    from unifi_api.services import actions as actions_svc
+
+    monkeypatch.setattr(actions_svc, "dispatch_action", AsyncMock(return_value=(True, None)))
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.post(
+            "/v1/actions/unifi_update_snmp_settings",
+            headers={"Authorization": f"Bearer {key}"},
+            json={
+                "site": "default",
+                "controller": cid,
+                "args": {"enabled_v3": True, "username": "monitor", "x_password": "p"},
+                "confirm": True,
+            },
+        )
+
+    assert r.status_code == 200, r.text
+    assert r.json() == {"success": True}
+
+
+@pytest.mark.asyncio
 async def test_action_endpoint_update_ack_tuple_failure(tmp_path, monkeypatch) -> None:
     """Regression: a FAILED update ack tuple must report success=false with the
     error message — not top-level success=true with the failure stringified into
@@ -474,7 +904,7 @@ async def test_action_endpoint_unwraps_recognition_list_envelope(
 ) -> None:
     """Recognition list tools return a ``{items_key: [...], count, links}`` dict
     envelope (not a bare list); the action path must unwrap it rather than 500
-    with a serializer contract error. Regression for issue #312."""
+    with a serializer contract error."""
     monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
     app, key, cid = await _bootstrap(tmp_path)
 
@@ -701,3 +1131,200 @@ async def test_action_endpoint_unknown_controller(tmp_path, monkeypatch) -> None
             json={"site": "default", "controller": fake_cid, "args": {}, "confirm": False},
         )
     assert r.status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error_type", ["unexpected", "capability", "contract", "registry"])
+async def test_action_exception_details_are_not_exposed(tmp_path, monkeypatch, error_type) -> None:
+    """Arbitrary exception messages must not reach action clients, even on opt-out."""
+    from unifi_api.serializers._base import SerializerContractError
+    from unifi_api.serializers._registry import SerializerRegistryError
+    from unifi_api.services import actions as actions_svc
+
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    app, key, cid = await _bootstrap(tmp_path, redact_sensitive_fields=False)
+    private = "Traceback /private/server.py password=do-not-expose"
+    errors = {
+        "unexpected": RuntimeError(private),
+        "capability": actions_svc.CapabilityMismatch(private),
+        "contract": SerializerContractError(private),
+        "registry": SerializerRegistryError(private),
+    }
+    monkeypatch.setattr(actions_svc, "dispatch_action", AsyncMock(side_effect=errors[error_type]))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/v1/actions/unifi_list_clients",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"site": "default", "controller": cid, "args": {}, "confirm": False},
+        )
+    assert response.status_code == (500 if error_type in {"contract", "registry"} else 200)
+    for marker in ("Traceback", "/private/server.py", "do-not-expose", "RuntimeError"):
+        assert marker not in response.text
+    body = response.json()
+    if response.status_code == 500:
+        assert body["detail"]["tool"] == "unifi_list_clients"
+        assert body["detail"]["kind"] in {"serializer_contract_error", "serializer_missing"}
+    else:
+        assert body["success"] is False
+        assert "Failed to execute action" in body["error"]
+    async with app.state.sessionmaker() as session:
+        rows = (await session.execute(select(AuditLog))).scalars().all()
+        actions = [row for row in rows if row.target == "unifi_list_clients"]
+        assert len(actions) == 1
+        assert actions[0].outcome == "error"
+        assert actions[0].error_kind
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "args",
+    [
+        {},
+        {"limit": None, "offset": 0, "search": None, "fields": None},
+        {"fields": " , "},
+    ],
+)
+async def test_action_endpoint_list_vouchers_no_arg_and_explicit_defaults_preserve_baseline(
+    tmp_path, monkeypatch, args
+) -> None:
+    """Baseline API action returns 7-key items with explicit nulls and unchanged envelope."""
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    app, key, cid = await _bootstrap(tmp_path, product_kinds="network")
+
+    entry = app.state.manifest_registry.resolve("unifi_list_vouchers")
+    custom_schema = {
+        "type": "object",
+        "properties": {
+            "limit": {"type": ["integer", "null"]},
+            "offset": {"type": "integer"},
+            "search": {"type": ["string", "null"]},
+            "fields": {"type": ["string", "null"]},
+        },
+        "additionalProperties": False,
+    }
+    updated_entry = replace(entry, input_schema=custom_schema)
+    app.state.manifest_registry = ManifestRegistry(
+        {**app.state.manifest_registry._entries, "unifi_list_vouchers": updated_entry}
+    )
+
+    manager = MagicMock()
+    manager._connection.site = "default"
+    manager.get_vouchers = AsyncMock(
+        return_value=[
+            {
+                "_id": "voucher-1",
+                "code": "1234567890",
+                "create_time": 1700000000,
+                "duration": 1440,
+                "status": "VALID_ONE",
+                "note": "Guest pass",
+            }
+        ]
+    )
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=manager)
+    app.state.manager_factory = factory
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/v1/actions/unifi_list_vouchers",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"site": "default", "controller": cid, "args": args, "confirm": False},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["success"] is True
+    assert "count" not in body
+    assert "site" not in body
+    assert "render_hint" in body
+    assert body["render_hint"]["display_columns"] == ["code", "status", "duration", "created_at"]
+    assert body["render_hint"]["sort_default"] == "created_at:desc"
+    assert "data" in body
+    assert len(body["data"]) == 1
+    voucher = body["data"][0]
+    expected_keys = {"id", "code", "status", "duration", "qos_overwrite", "created_at", "used_at"}
+    assert set(voucher.keys()) == expected_keys
+    assert voucher["id"] == "voucher-1"
+    assert voucher["code"] == "1234567890"
+    assert voucher["status"] == "VALID_ONE"
+    assert voucher["duration"] == 1440
+    assert voucher["qos_overwrite"] is False
+    assert voucher["created_at"] == 1700000000
+    assert voucher["used_at"] is None  # explicit null
+    manager.get_vouchers.assert_awaited_once_with()
+    await app.state.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_action_endpoint_list_vouchers_shaped_uses_shared_view(tmp_path, monkeypatch) -> None:
+    """Shaped API action call routes through shared Core read view."""
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    app, key, cid = await _bootstrap(tmp_path, product_kinds="network")
+
+    entry = app.state.manifest_registry.resolve("unifi_list_vouchers")
+    custom_schema = {
+        "type": "object",
+        "properties": {
+            "limit": {"type": ["integer", "null"]},
+            "offset": {"type": "integer"},
+            "search": {"type": ["string", "null"]},
+            "fields": {"type": ["string", "null"]},
+        },
+        "additionalProperties": False,
+    }
+    updated_entry = replace(entry, input_schema=custom_schema)
+    app.state.manifest_registry = ManifestRegistry(
+        {**app.state.manifest_registry._entries, "unifi_list_vouchers": updated_entry}
+    )
+
+    manager = MagicMock()
+    manager._connection.site = "default"
+    manager.get_vouchers = AsyncMock(
+        return_value=[
+            {
+                "_id": "v1",
+                "code": "1234567890",
+                "create_time": 1700000000,
+                "duration": 1440,
+                "status": "VALID_ONE",
+                "note": "Guest voucher",
+            },
+            {
+                "_id": "v2",
+                "code": "9876543210",
+                "create_time": 1700000500,
+                "duration": 2880,
+                "status": "VALID_MULTI",
+                "note": "Staff voucher",
+            },
+        ]
+    )
+    factory = MagicMock()
+    factory.get_domain_manager = AsyncMock(return_value=manager)
+    app.state.manager_factory = factory
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/v1/actions/unifi_list_vouchers",
+            headers={"Authorization": f"Bearer {key}"},
+            json={
+                "site": "default",
+                "controller": cid,
+                "args": {"search": "12345-67890", "limit": 1, "fields": "code,note"},
+                "confirm": False,
+            },
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["success"] is True
+    assert "meta" in body
+    assert body["meta"]["count"] == 1
+    assert body["meta"]["total_count"] == 1
+    assert body["meta"]["limit"] == 1
+    assert body["meta"]["offset"] == 0
+    assert len(body["data"]) == 1
+    assert body["data"][0] == {"code": "1234567890", "note": "Guest voucher"}
+    manager.get_vouchers.assert_awaited_once_with()
+    await app.state.engine.dispose()

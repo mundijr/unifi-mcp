@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Smoke test MCP standard surfaces over the real stdio transport.
 
-This validates the MCP protocol surface without invoking controller operations:
-``initialize`` and ``tools/list`` plus the read-only tool-index and lazy-loader
-meta-tools across the supported registration modes.
+This validates both current Discover negotiation and the legacy Initialize
+handshake without invoking controller operations: ``tools/list`` plus the
+read-only tool-index and lazy-loader meta-tools across the supported
+registration modes.
 """
 
 from __future__ import annotations
@@ -17,13 +18,15 @@ from pathlib import Path
 from typing import Any
 
 import anyio
-from mcp.client.session import ClientSession
-from mcp.client.stdio import StdioServerParameters, stdio_client
+from mcp.client import Client
+from mcp.client.stdio import StdioServerParameters
+from mcp.types import LATEST_PROTOCOL_VERSION
 from unifi_mcp_shared.metadata import PROJECT_WEBSITE_URL
 from unifi_mcp_shared.protocol import DEFAULT_MCP_PROTOCOL_REVISION
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 REGISTRATION_MODES = ("lazy", "eager", "meta_only")
+CLIENT_MODES = ("auto", "legacy")
 
 
 class MetadataSmokeError(AssertionError):
@@ -39,6 +42,8 @@ class ServerSpec:
     index_tool: str
     expected_index_title: str
     representative_tool: str
+    # Whether lazy mode lists the representative tool directly at startup.
+    representative_direct: bool = False
 
 
 SERVER_SPECS = {
@@ -69,16 +74,50 @@ SERVER_SPECS = {
         expected_index_title="UniFi Access Tool Index",
         representative_tool="access_list_doors",
     ),
+    "sitemanager": ServerSpec(
+        package="unifi-sitemanager-mcp",
+        command="unifi-sitemanager-mcp",
+        expected_name="unifi-sitemanager-mcp",
+        prefix="sitemanager",
+        index_tool="sitemanager_tool_index",
+        expected_index_title="UniFi Site Manager Tool Index",
+        representative_tool="sitemanager_list_hosts",
+        representative_direct=True,
+    ),
+    "innerspace": ServerSpec(
+        package="unifi-innerspace-mcp",
+        command="unifi-innerspace-mcp",
+        expected_name="unifi-innerspace-mcp",
+        prefix="innerspace",
+        index_tool="innerspace_tool_index",
+        expected_index_title="UniFi InnerSpace Tool Index",
+        representative_tool="innerspace_list_floor_plans",
+        representative_direct=True,
+    ),
+    "drive": ServerSpec(
+        package="unifi-drive-mcp",
+        command="unifi-drive-mcp",
+        expected_name="unifi-drive-mcp",
+        prefix="drive",
+        index_tool="drive_tool_index",
+        expected_index_title="UniFi Drive Tool Index",
+        representative_tool="drive_list_disks",
+    ),
 }
 
 EXPECTED_ICON_SIZES = [["48x48"], ["96x96"], ["192x192"]]
-OFFLINE_SERVER_NAMES = ("network", "protect")
+OFFLINE_SERVER_NAMES = ("network", "protect", "access", "sitemanager", "innerspace", "drive")
 
 
 def _field(obj: Any, name: str) -> Any:
     if isinstance(obj, dict):
         return obj.get(name)
-    return getattr(obj, name, None)
+    value = getattr(obj, name, None)
+    if value is not None:
+        return value
+    if hasattr(obj, "model_dump"):
+        return obj.model_dump(by_alias=True).get(name)
+    return None
 
 
 def _tool_by_name(tools: list[Any]) -> dict[str, Any]:
@@ -110,21 +149,21 @@ def validate_icons(icons: list[Any] | None, *, label: str) -> None:
             raise MetadataSmokeError(f"{label}: icon src is not PNG data")
 
 
-def validate_initialize_result(spec: ServerSpec, init: Any) -> None:
-    """Validate initialize negotiation and server metadata."""
-    protocol_version = _field(init, "protocolVersion")
-    if protocol_version != DEFAULT_MCP_PROTOCOL_REVISION:
+def validate_connection(spec: ServerSpec, client: Client, *, client_mode: str) -> None:
+    """Validate negotiated protocol and server metadata for either handshake."""
+    expected_protocol = LATEST_PROTOCOL_VERSION if client_mode == "auto" else DEFAULT_MCP_PROTOCOL_REVISION
+    protocol_version = client.protocol_version
+    if protocol_version != expected_protocol:
         raise MetadataSmokeError(
-            f"{spec.expected_name}: expected protocolVersion {DEFAULT_MCP_PROTOCOL_REVISION!r}, "
-            f"got {protocol_version!r}"
+            f"{spec.expected_name}: expected protocolVersion {expected_protocol!r}, got {protocol_version!r}"
         )
 
-    capabilities = _field(init, "capabilities")
+    capabilities = client.server_capabilities
     tools_capability = _field(capabilities, "tools")
     if tools_capability is None:
-        raise MetadataSmokeError(f"{spec.expected_name}: initialize result did not advertise tools capability")
+        raise MetadataSmokeError(f"{spec.expected_name}: server did not advertise tools capability")
 
-    validate_server_metadata(spec, init.serverInfo)
+    validate_server_metadata(spec, client.server_info)
 
 
 def validate_server_metadata(spec: ServerSpec, server_info: Any) -> None:
@@ -182,6 +221,7 @@ def validate_meta_tool_surface(spec: ServerSpec, tools: list[Any]) -> None:
         f"{spec.prefix}_execute",
         f"{spec.prefix}_batch",
         f"{spec.prefix}_batch_status",
+        f"{spec.prefix}_batch_cancel",
     }
     missing = sorted(required_meta_tools - set(by_name))
     if missing:
@@ -206,7 +246,16 @@ def validate_mode_tools(spec: ServerSpec, tools: list[Any], *, registration_mode
             )
         if "notifications/tools/list_changed" not in (_field(load_tool, "description") or ""):
             raise MetadataSmokeError(f"{spec.expected_name}: {load_tool_name} does not document list_changed refresh")
-        if representative is not None:
+        if spec.representative_direct:
+            if representative is None:
+                raise MetadataSmokeError(
+                    f"{spec.expected_name}: lazy mode should list {spec.representative_tool} directly"
+                )
+            if _field(_field(representative, "annotations"), "readOnlyHint") is not True:
+                raise MetadataSmokeError(
+                    f"{spec.expected_name}: directly listed {spec.representative_tool} is not read-only"
+                )
+        elif representative is not None:
             raise MetadataSmokeError(
                 f"{spec.expected_name}: lazy mode should not expose {spec.representative_tool} before loading"
             )
@@ -277,6 +326,7 @@ def validate_index_catalog(spec: ServerSpec, payload: dict[str, Any], *, registr
             f"{spec.prefix}_execute",
             f"{spec.prefix}_batch",
             f"{spec.prefix}_batch_status",
+            f"{spec.prefix}_batch_cancel",
         }
         missing = sorted(required_meta_tools - set(by_name))
         if missing:
@@ -299,6 +349,9 @@ def smoke_env(*, registration_mode: str, use_current_env: bool = False) -> dict[
     """Build the environment used by the metadata smoke server subprocesses."""
     env = os.environ.copy()
     if not use_current_env:
+        # Drop every inherited controller setting, including _FILE/_COMMAND
+        # indirections and ports, so offline servers only see the dummies below.
+        env = {name: value for name, value in env.items() if not name.startswith("UNIFI_")}
         env.update(
             {
                 "UNIFI_HOST": "127.0.0.1",
@@ -317,8 +370,18 @@ def smoke_env(*, registration_mode: str, use_current_env: bool = False) -> dict[
                 "UNIFI_ACCESS_HOST": "127.0.0.1",
                 "UNIFI_ACCESS_USERNAME": "metadata-smoke",
                 "UNIFI_ACCESS_PASSWORD": "metadata-smoke",
+                "UNIFI_DRIVE_HOST": "127.0.0.1",
+                "UNIFI_DRIVE_USERNAME": "metadata-smoke",
+                "UNIFI_DRIVE_PASSWORD": "metadata-smoke",
             }
         )
+    # Site Manager serves setup mode without its key. The smoke lists tools and
+    # reads the index; it calls no Site Manager tool, so the dummy is never sent.
+    # A key the operator supplies in any spelling is left alone, and so is a
+    # settings file, which may name one: two sources at once are refused at startup.
+    spellings = ("UNIFI_SITEMANAGER_API_KEY", "UNIFI_SITEMANAGER_API_KEY_FILE", "UNIFI_SITEMANAGER_API_KEY_COMMAND")
+    if not any(env.get(name) for name in (*spellings, "UNIFI_SETTINGS_FILE")):
+        env["UNIFI_SITEMANAGER_API_KEY"] = "metadata-smoke"
     env["UNIFI_MCP_HTTP_ENABLED"] = "false"
     env["UNIFI_TOOL_REGISTRATION_MODE"] = registration_mode
     return env
@@ -327,11 +390,6 @@ def smoke_env(*, registration_mode: str, use_current_env: bool = False) -> dict[
 def selected_server_names(*, server: str, use_current_env: bool) -> list[str]:
     """Return the servers that can be smoke-tested for this invocation."""
     if server != "all":
-        if server == "access" and not use_current_env:
-            raise MetadataSmokeError(
-                "access metadata smoke requires --use-current-env; the Access server exits when controller "
-                "initialization fails, so it cannot run against offline dummy credentials yet"
-            )
         return [server]
 
     if use_current_env:
@@ -339,72 +397,121 @@ def selected_server_names(*, server: str, use_current_env: bool) -> list[str]:
     return list(OFFLINE_SERVER_NAMES)
 
 
-async def smoke_server(spec: ServerSpec, *, registration_mode: str, use_current_env: bool = False) -> str:
+async def smoke_server(
+    spec: ServerSpec,
+    *,
+    registration_mode: str,
+    client_mode: str,
+    use_current_env: bool = False,
+) -> str:
     """Run the stdio MCP smoke for one server and return a one-line summary."""
     env = smoke_env(registration_mode=registration_mode, use_current_env=use_current_env)
 
     params = StdioServerParameters(
         command="uv",
-        args=["run", "--package", spec.package, spec.command],
+        args=["run", "--no-sync", "--package", spec.package, spec.command],
         cwd=REPO_ROOT,
         env=env,
     )
 
-    async with stdio_client(params) as (read, write):
-        async with ClientSession(read, write) as session:
-            init = await session.initialize()
-            validate_initialize_result(spec, init)
+    async with Client(params, mode=client_mode) as client:
+        validate_connection(spec, client, client_mode=client_mode)
 
-            tools_result = await session.list_tools()
-            validate_meta_tool_surface(spec, tools_result.tools)
-            validate_mode_tools(spec, tools_result.tools, registration_mode=registration_mode)
+        tools_result = await client.list_tools()
+        validate_meta_tool_surface(spec, tools_result.tools)
+        validate_mode_tools(spec, tools_result.tools, registration_mode=registration_mode)
 
-            index_result = await session.call_tool(spec.index_tool, {"include_schemas": True})
-            index_payload = parse_meta_tool_result(
-                index_result,
-                label=f"{spec.expected_name}:{spec.index_tool}",
-            )
-            validate_index_catalog(spec, index_payload, registration_mode=registration_mode)
+        index_result = await client.call_tool(spec.index_tool, {"include_schemas": True})
+        index_payload = parse_meta_tool_result(
+            index_result,
+            label=f"{spec.expected_name}:{spec.index_tool}",
+        )
+        validate_index_catalog(spec, index_payload, registration_mode=registration_mode)
 
-            if registration_mode == "lazy":
-                load_tool_name = f"{spec.prefix}_load_tools"
-                load_result = await session.call_tool(load_tool_name, {"tools": [spec.representative_tool]})
-                if _field(load_result, "isError"):
-                    raise MetadataSmokeError(
-                        f"{spec.expected_name}: failed to warm lazy catalog with {spec.representative_tool}"
-                    )
-                warmed_tools = await session.list_tools()
-                warmed_by_name = _tool_by_name(warmed_tools.tools)
-                representative = warmed_by_name.get(spec.representative_tool)
-                if representative is None:
-                    raise MetadataSmokeError(
-                        f"{spec.expected_name}: warmed lazy tools/list missing {spec.representative_tool}"
-                    )
-                annotations = _field(representative, "annotations")
-                if _field(annotations, "openWorldHint") is not False:
-                    raise MetadataSmokeError(
-                        f"{spec.expected_name}: warmed {spec.representative_tool} missing closed-world annotation"
-                    )
-                warmed_index_result = await session.call_tool(spec.index_tool, {"include_schemas": True})
-                warmed_index_payload = parse_meta_tool_result(
-                    warmed_index_result,
-                    label=f"{spec.expected_name}:{spec.index_tool}:warmed",
+        if registration_mode == "lazy":
+            load_tool_name = f"{spec.prefix}_load_tools"
+            load_result = await client.call_tool(load_tool_name, {"tools": [spec.representative_tool]})
+            if _field(load_result, "isError"):
+                raise MetadataSmokeError(
+                    f"{spec.expected_name}: failed to warm lazy catalog with {spec.representative_tool}"
                 )
-                validate_index_catalog(spec, warmed_index_payload, registration_mode=registration_mode)
-                if warmed_index_payload.get("count") != index_payload.get("count"):
-                    raise MetadataSmokeError(
-                        f"{spec.expected_name}: warmed lazy index changed catalog size "
-                        f"from {index_payload.get('count')} to {warmed_index_payload.get('count')}"
-                    )
-
-            return (
-                f"{spec.expected_name} "
-                f"mode={registration_mode} "
-                f"{init.serverInfo.version} "
-                f"{spec.expected_index_title} "
-                f"tools={len(tools_result.tools)} "
-                f"icons={len(init.serverInfo.icons or [])}"
+            warmed_tools = await client.list_tools(cache_mode="refresh")
+            warmed_by_name = _tool_by_name(warmed_tools.tools)
+            representative = warmed_by_name.get(spec.representative_tool)
+            if representative is None:
+                raise MetadataSmokeError(
+                    f"{spec.expected_name}: warmed lazy tools/list missing {spec.representative_tool}"
+                )
+            annotations = _field(representative, "annotations")
+            if _field(annotations, "openWorldHint") is not False:
+                raise MetadataSmokeError(
+                    f"{spec.expected_name}: warmed {spec.representative_tool} missing closed-world annotation"
+                )
+            warmed_index_result = await client.call_tool(spec.index_tool, {"include_schemas": True})
+            warmed_index_payload = parse_meta_tool_result(
+                warmed_index_result,
+                label=f"{spec.expected_name}:{spec.index_tool}:warmed",
             )
+            validate_index_catalog(spec, warmed_index_payload, registration_mode=registration_mode)
+            if warmed_index_payload.get("count") != index_payload.get("count"):
+                raise MetadataSmokeError(
+                    f"{spec.expected_name}: warmed lazy index changed catalog size "
+                    f"from {index_payload.get('count')} to {warmed_index_payload.get('count')}"
+                )
+
+        return (
+            f"{spec.expected_name} "
+            f"client={client_mode} "
+            f"protocol={client.protocol_version} "
+            f"mode={registration_mode} "
+            f"{client.server_info.version} "
+            f"{spec.expected_index_title} "
+            f"tools={len(tools_result.tools)} "
+            f"icons={len(client.server_info.icons or [])}"
+        )
+
+
+async def run_smoke_matrix(
+    server_names: list[str],
+    registration_modes: list[str],
+    client_modes: list[str],
+    *,
+    use_current_env: bool,
+) -> list[str]:
+    """Run smoke cases and return summaries in case order.
+
+    Offline cases run concurrently because they only target loopback. Live cases
+    stay serial to avoid an authentication burst against real controllers.
+    """
+    cases = [
+        (SERVER_SPECS[server_name], registration_mode, client_mode)
+        for server_name in server_names
+        for registration_mode in registration_modes
+        for client_mode in client_modes
+    ]
+    results: dict[int, str] = {}
+    concurrency = 1 if use_current_env else len(cases)
+    limiter = anyio.CapacityLimiter(concurrency)
+
+    async def run_case(index: int, spec: ServerSpec, registration_mode: str, client_mode: str) -> None:
+        async with limiter:
+            try:
+                results[index] = await smoke_server(
+                    spec,
+                    registration_mode=registration_mode,
+                    client_mode=client_mode,
+                    use_current_env=use_current_env,
+                )
+            except Exception as exc:
+                raise MetadataSmokeError(
+                    f"{spec.expected_name}: metadata smoke failed for mode={registration_mode} client={client_mode}"
+                ) from exc
+
+    async with anyio.create_task_group() as task_group:
+        for index, (spec, registration_mode, client_mode) in enumerate(cases):
+            task_group.start_soon(run_case, index, spec, registration_mode, client_mode)
+
+    return [results[index] for index in range(len(cases))]
 
 
 def parse_args() -> argparse.Namespace:
@@ -429,6 +536,12 @@ def parse_args() -> argparse.Namespace:
         default="lazy",
         help="Registration mode to smoke test. Use 'all' to cover lazy, eager, and meta_only.",
     )
+    parser.add_argument(
+        "--client-mode",
+        choices=[*CLIENT_MODES, "all"],
+        default="all",
+        help="Handshake mode to smoke test. Defaults to current auto negotiation and legacy Initialize.",
+    )
     return parser.parse_args()
 
 
@@ -436,15 +549,15 @@ async def main_async() -> None:
     args = parse_args()
     server_names = selected_server_names(server=args.server, use_current_env=args.use_current_env)
     registration_modes = list(REGISTRATION_MODES) if args.registration_mode == "all" else [args.registration_mode]
-    for server_name in server_names:
-        for registration_mode in registration_modes:
-            print(
-                await smoke_server(
-                    SERVER_SPECS[server_name],
-                    registration_mode=registration_mode,
-                    use_current_env=args.use_current_env,
-                )
-            )
+    client_modes = list(CLIENT_MODES) if args.client_mode == "all" else [args.client_mode]
+    summaries = await run_smoke_matrix(
+        server_names,
+        registration_modes,
+        client_modes,
+        use_current_env=args.use_current_env,
+    )
+    for summary in summaries:
+        print(summary)
 
 
 def main() -> None:

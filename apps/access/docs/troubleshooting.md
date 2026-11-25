@@ -1,5 +1,9 @@
 # Troubleshooting
 
+## Generate a reviewed support bundle first
+
+If the server starts, run `access_get_support_bundle(probe="summary")` and review the JSON locally before sharing it. Use `probe="connectivity"` only after agreeing to one bounded read-only controller request. See the canonical [support bundle guide](../../../docs/support-bundles.md) for the privacy boundary, direct and marketplace flows, and pre-start fallback. Ordinary `UNIFI_MCP_DIAGNOSTICS` logs are not automatically safe to post publicly.
+
 ## Connection Issues
 
 ### Cannot connect to controller
@@ -14,13 +18,14 @@
 
 ### Authentication failures (proxy session)
 
-**Symptoms:** 401 Unauthorized on port 443, "invalid credentials" errors.
+**Symptoms:** 401 Unauthorized on port 443, "invalid credentials" or "No UniFi Access credentials are configured" errors. The last one means no username and password or API key reached the server, so no login was sent.
 
 **Check:**
-1. Verify `UNIFI_ACCESS_USERNAME` and `UNIFI_ACCESS_PASSWORD` are correct
-2. Ensure the account is a **local admin** (not a Ubiquiti SSO account)
-3. Try logging into the UniFi OS Console web UI with the same credentials
-4. Confirm the Access application is installed and running on the controller
+1. Look for `UNIFI_PASSWORD is set but not used` (or `UNIFI_USERNAME`, `UNIFI_API_KEY`) in the login error a tool call returns or in the startup log. Newer server releases send the shared credentials only to the `UNIFI_HOST` console, so when `UNIFI_ACCESS_HOST` names another console (an IP address and a hostname for one console count as different) or `UNIFI_HOST` is unset, set `UNIFI_ACCESS_USERNAME` and `UNIFI_ACCESS_PASSWORD` (or `UNIFI_ACCESS_API_KEY`). See [credentials follow the host](configuration.md).
+2. Verify `UNIFI_ACCESS_USERNAME` and `UNIFI_ACCESS_PASSWORD` are correct
+3. Ensure the account is a **local admin** (not a Ubiquiti SSO account)
+4. Try logging into the UniFi OS Console web UI with the same credentials
+5. Confirm the Access application is installed and running on the controller
 
 ### API key auth failing (port 12445)
 
@@ -53,40 +58,70 @@
 
 ### SSL certificate verification errors
 
-**Symptoms:** `SSL: CERTIFICATE_VERIFY_FAILED` or similar errors.
+**Symptoms:** A `CertificateVerificationError`, `CERTIFICATE_VERIFY_FAILED` or similar error.
 
-**Fix:** Set `UNIFI_ACCESS_VERIFY_SSL=false` (most UniFi controllers use self-signed certificates).
+**Cause:** `UNIFI_VERIFY_SSL=true` is set and the certificate isn't trusted for that address, or a pinned fingerprint no longer matches.
+
+**Fix:** For a self-signed console certificate, pin it:
 
 ```bash
-export UNIFI_ACCESS_VERIFY_SSL=false
+openssl s_client -connect <console>:443 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
+export UNIFI_ACCESS_SSL_FINGERPRINT=AB:CD:...    # the value printed above
 ```
 
-This is the default, so this error typically only occurs if you explicitly set it to `true`.
+If a fingerprint is already set, the certificate has changed. Confirm the change is expected before you update it.
+
+To turn the check off instead, clear any fingerprint and set `UNIFI_ACCESS_VERIFY_SSL=false`.
+
+### A tool says port 12445 failed its certificate check
+
+The API key port can present a different certificate from port 443, so it has its own pin. Run the command above with port 12445 and set `UNIFI_ACCESS_API_SSL_FINGERPRINT`.
+
+See [Checking the controller's identity](../../../docs/tls-verification.md).
 
 ## Missing Tools
 
 ### Tool not appearing in client tool list
 
-**Cause:** The tool's permission is disabled. All Access mutation tools are disabled by default.
+Policy gates do not hide tools. In `lazy` mode, domain tools are discovered
+through `access_tool_index` and called through `access_execute`; they are not all
+registered directly with the client at startup. In `meta_only` mode, the index
+initially contains only meta-tools, and `access_execute` can run a domain tool
+when its name is already known. That execution lazily registers the tool's
+module, so later client lists and index results can include its domain tools.
 
 **Fix:**
-1. Check [permissions.md](permissions.md) for the relevant category
-2. Enable via environment variable:
-   ```bash
-   export UNIFI_PERMISSIONS_<CATEGORY>_<ACTION>=true
-   ```
-3. Restart the server
-
-**Example:** If `access_unlock_door` is missing:
-```bash
-export UNIFI_PERMISSIONS_DOORS_UPDATE=true
-```
+1. Use the default `lazy` mode with `access_tool_index` for discovery
+2. Use `access_execute` to call the tool, or set `UNIFI_TOOL_REGISTRATION_MODE=eager` to register all tools directly
+3. In `eager` mode, check whether `UNIFI_ENABLED_CATEGORIES` or `UNIFI_ENABLED_TOOLS` is limiting registration
 
 ### Tool returns "permission denied" via access_execute
 
-**Cause:** In lazy/meta_only mode, `access_tool_index` shows all tools (from the static manifest), but disabled tools return permission errors when called.
+**Cause:** A policy gate is denying the action at call time. Policy checks run
+before preview/confirmation, so `confirm=true` does not bypass a denied policy.
 
-**Fix:** Same as above -- enable the permission and restart.
+**Fix:** Check [permissions.md](permissions.md) for the relevant category, set the
+current policy variable named in the error, and restart the server.
+
+**Example:** To allow Access door updates:
+```bash
+export UNIFI_POLICY_ACCESS_DOORS_UPDATE=true
+```
+
+### Policy variable set but the action is still denied
+
+**Cause:** The variable name does not match a gate this server registers, so it
+is never read. Category names in `UNIFI_POLICY_ACCESS_<CATEGORY>_<ACTION>`
+are the config keys listed in [permissions.md](permissions.md), which differ from
+the `permission_category` shorthand in `tools_manifest.json`.
+
+**Fix:** At startup the server logs every unrecognized `UNIFI_POLICY_*` variable
+with the closest valid names:
+```
+[policy] Unrecognized env var UNIFI_POLICY_ACCESS_DOOR_UPDATE: no gate in the access tool manifest matches it. Did you mean UNIFI_POLICY_ACCESS_DOORS_UPDATE, ...?
+```
+Rename the variable to the suggested name and restart the server. The same applies
+in the deny direction: a misnamed variable set to `false` blocks nothing.
 
 ### No tools visible at all
 
@@ -143,7 +178,7 @@ docker run -i --rm \
   -e UNIFI_ACCESS_USERNAME=admin \
   -e UNIFI_ACCESS_PASSWORD=your-password \
   -e UNIFI_ACCESS_API_KEY=your-api-key \
-  -e UNIFI_PERMISSIONS_DOORS_UPDATE=true \
+  -e UNIFI_POLICY_ACCESS_DOORS_UPDATE=true \
   ghcr.io/sirkirby/unifi-access-mcp:latest
 ```
 

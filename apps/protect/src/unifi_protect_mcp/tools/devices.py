@@ -47,7 +47,7 @@ logger = logging.getLogger(__name__)
         "state, brightness level, PIR motion sensitivity, and paired camera. "
         "Use to get an overview of all lights in the system."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def protect_list_lights() -> Dict[str, Any]:
     """List all lights."""
@@ -67,9 +67,11 @@ async def protect_list_lights() -> Dict[str, Any]:
         "Updates light settings such as on/off state, LED brightness level (1-6), "
         "PIR motion sensitivity (0-100), motion-triggered duration (15-900 seconds), "
         "status indicator light, and device name. Requires confirm=True to apply. "
-        "Supported keys: light_on, led_level, sensitivity, duration_seconds, status_light, name."
+        "Power, brightness, sensitivity and duration require UNIFI_PROTECT_API_KEY "
+        "(or UNIFI_API_KEY on the UNIFI_HOST console). "
+        "Supported keys: light_on (alias is_light_on), led_level, sensitivity, duration_seconds, status_light, name."
     ),
-    annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
     permission_category="light",
     permission_action="update",
 )
@@ -118,6 +120,12 @@ async def protect_update_light(
 
         # Apply the changes
         result = await light_manager.apply_light_settings(light_id, filtered)
+        if result.get("errors"):
+            return {
+                "success": False,
+                "error": "Failed to update light settings: " + "; ".join(result["errors"]),
+                "data": result,
+            }
         return {"success": True, "data": result}
     except (UniFiNotFoundError, ValueError) as e:
         return {"success": False, "error": str(e)}
@@ -139,7 +147,7 @@ async def protect_update_light(
         "status, current readings, and recent detection timestamps. "
         "Use to monitor environmental conditions and sensor health."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def protect_list_sensors() -> Dict[str, Any]:
     """List all sensors."""
@@ -155,9 +163,10 @@ async def protect_list_sensors() -> Dict[str, Any]:
 
 @server.tool(
     name="protect_update_sensor_settings",
+    auth="both",
     description=(
         "Updates UniFi Protect sensor settings. Get sensor_id values from protect_list_sensors. "
-        "Requires a Protect public API key configured on the server via UNIFI_PROTECT_API_KEY or UNIFI_API_KEY. "
+        "Requires a Protect public API key: UNIFI_PROTECT_API_KEY (or UNIFI_API_KEY on the UNIFI_HOST console). "
         "Requires confirm=True to apply. Supported keys: name, light_settings, humidity_settings, "
         "temperature_settings, motion_settings, glass_break_settings, alarm_settings, schedule_mode, "
         "arm_profile_ids, has_custom_sensitivity_when_armed. Use snake_case inside nested settings, for example "
@@ -222,7 +231,7 @@ async def protect_update_sensor_settings(
         "volume, ring settings per camera, and available ringtones/tracks. "
         "Use to see chime configuration and which cameras trigger which chimes."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def protect_list_chimes() -> Dict[str, Any]:
     """List all chimes."""
@@ -242,8 +251,8 @@ async def protect_list_chimes() -> Dict[str, Any]:
         "Updates chime settings. Without camera_id, updates global speaker volume (0-100), "
         "repeat times (1-6), or device name. With camera_id, updates that camera's ring "
         "volume or repeat_times while preserving other camera ring settings. Per-camera "
-        "ring settings require a Protect API key configured via UNIFI_PROTECT_API_KEY or "
-        "UNIFI_API_KEY. Requires confirm=True to apply. Supported global keys: volume, "
+        "ring settings require a Protect API key: UNIFI_PROTECT_API_KEY, or UNIFI_API_KEY "
+        "on the UNIFI_HOST console. Requires confirm=True to apply. Supported global keys: volume, "
         "repeat_times, name. Supported per-camera keys: camera_id, volume, repeat_times."
     ),
     annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
@@ -313,7 +322,7 @@ async def protect_update_chime(
         "The chime's default settings are used if not specified. Requires "
         "confirm=True to play the chime; otherwise returns a preview."
     ),
-    annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
     permission_category="chime",
     permission_action="update",
 )

@@ -18,16 +18,46 @@ type must expose every field listed here.
 from __future__ import annotations
 
 import re
-from ipaddress import ip_interface
-from typing import Any, Dict, List, Optional
+from ipaddress import IPv6Interface, ip_address, ip_interface
+from typing import Any, Dict, List, Mapping, Optional
 
 from pydantic import BaseModel, Field, ValidationError
 
 UNSAFE_GUEST_PURPOSE_ERROR = (
-    "purpose='guest' is not supported by the legacy network write API on current UniFi Network versions. "
-    "The controller can silently create the network as purpose='corporate' in the Internal firewall zone. "
-    "Create or move the network to the Hotspot zone in the UniFi UI instead."
+    "Changing an existing network to purpose='guest' is not supported. The controller derives guest purpose "
+    "from the firewall zone and can silently keep the network as purpose='corporate' in the Internal firewall "
+    "zone. Create a new guest network with firewall_zone_id set to the built-in Hotspot zone, or move the "
+    "existing network to the Hotspot zone in the UniFi UI."
 )
+
+GUEST_HOTSPOT_ZONE_ERROR = (
+    "purpose='guest' requires firewall_zone_id set to the built-in Hotspot zone's V2 firewall-zone ID "
+    "(zone_key 'hotspot'). Without it the controller silently stores the network as purpose='corporate' "
+    "in the Internal firewall zone; no network mutation was attempted."
+)
+
+GUEST_HOTSPOT_ZONE_UNVERIFIED_ERROR = (
+    "The guest network's firewall_zone_id could not be verified as the built-in Hotspot zone, so "
+    "no network mutation was attempted. Without the Hotspot zone the controller silently stores "
+    "the network as purpose='corporate' in the Internal firewall zone."
+)
+
+# The controller's networkconf save hook derives guest purpose from the zone:
+# a Hotspot zone turns a corporate network into guest. The UI therefore sends
+# corporate plus the Hotspot zone, and guest creates use that same wire shape.
+GUEST_WIRE_PURPOSE = "corporate"
+HOTSPOT_ZONE_KEY = "hotspot"
+
+# The save hook skips Layer-3 (switch-routed) networks, which the controller
+# identifies by gateway_type='switch'; the UI also blocks Hotspot for SD-WAN
+# underlays and isolated networks. Values listed here are the neutral ones.
+_GUEST_UNSUPPORTED_FIELDS: Dict[str, tuple[Any, ...]] = {
+    "gateway_type": (None, "default"),
+    "gateway_device": (None, ""),
+    "l3_interface_type": (None,),
+    "sdwan_underlay": (None, False),
+    "sdwan_remote_site_id": (None, ""),
+}
 
 MDNS_ENABLED_DESCRIPTION = (
     "Whether mDNS is enabled for this network. Read-only and not authoritative: mDNS is "
@@ -114,11 +144,19 @@ class Network(BaseModel):
     )
     dhcpd_dns_1: Optional[str] = Field(
         default=None,
-        description="Primary DNS server IP for DHCP clients",
+        description="Primary DNS server IPv4 address for DHCP clients; an empty string clears the slot",
     )
     dhcpd_dns_2: Optional[str] = Field(
         default=None,
-        description="Secondary DNS server IP for DHCP clients",
+        description="Secondary DNS server IPv4 address for DHCP clients; an empty string clears the slot",
+    )
+    dhcpd_dns_3: Optional[str] = Field(
+        default=None,
+        description="Third DNS server IPv4 address for DHCP clients; an empty string clears the slot",
+    )
+    dhcpd_dns_4: Optional[str] = Field(
+        default=None,
+        description="Fourth DNS server IPv4 address for DHCP clients; an empty string clears the slot",
     )
     dhcpd_dns_enabled: Optional[bool] = Field(
         default=None,
@@ -219,6 +257,16 @@ class Network(BaseModel):
         default=None,
         description="Enable UPnP on this network",
     )
+    firewall_zone_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "V2 firewall-zone ID this network belongs to. These IDs are scoped to the V2 "
+            "firewall/network tool family — do not pass Integration API firewall-zone UUIDs. "
+            "VPN network entries may only use the system-defined Vpn zone; custom-zone assignments "
+            "are rejected because UniFi does not enforce their policies on tunnel interfaces. "
+            "Creating a purpose='guest' network requires the built-in Hotspot zone"
+        ),
+    )
     # --- WAN uplink (gateway interface; networkconf entries with purpose=wan) ---
     # NOTE: changing connectivity-critical WAN fields can interrupt internet access;
     # the update tool surfaces a warning in its confirm-preview for these.
@@ -234,6 +282,14 @@ class Network(BaseModel):
         default=None,
         description="WAN DNS source: 'auto' (from ISP) or 'manual'",
     )
+    wan_dns1: Optional[str] = Field(
+        default=None,
+        description="Primary WAN IPv4 DNS server (required when wan_dns_preference='manual')",
+    )
+    wan_dns2: Optional[str] = Field(
+        default=None,
+        description="Secondary WAN IPv4 DNS server (when wan_dns_preference='manual')",
+    )
     wan_load_balance_type: Optional[str] = Field(
         default=None,
         description="Dual-WAN mode: 'failover-only' or 'weighted' (load balance)",
@@ -248,6 +304,14 @@ class Network(BaseModel):
     wan_failover_priority: Optional[int] = Field(
         default=None,
         description="Failover priority (lower value = higher priority)",
+    )
+    wan_sla: Optional[str] = Field(
+        default=None,
+        description="Controller WAN-SLA configuration ID used for this uplink's failover health checks",
+    )
+    report_wan_event: Optional[bool] = Field(
+        default=None,
+        description="Report WAN failover/preempt events to the event log",
     )
     wan_smartq_enabled: Optional[bool] = Field(
         default=None,
@@ -318,6 +382,13 @@ class Network(BaseModel):
             "Switching a delegated ('pd') network to 'static' drops its delegated prefix"
         ),
     )
+    ipv6_subnet: Optional[str] = Field(
+        default=None,
+        description=(
+            "Static LAN IPv6 address of the gateway on this network and its prefix length in CIDR form "
+            "(e.g. 'fd00:0:0:50::1/64'); used when ipv6_interface_type is 'static'"
+        ),
+    )
     ipv6_aliases: Optional[List[str]] = Field(
         default=None,
         description=(
@@ -372,7 +443,38 @@ class Network(BaseModel):
     )
     dhcpdv6_dns_auto: Optional[bool] = Field(
         default=None,
-        description="Advertise DNS servers automatically over DHCPv6",
+        description=(
+            "Advertise DNS servers automatically over DHCPv6; when false, at least one of "
+            "dhcpdv6_dns_1..dhcpdv6_dns_4 must be set"
+        ),
+    )
+    dhcpdv6_dns_1: Optional[str] = Field(
+        default=None,
+        description=(
+            "Primary IPv6 DNS server advertised to clients when dhcpdv6_dns_auto is false; "
+            "an empty string clears the slot"
+        ),
+    )
+    dhcpdv6_dns_2: Optional[str] = Field(
+        default=None,
+        description=(
+            "Secondary IPv6 DNS server advertised to clients when dhcpdv6_dns_auto is false; "
+            "an empty string clears the slot"
+        ),
+    )
+    dhcpdv6_dns_3: Optional[str] = Field(
+        default=None,
+        description=(
+            "Third IPv6 DNS server advertised to clients when dhcpdv6_dns_auto is false; "
+            "an empty string clears the slot"
+        ),
+    )
+    dhcpdv6_dns_4: Optional[str] = Field(
+        default=None,
+        description=(
+            "Fourth IPv6 DNS server advertised to clients when dhcpdv6_dns_auto is false; "
+            "an empty string clears the slot"
+        ),
     )
     dhcpdv6_leasetime: Optional[int] = Field(
         default=None,
@@ -439,6 +541,8 @@ def from_controller(raw: Any) -> Network:
         dhcpd_gateway_enabled=_get(raw, "dhcpd_gateway_enabled"),
         dhcpd_dns_1=_get(raw, "dhcpd_dns_1"),
         dhcpd_dns_2=_get(raw, "dhcpd_dns_2"),
+        dhcpd_dns_3=_get(raw, "dhcpd_dns_3"),
+        dhcpd_dns_4=_get(raw, "dhcpd_dns_4"),
         dhcpd_dns_enabled=_get(raw, "dhcpd_dns_enabled"),
         dhcpd_ntp_1=_get(raw, "dhcpd_ntp_1"),
         dhcpd_ntp_2=_get(raw, "dhcpd_ntp_2"),
@@ -463,12 +567,17 @@ def from_controller(raw: Any) -> Network:
         network_isolation_enabled=_get(raw, "network_isolation_enabled"),
         internet_access_enabled=_get(raw, "internet_access_enabled"),
         upnp_lan_enabled=_get(raw, "upnp_lan_enabled"),
+        firewall_zone_id=_get(raw, "firewall_zone_id"),
         wan_type=_get(raw, "wan_type"),
         wan_networkgroup=_get(raw, "wan_networkgroup"),
         wan_dns_preference=_get(raw, "wan_dns_preference"),
+        wan_dns1=_get(raw, "wan_dns1"),
+        wan_dns2=_get(raw, "wan_dns2"),
         wan_load_balance_type=_get(raw, "wan_load_balance_type"),
         wan_load_balance_weight=_get(raw, "wan_load_balance_weight"),
         wan_failover_priority=_get(raw, "wan_failover_priority"),
+        wan_sla=_get(raw, "wan_sla"),
+        report_wan_event=_get(raw, "report_wan_event"),
         wan_smartq_enabled=_get(raw, "wan_smartq_enabled"),
         wan_vlan_enabled=_get(raw, "wan_vlan_enabled"),
         igmp_proxy_upstream=_get(raw, "igmp_proxy_upstream"),
@@ -485,6 +594,7 @@ def from_controller(raw: Any) -> Network:
         wan_ipv6_dns1=_get(raw, "wan_ipv6_dns1"),
         wan_ipv6_dns2=_get(raw, "wan_ipv6_dns2"),
         ipv6_interface_type=_get(raw, "ipv6_interface_type"),
+        ipv6_subnet=_get(raw, "ipv6_subnet"),
         ipv6_aliases=_get(raw, "ipv6_aliases"),
         ipv6_ra_enabled=_get(raw, "ipv6_ra_enabled"),
         ipv6_ra_priority=_get(raw, "ipv6_ra_priority"),
@@ -500,6 +610,10 @@ def from_controller(raw: Any) -> Network:
         dhcpdv6_enabled=_get(raw, "dhcpdv6_enabled"),
         dhcpdv6_allow_slaac=_get(raw, "dhcpdv6_allow_slaac"),
         dhcpdv6_dns_auto=_get(raw, "dhcpdv6_dns_auto"),
+        dhcpdv6_dns_1=_get(raw, "dhcpdv6_dns_1"),
+        dhcpdv6_dns_2=_get(raw, "dhcpdv6_dns_2"),
+        dhcpdv6_dns_3=_get(raw, "dhcpdv6_dns_3"),
+        dhcpdv6_dns_4=_get(raw, "dhcpdv6_dns_4"),
         dhcpdv6_leasetime=_get(raw, "dhcpdv6_leasetime"),
         dhcpdv6_start=_get(raw, "dhcpdv6_start"),
         dhcpdv6_stop=_get(raw, "dhcpdv6_stop"),
@@ -526,6 +640,9 @@ def to_controller_update(fields: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v for k, v in fields.items() if k in MUTABLE_FIELDS and v is not None}
 
 
+# Prefix lengths accepted for a static ipv6_subnet: /0 and /128 can't name a LAN gateway.
+_IPV6_SUBNET_MIN_PREFIX = 1
+_IPV6_SUBNET_MAX_PREFIX = 127
 _ALLOWED_PURPOSES = frozenset({"corporate", "wan", "vlan-only", "vpn-client", "vpn-server"})
 
 # /rest/networkconf holds WAN uplinks and VPN configs alongside LANs; only
@@ -545,11 +662,63 @@ _WRITE_ENUM_VALUES = {
 }
 _CONTROLLER_READ_ONLY_FIELDS = READ_ONLY_FIELDS | {"_id"}
 
+# Manual DNS server slots handed to LAN clients, in slot order.
+DHCP_DNS_FIELDS = ("dhcpd_dns_1", "dhcpd_dns_2", "dhcpd_dns_3", "dhcpd_dns_4")
+DHCPV6_DNS_FIELDS = ("dhcpdv6_dns_1", "dhcpdv6_dns_2", "dhcpdv6_dns_3", "dhcpdv6_dns_4")
+
 
 def _normalize_vlan_payload(payload: Dict[str, Any]) -> None:
     """Emit vlan as the controller-native int regardless of caller input type."""
     if "vlan" in payload:
         payload["vlan"] = int(payload["vlan"])
+
+
+def _validate_ipv6_subnet(value: str) -> str:
+    """Return ``value`` normalised if it is a usable static LAN IPv6 range, else raise ``ValueError``.
+
+    Accepts gateway-address form only (``fd00:0:0:50::1/64``): the controller
+    stores the range that way, and a bare network address would make the
+    gateway claim the network address. Error messages name the rule broken,
+    never echo the value.
+    """
+    text = value.strip()
+    if "%" in text:
+        raise ValueError("'ipv6_subnet' must not include a scope ID.")
+    if "/" not in text:
+        raise ValueError("'ipv6_subnet' must be a valid IPv6 CIDR (gateway address/prefix length).")
+    try:
+        interface = IPv6Interface(text)
+    except ValueError:
+        raise ValueError("'ipv6_subnet' must be a valid IPv6 CIDR (gateway address/prefix length).") from None
+    prefixlen = interface.network.prefixlen
+    if not _IPV6_SUBNET_MIN_PREFIX <= prefixlen <= _IPV6_SUBNET_MAX_PREFIX:
+        raise ValueError(
+            f"'ipv6_subnet' prefix length must be between /{_IPV6_SUBNET_MIN_PREFIX} and /{_IPV6_SUBNET_MAX_PREFIX}."
+        )
+    address = interface.ip
+    if address == interface.network.network_address:
+        raise ValueError("'ipv6_subnet' must name the gateway address inside the range, not the network address.")
+    if address.is_unspecified or address.is_loopback or address.is_multicast or address.is_link_local:
+        raise ValueError("'ipv6_subnet' must be a unicast, non-link-local gateway address.")
+    return str(interface)
+
+
+def _validate_ipv6_dns_server(field_name: str, value: str) -> str:
+    """Return a manual IPv6 DNS server in canonical form, else raise ``ValueError``.
+
+    Error messages name the rule broken, never echo the value.
+    """
+    if "%" in value:
+        raise ValueError(f"'{field_name}' must not include a scope ID.")
+    try:
+        address = ip_address(value)
+    except ValueError:
+        raise ValueError(f"'{field_name}' must be a valid IPv6 address or an empty string.") from None
+    if address.version != 6:
+        raise ValueError(f"'{field_name}' must be a valid IPv6 address or an empty string.")
+    if address.is_unspecified or address.is_loopback or address.is_multicast:
+        raise ValueError(f"'{field_name}' must be a unicast IPv6 address.")
+    return str(address)
 
 
 def _validate_payload(fields: Dict[str, Any], *, operation: str) -> Network:
@@ -594,10 +763,11 @@ def _validate_payload(fields: Dict[str, Any], *, operation: str) -> Network:
     if model.wan_networkgroup is not None and not re.fullmatch(r"WAN\d*", model.wan_networkgroup):
         raise ValueError("Invalid 'wan_networkgroup': expected WAN, WAN2, or another numbered WAN group.")
 
-    if model.purpose == "guest":
+    if model.purpose == "guest" and operation != "create":
         raise ValueError(UNSAFE_GUEST_PURPOSE_ERROR)
-    if model.purpose is not None and model.purpose not in _ALLOWED_PURPOSES:
-        raise ValueError(f"Invalid 'purpose': {model.purpose}. Must be one of {sorted(_ALLOWED_PURPOSES)}.")
+    allowed_purposes = _ALLOWED_PURPOSES | {"guest"} if operation == "create" else _ALLOWED_PURPOSES
+    if model.purpose is not None and model.purpose not in allowed_purposes:
+        raise ValueError(f"Invalid 'purpose': {model.purpose}. Must be one of {sorted(allowed_purposes)}.")
     if model.vlan is not None:
         try:
             vlan = int(model.vlan)
@@ -610,7 +780,145 @@ def _validate_payload(fields: Dict[str, Any], *, operation: str) -> Network:
             ip_interface(model.ip_subnet)
         except ValueError:
             raise ValueError("'ip_subnet' must be a valid IPv4 or IPv6 CIDR.") from None
+    if model.ipv6_subnet is not None:
+        if model.ipv6_interface_type is not None and model.ipv6_interface_type != "static":
+            raise ValueError("'ipv6_subnet' can only be set when 'ipv6_interface_type' is 'static'.")
+        model.ipv6_subnet = _validate_ipv6_subnet(model.ipv6_subnet)
+    for field_name in ("wan_dns1", "wan_dns2", *DHCP_DNS_FIELDS):
+        value = getattr(model, field_name)
+        if not value:
+            continue
+        try:
+            address = ip_address(value)
+        except ValueError:
+            raise ValueError(f"'{field_name}' must be a valid IPv4 address or an empty string.") from None
+        if address.version != 4:
+            raise ValueError(f"'{field_name}' must be a valid IPv4 address or an empty string.")
+    for field_name in DHCPV6_DNS_FIELDS:
+        value = getattr(model, field_name)
+        if value:
+            setattr(model, field_name, _validate_ipv6_dns_server(field_name, value))
     return model
+
+
+def validate_wan_dns_state(current: Dict[str, Any], updates: Dict[str, Any]) -> None:
+    """Reject a touched WAN DNS configuration with manual mode but no primary resolver."""
+    dns_fields = {"wan_dns_preference", "wan_dns1", "wan_dns2"}
+    if not dns_fields.intersection(updates):
+        return
+    preference = updates.get("wan_dns_preference", current.get("wan_dns_preference"))
+    primary = updates.get("wan_dns1", current.get("wan_dns1"))
+    if preference != "manual":
+        return
+    if not isinstance(primary, str) or not primary.strip():
+        raise ValueError(
+            "'wan_dns1' is required when the effective 'wan_dns_preference' is 'manual'. "
+            "Provide a primary IPv4 resolver in the same update or switch the preference to 'auto'."
+        )
+    try:
+        address = ip_address(primary)
+    except ValueError:
+        raise ValueError(
+            "The effective 'wan_dns1' must be a valid IPv4 address when 'wan_dns_preference' is 'manual'."
+        ) from None
+    if address.version != 4:
+        raise ValueError("The effective 'wan_dns1' must be a valid IPv4 address when 'wan_dns_preference' is 'manual'.")
+
+
+def validate_ipv6_dns_state(current: Dict[str, Any], updates: Dict[str, Any]) -> None:
+    """Reject a touched LAN IPv6 DNS configuration that would advertise no server.
+
+    The effective state is ``updates`` over the stored ``current`` record. When
+    ``dhcpdv6_dns_auto`` is effectively false, at least one manual server slot
+    must hold an address; otherwise clients get no IPv6 DNS server. Updates that
+    leave every IPv6 DNS field alone are not checked, so an already stored state
+    does not block unrelated changes.
+    """
+    if not {"dhcpdv6_dns_auto", *DHCPV6_DNS_FIELDS}.intersection(updates):
+        return
+    if updates.get("dhcpdv6_dns_auto", current.get("dhcpdv6_dns_auto")) is not False:
+        return
+    for field_name in DHCPV6_DNS_FIELDS:
+        server = updates.get(field_name, current.get(field_name))
+        if isinstance(server, str) and server.strip():
+            return
+    raise ValueError(
+        "At least one of 'dhcpdv6_dns_1' to 'dhcpdv6_dns_4' must be set when the effective "
+        "'dhcpdv6_dns_auto' is false; otherwise the network advertises no IPv6 DNS server. "
+        "Provide an IPv6 DNS server in the same request or set 'dhcpdv6_dns_auto' to true."
+    )
+
+
+def validate_ipv6_subnet_state(current: Dict[str, Any], updates: Dict[str, Any]) -> None:
+    """Reject ``ipv6_subnet`` when the effective ``ipv6_interface_type`` is not ``static``.
+
+    The effective type is the one in ``updates`` if present, otherwise the stored
+    one from ``current``. A stored network without the key counts as non-static.
+    """
+    if "ipv6_subnet" not in updates:
+        return
+    if updates.get("ipv6_interface_type", current.get("ipv6_interface_type")) != "static":
+        raise ValueError(
+            "'ipv6_subnet' can only be set when the effective 'ipv6_interface_type' is 'static'. "
+            "Set 'ipv6_interface_type' to 'static' in the same request."
+        )
+
+
+def is_hotspot_zone(zone: Mapping[str, Any]) -> bool:
+    """Whether a V2 firewall-zone record is the built-in Hotspot zone.
+
+    Matches the canonical ``zone_key`` the controller checks, never the
+    user-editable zone name.
+    """
+    return zone.get("zone_key") == HOTSPOT_ZONE_KEY
+
+
+def _is_neutral(value: Any, neutral: tuple[Any, ...]) -> bool:
+    # Exact type match: direct callers can pass 0, 1 or "true", which plain
+    # equality would let through as False.
+    return any(type(value) is type(candidate) and value == candidate for candidate in neutral)
+
+
+def validate_guest_create_fields(fields: Mapping[str, Any]) -> None:
+    """Reject guest-create inputs the controller cannot place in the Hotspot zone.
+
+    Works on raw dictionaries so direct manager callers get the same checks as
+    public model validation. Zone identity still needs a controller lookup.
+    """
+    zone_id = fields.get("firewall_zone_id")
+    if not isinstance(zone_id, str) or not zone_id.strip():
+        raise ValueError(GUEST_HOTSPOT_ZONE_ERROR)
+    if zone_id != zone_id.strip():
+        # The zone lookup matches the stripped ID but the wire payload sends it
+        # verbatim, so surrounding whitespace would verify one ID and write another.
+        raise ValueError(
+            "Guest network firewall_zone_id must not contain leading or trailing whitespace. "
+            "No network mutation was attempted."
+        )
+    if not _is_neutral(fields.get("network_isolation_enabled"), (None, False)):
+        raise ValueError(
+            "Guest networks require network_isolation_enabled to be omitted, null, or false: the Hotspot "
+            "zone does not accept isolated networks. No network mutation was attempted."
+        )
+    unsupported = sorted(
+        name for name, neutral in _GUEST_UNSUPPORTED_FIELDS.items() if not _is_neutral(fields.get(name), neutral)
+    )
+    if unsupported:
+        raise ValueError(
+            "Guest networks must be gateway-routed LANs; switch-routed (Layer 3) and SD-WAN settings are "
+            f"not supported: {', '.join(unsupported)}. No network mutation was attempted."
+        )
+
+
+def to_guest_create_wire(fields: Mapping[str, Any]) -> Dict[str, Any]:
+    """Return the controller create payload for a validated guest request.
+
+    The input is not mutated; every other field, including ones this model
+    does not know, is sent unchanged.
+    """
+    if fields.get("purpose") != "guest":
+        raise ValueError("to_guest_create_wire only translates purpose='guest' create requests.")
+    return {**fields, "purpose": GUEST_WIRE_PURPOSE}
 
 
 def validate_create(fields: Dict[str, Any]) -> Dict[str, Any]:
@@ -619,6 +927,8 @@ def validate_create(fields: Dict[str, Any]) -> Dict[str, Any]:
     missing = [name for name in ("name", "purpose") if getattr(model, name) in (None, "")]
     if missing:
         raise ValueError(f"Missing required fields: {', '.join(missing)}")
+    if model.purpose == "guest":
+        validate_guest_create_fields(fields)
     if model.vlan_enabled and model.vlan is None:
         raise ValueError("'vlan' is required when vlan_enabled is true")
     if model.purpose == "vlan-only":
@@ -635,6 +945,9 @@ def validate_create(fields: Dict[str, Any]) -> Dict[str, Any]:
     payload = to_controller_create(model)
     _normalize_vlan_payload(payload)
     payload.setdefault("enabled", True)
+    validate_wan_dns_state({}, payload)
+    validate_ipv6_dns_state({}, payload)
+    validate_ipv6_subnet_state({}, payload)
     return payload
 
 

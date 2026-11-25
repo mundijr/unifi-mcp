@@ -1,6 +1,7 @@
 """Tests for event/alarm tool confirmation previews."""
 
 import os
+import re
 
 import pytest
 
@@ -50,6 +51,9 @@ class _StubEventManager:
     async def get_events(self, **_kwargs):
         return self._records
 
+    async def get_event_types(self):
+        return self._records
+
 
 _V2_RECORD = {
     "id": "evt-0001",
@@ -93,6 +97,22 @@ async def test_list_events_surfaces_mac_ip_and_msg_for_v2_records(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tool_name", ["list_events", "unifi_recent_events"])
+async def test_event_tools_reject_negative_limit_before_controller_io(monkeypatch, tool_name):
+    from unifi_network_mcp.tools import events as events_module
+
+    def unexpected_manager_lookup():
+        raise AssertionError("negative limit must not reach the event manager")
+
+    monkeypatch.setattr(events_module, "_get_event_manager", unexpected_manager_lookup)
+
+    result = await getattr(events_module, tool_name)(limit=-1)
+
+    operation = "list events" if tool_name == "list_events" else "get recent events"
+    assert result == {"success": False, "error": f"Failed to {operation}: limit must be zero or greater"}
+
+
+@pytest.mark.asyncio
 async def test_list_events_still_maps_legacy_records(monkeypatch):
     from unifi_network_mcp.tools import events as events_module
 
@@ -115,3 +135,112 @@ async def test_list_events_still_maps_legacy_records(monkeypatch):
     assert event["mac"] == "aa:bb:cc:00:00:09"
     assert event["ip"] == "192.0.2.50"
     assert event["msg"] == "Client disconnected"
+
+
+@pytest.mark.asyncio
+async def test_get_event_types_returns_observed_exact_keys(monkeypatch):
+    from unifi_network_mcp.tools import events as events_module
+
+    observed = [
+        {
+            "key": "CLIENT_CONNECTED_WIRELESS_2",
+            "prefix": "CLIENT_CONNECTED_WIRELESS_2",
+            "description": "Exact event key observed in the 1,000 most recent events within the last 7 days",
+            "observed_count": 4,
+        }
+    ]
+    monkeypatch.setattr(
+        events_module,
+        "_get_event_manager",
+        lambda: _StubEventManager(observed),
+    )
+
+    result = await events_module.get_event_types()
+
+    assert result["success"] is True
+    assert result["event_types"] == observed
+    assert result["usage"] == (
+        "Use a key value with the unifi_list_events event_type parameter. "
+        "Keys are sampled from the 1,000 most recent events within the last 7 days."
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_event_types_returns_standard_error_when_discovery_fails(monkeypatch):
+    from unifi_network_mcp.tools import events as events_module
+
+    manager = _StubEventManager([])
+
+    async def fail_discovery():
+        raise RuntimeError("controller event query failed")
+
+    manager.get_event_types = fail_discovery
+    monkeypatch.setattr(events_module, "_get_event_manager", lambda: manager)
+
+    result = await events_module.get_event_types()
+
+    assert result == {
+        "success": False,
+        "error": "Failed to get event types: controller event query failed",
+    }
+
+
+@pytest.mark.asyncio
+async def test_list_events_passes_categories_and_severities_through(monkeypatch):
+    """The manager already accepts categories/severities; the tool must expose and forward them."""
+    from unifi_network_mcp.tools import events as events_module
+
+    captured: dict = {}
+
+    class _CapturingEventManager(_StubEventManager):
+        async def get_events(self, **kwargs):
+            captured.update(kwargs)
+            return self._records
+
+    monkeypatch.setattr(events_module, "_get_event_manager", lambda: _CapturingEventManager([]))
+
+    result = await events_module.list_events(categories=["SECURITY"], severities=["HIGH", "VERY_HIGH"])
+
+    assert result["success"] is True
+    assert captured["categories"] == ["SECURITY"]
+    assert captured["severities"] == ["HIGH", "VERY_HIGH"]
+    assert result["filters"]["categories"] == ["SECURITY"]
+    assert result["filters"]["severities"] == ["HIGH", "VERY_HIGH"]
+
+
+def _bracketed_examples(text: str) -> list[str]:
+    """Return every quoted value inside a bracketed example list in ``text``."""
+    values: list[str] = []
+    for group in re.findall(r"\[([^\]]*)\]", text):
+        values.extend(re.findall(r"'([A-Z_]+)'", group))
+    return values
+
+
+def test_list_events_examples_use_controller_supported_spellings():
+    """Every category/severity example the tool advertises must be a manager-known spelling.
+
+    Maintainer live run on Network 10.6.102: ``categories=["DEVICES"]`` and
+    ``severities=["CRITICAL"]`` both fail on the controller, yet the tool
+    description, the manifest and the API catalog advertised them.
+    """
+    from unifi_core.network.managers import event_manager as manager_module
+    from unifi_network_mcp.tools import events as events_module
+
+    known_categories = {entry["category"] for entry in manager_module.EventManager.get_event_categories(None)}
+    known_severities = set(manager_module._DEFAULT_SEVERITIES)
+
+    tool = events_module.server._tool_manager.get_tool("unifi_list_events")
+    assert tool is not None
+    schema = tool.parameters["properties"]
+
+    advertised_categories = set(_bracketed_examples(schema["categories"]["description"]))
+    advertised_severities = set(_bracketed_examples(schema["severities"]["description"]))
+    advertised_in_description = set(_bracketed_examples(tool.description))
+
+    assert advertised_categories, "category example missing from the parameter description"
+    assert advertised_severities, "severity example missing from the parameter description"
+    assert advertised_in_description <= known_categories | known_severities, (
+        advertised_in_description - known_categories - known_severities
+    )
+    assert advertised_categories <= known_categories, advertised_categories - known_categories
+    assert advertised_severities <= known_severities, advertised_severities - known_severities

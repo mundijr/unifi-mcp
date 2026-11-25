@@ -8,14 +8,132 @@ from __future__ import annotations
 
 import inspect
 from functools import wraps
-from typing import Any, Callable
+from typing import Annotated, Any, Callable
 
+from pydantic import Field
 from unifi_core.permission import _infer_input_schema
 from unifi_core.policy_gate import resolve_permission_mode
 
+from unifi_mcp_shared.call_arguments import caller_supplied
 from unifi_mcp_shared.metadata import tool_title_from_name
 from unifi_mcp_shared.output_schema import apply_unifi_tool_response_signature, get_unifi_tool_response_output_schema
+from unifi_mcp_shared.preview_token import (
+    PREVIEW_TOKEN_ARGUMENT,
+    PREVIEW_TOKEN_DESCRIPTION,
+    PreviewTokenStore,
+    add_preview_token_property,
+    check_preview_token_settings,
+    preview_token_required,
+    preview_token_ttl_seconds,
+    request_digest,
+    set_preview_token_mode,
+    takes_preview_token,
+)
+from unifi_mcp_shared.tool_gate import (
+    GateProvider,
+    admission_tool_decorator,
+    gating_tool_decorator,
+    make_call_classifier,
+)
 from unifi_mcp_shared.tool_index import normalize_tool_annotations
+
+# Registration kwargs this package understands and FastMCP does not.
+_PROJECT_TOOL_KWARGS = ("permission_category", "permission_action", "auth", "input_schema", "output_schema")
+
+# Tools that accept ``preview_token`` in this process, for StrictKwargFastMCP.
+_preview_token_tools: set[str] = set()
+
+
+def preview_token_tools() -> frozenset[str]:
+    """Names of the tools registered to take a ``preview_token`` argument."""
+    return frozenset(_preview_token_tools)
+
+
+def _add_preview_token_parameter(signature: inspect.Signature) -> inspect.Signature:
+    """Return *signature* with an optional keyword-only ``preview_token`` parameter."""
+    params = list(signature.parameters.values())
+    token_param = inspect.Parameter(
+        PREVIEW_TOKEN_ARGUMENT,
+        inspect.Parameter.KEYWORD_ONLY,
+        default=None,
+        annotation=Annotated[str | None, Field(description=PREVIEW_TOKEN_DESCRIPTION)],
+    )
+    index = next((i for i, p in enumerate(params) if p.kind is inspect.Parameter.VAR_KEYWORD), len(params))
+    params.insert(index, token_param)
+    return signature.replace(parameters=params)
+
+
+def require_policy_check_for_mutating_tool(
+    tool_name: str,
+    category: str | None,
+    action: str | None,
+    annotations: dict[str, Any] | None,
+) -> bool:
+    """Refuse to register a tool that could change state without a policy check.
+
+    A tool is policy-checked only when it declares both ``permission_category``
+    and ``permission_action``. Any other tool is only allowed when it is
+    annotated ``readOnlyHint=True``; a missing annotation counts as not
+    read-only, matching the MCP default.
+
+    Returns:
+        True if the tool is policy-checked.
+
+    Raises:
+        ValueError: If the tool is not policy-checked and not annotated read-only.
+    """
+    if category and action:
+        return True
+    if (annotations or {}).get("readOnlyHint") is not True:
+        raise ValueError(
+            f"Tool {tool_name!r} is not annotated readOnlyHint=True, so it must declare both "
+            "permission_category and permission_action"
+        )
+    return False
+
+
+def create_import_time_tool_decorator(original_tool_decorator: Callable, *, logger: Any) -> Callable:
+    """Create the stand-in ``server.tool`` used until main.py installs ``permissioned_tool``.
+
+    Tool modules can be imported without main.py (tests, tooling), so this accepts
+    the project-level kwargs FastMCP does not understand (the permission kwargs,
+    ``input_schema`` and ``output_schema``) and drops them before registering. It cannot check a policy
+    gate, so a tool that declares ``permission_category`` and ``permission_action``
+    is registered with MCP fail-closed: calls return a denial instead of running
+    ungated. The function is returned undecorated, so direct calls from tests are
+    unaffected.
+    """
+
+    def placeholder_tool(*d_args, **d_kwargs):
+        category = d_kwargs.get("permission_category")
+        action = d_kwargs.get("permission_action")
+        for key in _PROJECT_TOOL_KWARGS:
+            d_kwargs.pop(key, None)
+
+        def decorator(func):
+            tool_name = d_kwargs.get("name") or (d_args[0] if d_args else None) or getattr(func, "__name__", "<tool>")
+            annotations = normalize_tool_annotations(d_kwargs.get("annotations"))
+            if not require_policy_check_for_mutating_tool(str(tool_name), category, action, annotations):
+                return original_tool_decorator(*d_args, **d_kwargs)(func)
+
+            logger.warning(
+                "Tool %s was registered before the permission system was initialized; it will deny every call",
+                tool_name,
+            )
+
+            @wraps(func)
+            async def denied_func(*args, **kwargs):
+                return {
+                    "success": False,
+                    "error": f"Tool {tool_name} is unavailable: it was registered before permissions were initialized.",
+                }
+
+            original_tool_decorator(*d_args, **d_kwargs)(denied_func)
+            return func
+
+        return decorator
+
+    return placeholder_tool
 
 
 def setup_permissioned_tool(
@@ -27,6 +145,8 @@ def setup_permissioned_tool(
     diagnostics_enabled_fn: Callable[[], bool],
     wrap_tool_fn: Callable,
     logger: Any,
+    gate_provider: GateProvider | None = None,
+    connection_decorator: Callable[[Callable], Callable] | None = None,
 ) -> Callable:
     """One-call setup: create a permissioned_tool decorator and install it on *server*.
 
@@ -47,6 +167,8 @@ def setup_permissioned_tool(
         diagnostics_enabled_fn=diagnostics_enabled_fn,
         wrap_tool_fn=wrap_tool_fn,
         logger=logger,
+        gate_provider=gate_provider,
+        connection_decorator=connection_decorator,
     )
     server.tool = pt  # type: ignore[assignment]
     return pt
@@ -61,6 +183,8 @@ def create_permissioned_tool(
     diagnostics_enabled_fn: Callable[[], bool],
     wrap_tool_fn: Callable,
     logger: Any,
+    gate_provider: GateProvider | None = None,
+    connection_decorator: Callable[[Callable], Callable] | None = None,
 ) -> Callable:
     """Create a permissioned_tool decorator for a specific MCP server.
 
@@ -72,10 +196,47 @@ def create_permissioned_tool(
         diagnostics_enabled_fn: Callable returning whether diagnostics are enabled.
         wrap_tool_fn: Function to wrap a tool with diagnostics logging.
         logger: Logger instance for permission messages.
+        gate_provider: Returns the controller's ``OperationGate`` (or ``None``
+            while there is none, e.g. in setup mode). Every tool call then
+            enters the gate as its outermost layer, as a write or a read (see
+            ``unifi_mcp_shared.tool_gate``). Omitted, no tool is gated and
+            calls behave as before; each still signals batch admission.
+        connection_decorator: A ``tool(...)`` decorator transformer to apply
+            inside the gate, such as an app's ``reconnecting_tool_decorator``
+            (``lambda d: reconnecting_tool_decorator(d, connection_manager)``).
+            Pass it here instead of pre-applying it to
+            ``original_tool_decorator``, so a call takes its gate turn before
+            it waits for the controller connection.
 
     Returns:
         A ``permissioned_tool`` decorator function that acts like ``@server.tool``.
+
+    When preview tokens are enabled for *server_prefix* (see
+    ``unifi_mcp_shared.preview_token``), every mutating tool with a ``confirm``
+    parameter gains an optional ``preview_token`` argument, its preview
+    responses carry a token, and ``confirm=true`` is refused without a token
+    issued for the same arguments. The setting is read once, here, and logged at startup.
     """
+    check_preview_token_settings(server_prefix, logger)
+    preview_tokens = PreviewTokenStore(preview_token_ttl_seconds()) if preview_token_required(server_prefix) else None
+    set_preview_token_mode(preview_tokens is not None)
+
+    def registrar(tool_name: str, classify: Callable[[dict[str, Any]], Any]) -> Callable:
+        """The ``tool(...)`` decorator one tool registers through: gate, then connection, then MCP.
+
+        With no gate provider the tool still signals batch admission, or a
+        batch's chained jobs would each wait for the one before to finish.
+        """
+        tool_decorator = original_tool_decorator
+        if gate_provider is not None:
+            tool_decorator = gating_tool_decorator(
+                tool_decorator, tool_name=tool_name, gate_provider=gate_provider, classify=classify
+            )
+        else:
+            tool_decorator = admission_tool_decorator(tool_decorator, tool_name=tool_name)
+        if connection_decorator is not None:
+            tool_decorator = connection_decorator(tool_decorator)
+        return tool_decorator
 
     def permissioned_tool(*d_args, **d_kwargs):
         """Decorator that registers the tool and checks policy gates at call time."""
@@ -88,6 +249,8 @@ def create_permissioned_tool(
 
         # Default to local_only when auth is not specified (backward compatible)
         resolved_auth = auth_method if auth_method else "local_only"
+        if resolved_auth not in {"local_only", "api_key_only", "either", "both"}:
+            raise ValueError("Invalid tool authentication requirement")
 
         def decorator(func):
             """Inner decorator that always registers the tool with MCP."""
@@ -111,8 +274,8 @@ def create_permissioned_tool(
             if input_schema is None:
                 input_schema = _infer_input_schema(func, tool_name, logger)
 
-            # Fast path: no permissions requested, just register.
-            if not category or not action:
+            # Fast path: read-only tool with no permission declared, just register.
+            if not require_policy_check_for_mutating_tool(str(tool_name), category, action, annotations):
                 register_tool_fn(
                     name=tool_name,
                     title=title,
@@ -128,7 +291,14 @@ def create_permissioned_tool(
                     else func
                 )
                 wrapped = apply_unifi_tool_response_signature(wrapped)
-                return original_tool_decorator(*d_args, **d_kwargs)(wrapped)
+                read_only = make_call_classifier(action=None, parameters=None, bypass_mode=lambda: False)
+                return registrar(str(tool_name), read_only)(*d_args, **d_kwargs)(wrapped)
+
+            func_sig = inspect.signature(func)
+            uses_preview_token = preview_tokens is not None and takes_preview_token(action, func_sig.parameters)
+            if uses_preview_token:
+                _preview_token_tools.add(str(tool_name))
+                input_schema = add_preview_token_property(input_schema)
 
             # ALWAYS register in tool index (for discovery)
             register_tool_fn(
@@ -150,16 +320,69 @@ def create_permissioned_tool(
                 if not policy_gate_checker.check(category, action):
                     return {"success": False, "error": policy_gate_checker.denial_message(category, action)}
 
+                token = kwargs.pop(PREVIEW_TOKEN_ARGUMENT, None) if uses_preview_token else None
+
                 # 2. Bypass injection — only for mutation actions with confirm param
-                #    Only inject if caller didn't explicitly provide confirm
+                #    Only inject if the caller didn't provide confirm. Over MCP the
+                #    kwargs always carry confirm (FastMCP fills defaults), so ask
+                #    which arguments the caller actually sent.
+                mode = None
                 if action.lower() != "read":
                     mode = resolve_permission_mode(server_prefix)
                     if mode == "bypass":
-                        sig = inspect.signature(func)
-                        if "confirm" in sig.parameters and "confirm" not in kwargs:
+                        if "confirm" in func_sig.parameters and not caller_supplied("confirm", kwargs):
                             kwargs["confirm"] = True
 
+                # 3. Preview tokens. Bypass mode skips previews by design, so it skips tokens too.
+                if uses_preview_token and mode != "bypass":
+                    return await _call_with_preview_token(args, kwargs, token)
+
                 return await func(*args, **kwargs)
+
+            async def _call_with_preview_token(args: tuple, kwargs: dict, token: Any) -> Any:
+                if preview_tokens is None:
+                    return await func(*args, **kwargs)
+                try:
+                    bound = func_sig.bind(*args, **kwargs)
+                except TypeError:
+                    return {"success": False, "error": f"Failed to run {tool_name}: invalid arguments."}
+                bound.apply_defaults()
+                digest = request_digest(str(tool_name), bound.arguments)
+
+                if bound.arguments.get("confirm"):
+                    if not isinstance(token, str) or not token:
+                        return {
+                            "success": False,
+                            "error": (
+                                f"Failed to execute {tool_name}: this server requires a preview_token. "
+                                "Call it with confirm=false first, then repeat the same arguments with "
+                                "confirm=true and the preview_token from that response."
+                            ),
+                        }
+                    reason = preview_tokens.redeem(token, digest)
+                    if reason is not None:
+                        return {
+                            "success": False,
+                            "error": (
+                                f"Failed to execute {tool_name}: the preview_token was refused because {reason}. "
+                                "Request a new preview with confirm=false."
+                            ),
+                        }
+                    return await func(*args, **kwargs)
+
+                result = await func(*args, **kwargs)
+                if isinstance(result, dict) and result.get("success") is True and result.get("requires_confirmation"):
+                    result = {
+                        **result,
+                        PREVIEW_TOKEN_ARGUMENT: preview_tokens.issue(digest),
+                        "preview_token_expires_in": preview_tokens.ttl_seconds,
+                    }
+                    if isinstance(result.get("message"), str):
+                        result["message"] += " Send the preview_token from this response with confirm=true."
+                return result
+
+            if uses_preview_token:
+                gated_func.__signature__ = _add_preview_token_parameter(func_sig)  # type: ignore[attr-defined]
 
             # Apply diagnostics wrapping if enabled
             wrapped = (
@@ -168,9 +391,15 @@ def create_permissioned_tool(
                 else gated_func
             )
             wrapped = apply_unifi_tool_response_signature(wrapped)
+            classify = make_call_classifier(
+                action=action,
+                parameters=func_sig.parameters,
+                bypass_mode=lambda: resolve_permission_mode(server_prefix) == "bypass",
+                policy_allows=lambda: policy_gate_checker.check(category, action),
+            )
 
             # ALWAYS register with MCP
-            return original_tool_decorator(*d_args, **d_kwargs)(wrapped)
+            return registrar(str(tool_name), classify)(*d_args, **d_kwargs)(wrapped)
 
         return decorator
 

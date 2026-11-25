@@ -7,6 +7,8 @@
 | unifi-network-mcp | Latest release |
 | unifi-protect-mcp | Latest release (beta) |
 | unifi-access-mcp | Latest release (beta) |
+| unifi-sitemanager-mcp | Latest release (beta) |
+| unifi-innerspace-mcp | Latest release (beta) |
 | unifi-mcp-relay | Latest release (beta) |
 | unifi-mcp-worker | Latest release (beta) |
 
@@ -48,13 +50,45 @@ UniFi MCP is designed with a **secure-by-default** posture:
 ### Local-First Authentication
 
 - Credentials (username/password) are used to authenticate directly with your local UniFi controller
-- Credentials never leave your network — they are not sent to any external service
+- Credentials are sent to the controller explicitly configured by the operator; the launcher and its configuration must be trusted
+- Credentials can be kept out of the MCP client's environment with `UNIFI_<SERVER>_PASSWORD_FILE` or `UNIFI_<SERVER>_PASSWORD_COMMAND`; both indirections are honoured only for variables present in the environment the server was started with. The command provider's platform, executable-resolution and process-lifecycle contract is in [docs/credential-providers.md](docs/credential-providers.md)
+- MCP servers never automatically load `.env` files or working-directory YAML. Custom YAML requires an explicit absolute `CONFIG_PATH` in the process environment. The only settings file read is the one named by `UNIFI_SETTINGS_FILE` in the process environment: it must be an absolute path, owned by the current user and not group- or world-writable (POSIX), and only its `UNIFI_*` keys are used. Load any trusted env file explicitly in the launcher; Docker Compose `env_file:` continues to work.
 - API key authentication is supported as an experimental additive option
 - The relay sidecar connects to a Cloudflare Worker via token-scoped WebSocket — no inbound ports are exposed
 
+### Site Manager Cloud Credential
+
+The Site Manager server (`apps/sitemanager/`) is not local-first. It has a different trust boundary from the console servers:
+
+- Every request goes to Ubiquiti's cloud at `https://api.ui.com`, including when an MCP client runs the server locally over stdio. The destination is a constant in the code and cannot be changed by environment or configuration. Redirects are never followed and proxy environment variables are ignored.
+- TLS uses standard certificate verification against the public CA trust store. There is no verification switch or fingerprint pin to configure, and none is needed.
+- Its one credential, a Site Manager API key, reads every console, site and device the UI account can see, from anywhere on the internet. Treat it as more sensitive than any single console's local key.
+- The key is read only from `UNIFI_SITEMANAGER_API_KEY` or its `_FILE` / `_COMMAND` form. It is never taken from `UNIFI_API_KEY`, any other shared `UNIFI_*` variable, `config.yaml` or `CONFIG_PATH`, and it is never sent to a console. Console credentials are never sent to the cloud.
+- The server is read-only: the Site Manager API has no write operations and the server registers none.
+- Over HTTP, anyone who can reach the endpoint can read the whole account's inventory. Keep the default loopback bind and set a bearer token. The Cloud Relay does not include this server unless an operator adds it to `UNIFI_RELAY_SERVERS`; a relay token for that location, including a read-only one, could then read the whole account.
+- In `unifi-api-server`, the key is stored encrypted in the API database, is never returned by any route, and is managed only with the `admin` scope. Once it is configured, every API key with the `read` scope can read the whole account.
+
+### InnerSpace Console Session
+
+The InnerSpace server (`apps/innerspace/`) is local-first, but it has its own credential rule:
+
+- It reads InnerSpace on a console with a login session (username and password), never an API key. A console's local `UNIFI_API_KEY` is never read or sent to InnerSpace, and an InnerSpace controller on `unifi-api-server` is refused without a username and password; a stored API token is never passed to its connection.
+- The destination is the console you name. Redirects are never followed and proxy environment variables are ignored, so the session cookie cannot be sent elsewhere. Certificate checks follow the same fingerprint and verification settings as the console servers.
+- The nine domain tools only read. Floor plans describe a building, so the results are sensitive even though response redaction hides secret-looking fields: MAC addresses and plan geometry are not redacted.
+- Over HTTP, anyone who can reach the endpoint reads the project with the server's login. Keep the loopback bind and set a bearer token. The Cloud Relay does not include this server unless an operator adds it to `UNIFI_RELAY_SERVERS`.
+- `unifi-api-server` never returns plan image bytes on any surface.
+
+### MCP Transport Trust Boundary
+
+- MCP HTTP does not authenticate callers by default. Anyone who can reach it can invoke the enabled tools using the server's controller credentials. Allowed Host/Origin checks protect against DNS rebinding; they do not authenticate a network peer.
+- Setting `UNIFI_MCP_HTTP_AUTH_TOKEN` makes HTTP require one static bearer token on every request ([details](apps/network/docs/transports.md#http-bearer-token)). It has no scopes, expiry or per-client revocation, and it is not encryption: carry it only over TLS or loopback. `UNIFI_MCP_HTTP_AUTH_TRUSTED_NETWORKS` exempts the address an authenticating proxy connects from, matched on the TCP peer address; every process that can connect from a listed address is trusted like the proxy. List the proxy's own pinned address: a Docker network's gateway carries host traffic to published ports, and a loopback address covers every local process. `UNIFI_<SERVER>_MCP_HTTP_AUTH_TRUSTED_NETWORKS` replaces the list for one server, and an empty value turns the exemption off there.
+- Package defaults disable HTTP and use a loopback bind address when enabled. Docker Compose explicitly enables HTTP inside its container network and publishes ports 3000–3002 on host `127.0.0.1` only. The opt-in `sitemanager` profile adds port 3003 and the opt-in `innerspace` profile port 3005, also on `127.0.0.1`.
+- Remote MCP clients must use the authenticated Cloud Relay gateway, an authenticated TLS reverse proxy, or a TLS tunnel to a backend with the bearer token set. Restrict direct backend access to that proxy; never publish the backend on a LAN/public interface. Trust every process/container with backend access.
+- Use Docker Engine 28.0.0 or newer with ordinary NAT bridge networking. Older Docker engines can expose localhost-published ports to peers on the same network; direct-routing, host-network, and custom firewall configurations require separate access restrictions. See [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/).
+
 ### Permission System
 
-- **Confirm-by-default** for all mutations (create, update, delete) — human approval required before execution
+- **Confirm-by-default** for all mutations (create, update, delete) — the client must explicitly request execution
 - **Policy gates** (`UNIFI_POLICY_*` env vars) provide hard boundaries to disable specific actions when needed
 - Read-only operations are always allowed
 - All tools are always visible and discoverable in the tool index — authorization is enforced at call time
@@ -65,17 +99,19 @@ UniFi MCP is designed with a **secure-by-default** posture:
 - All state-changing operations use a two-step flow: preview first, then confirm
 - Default call returns a preview of what would change
 - Explicit `confirm=True` is required to execute the mutation
+- By default the server does not verify human approval or require a previous preview. A client can supply `confirm=True` directly. Human approval must be enforced by the MCP client; `confirm` is an execution guard, not caller authentication or a prompt-injection defense.
+- `UNIFI_REQUIRE_PREVIEW_TOKEN=true` makes `confirm=True` require a single-use, short-lived token from a preview of the same tool and arguments ([preview tokens](docs/permissions.md#preview-tokens-opt-in)). It proves the previewed request is the one executed, not that a human approved it.
 - `UNIFI_TOOL_PERMISSION_MODE=bypass` can bypass this for automation workflows
 
 ### No Persistent Storage
 
-- All state lives on the UniFi controller — the MCP server stores nothing locally
+- All state lives on the UniFi controller (or, for Site Manager, the UI account) — the MCP server stores nothing locally
 - No database, no cache, no session files
 - Configuration is read from environment variables and config YAML at startup
 
 ## Known Controller Vulnerabilities
 
-These are vulnerabilities in Ubiquiti's UniFi controller software, **not in this MCP server**. We document them here so users can verify their controllers are patched.
+These are vulnerabilities in Ubiquiti's UniFi controller software, **not in this MCP server**. They apply to the consoles the Network, Protect, Access and InnerSpace servers connect to; the Site Manager server talks only to Ubiquiti's cloud API. We document them here so users can verify their controllers are patched.
 
 | CVE | CVSS | Affected Product | Affected Versions | Fixed In | Notes |
 |-----|------|-----------------|-------------------|----------|-------|
@@ -95,7 +131,7 @@ We recommend running at least these controller versions for security and API com
 
 ### In Scope
 
-- MCP server code (`apps/network/`, `apps/protect/`, `apps/access/`)
+- MCP server code (`apps/network/`, `apps/protect/`, `apps/access/`, `apps/sitemanager/`, `apps/innerspace/`)
 - Shared packages (`packages/unifi-core/`, `packages/unifi-mcp-shared/`)
 - Relay sidecar (`packages/unifi-mcp-relay/`)
 - Cloudflare Worker relay and CLI (`apps/worker/`)
@@ -106,6 +142,7 @@ We recommend running at least these controller versions for security and API com
 The following are **not** maintained by this project. Report issues to their respective maintainers:
 
 - UniFi controller firmware (report to [Ubiquiti](https://community.ui.com))
+- Ubiquiti's Site Manager API service at `api.ui.com` (report to [Ubiquiti](https://community.ui.com))
 - [aiounifi](https://github.com/Kane610/aiounifi) library
 - [pyunifiprotect](https://github.com/uilibs/uiprotect) library
 - [py-unifi-access](https://github.com/sirkirby/py-unifi-access) library

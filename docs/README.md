@@ -8,7 +8,13 @@ Complete documentation for the UniFi MCP ecosystem.
 
 - **[Main README](../README.md)** - Project overview and installation
 - **[Quick Start](../QUICKSTART.md)** - Get started in 5 minutes
+- **[Plugin Support Matrix](plugin-support.md)** - Plugin prerequisites, versions and client verification status
+- **[Plugin Upgrade Guide](plugin-upgrade.md)** - Updating existing plugin installs, including the 1.0.0 Claude Code settings migration
+- **[Plugin Acceptance Procedure](plugin-acceptance.md)** - How real-client evidence for the support matrix is produced
 - **[Architecture](ARCHITECTURE.md)** - Monorepo layout and package responsibilities
+- **[Site Manager Server](../apps/sitemanager/)** - Read-only, account-wide view from Ubiquiti's cloud API; its own [configuration](../apps/sitemanager/docs/configuration.md), [tools](../apps/sitemanager/docs/tools.md) and [troubleshooting](../apps/sitemanager/docs/troubleshooting.md)
+- **[InnerSpace Server](../apps/innerspace/)** - Read-only floor plans, walls and device placements from a console's InnerSpace application, through a console login; its own [configuration](../apps/innerspace/docs/configuration.md), [tools](../apps/innerspace/docs/tools.md) and [troubleshooting](../apps/innerspace/docs/troubleshooting.md)
+- **[API Server](../apps/api/)** - REST, GraphQL, actions, and SSE for custom applications and MCP adapters
 - **[Worker Gateway](../apps/worker/)** - Cloudflare Worker gateway and npm CLI
 - **[Relay Sidecar](../packages/unifi-mcp-relay/)** - Local sidecar for cloud relay mode
 - **[Sponsor UniFi MCP](sponsor/)** - Support maintenance, AI costs, compatibility testing, and releases
@@ -17,12 +23,18 @@ Complete documentation for the UniFi MCP ecosystem.
 
 ## MCP Discovery and Lazy Tool Loading
 
+The Python servers run on MCP SDK 2.x and negotiate per connection. Current
+clients use the Discover-era protocol (`2026-07-28`), while clients that still
+use the Initialize handshake continue to negotiate the legacy protocol
+(`2025-11-25`) against the same server process. No process-level protocol
+switch is required.
+
 Standard MCP discovery is still `tools/list` followed by `tools/call`. The
 UniFi `*_tool_index`, `*_execute`, `*_batch`, and `*_load_tools` surfaces are
 optional lazy-loading extensions for filtered discovery and indirect execution, not replacements
 for the protocol path.
 
-The server now supports three tool registration modes:
+Every server supports the same three tool registration modes:
 
 | Mode | Description | Tokens | Use Case |
 |------|-------------|--------|----------|
@@ -40,6 +52,16 @@ export UNIFI_TOOL_REGISTRATION_MODE=lazy  # default, recommended
 ## 📖 Documentation Overview
 
 ### Core Guides
+
+#### [Sanitized Support Bundles](support-bundles.md)
+Generate, review, and share privacy-bounded Network, Protect, or Access troubleshooting evidence without treating ordinary diagnostic logs as public-safe. The Site Manager and InnerSpace servers have no support bundle; see their [Site Manager](../apps/sitemanager/docs/troubleshooting.md) and [InnerSpace](../apps/innerspace/docs/troubleshooting.md) troubleshooting guides.
+
+#### [Checking the Controller's Identity](tls-verification.md)
+
+Pin the controller's certificate by fingerprint, or turn on verification, so the servers check who they're sending credentials to. This applies to the Network, Protect, Access and InnerSpace servers; Site Manager always verifies Ubiquiti's public certificate.
+
+#### [Credential Providers](credential-providers.md)
+Keep the controller password and API key out of the MCP client's environment with the `_FILE` and `_COMMAND` spellings, and the contract the command provider runs under: supported platforms, executable resolution, and process lifecycle.
 
 #### [Context Optimization Comparison](context-optimization-comparison.md)
 Visual guide comparing eager vs lazy vs meta-only modes:
@@ -81,7 +103,9 @@ Complete guide to the permission system:
 → See [Main README - Configuration](../README.md#configuration)
 
 **...build automation scripts**
-→ See [examples/python/](../examples/python/)
+→ For a custom application or service, use [`unifi-api-server`](../apps/api/).
+For scripts driven by an existing MCP client, see
+[examples/python/](../examples/python/).
 
 **...use with Claude Desktop**
 → See [examples/CLAUDE_DESKTOP.md](../examples/CLAUDE_DESKTOP.md)
@@ -99,7 +123,7 @@ UNIFI_TOOL_REGISTRATION_MODE=lazy  # lazy (default), eager, meta_only
 # UniFi controller connection
 UNIFI_HOST=192.168.1.1
 UNIFI_USERNAME=admin
-UNIFI_PASSWORD=your-password
+UNIFI_PASSWORD=your-password   # or UNIFI_PASSWORD_FILE=<path> / UNIFI_PASSWORD_COMMAND=<absolute argv>
 UNIFI_PORT=443
 UNIFI_SITE=default
 
@@ -111,7 +135,27 @@ UNIFI_MCP_HTTP_ENABLED=false
 UNIFI_MCP_DIAGNOSTICS=false
 ```
 
+The `_FILE` and `_COMMAND` spellings keep the secret out of the MCP client's environment; their trust boundary, and the command provider's platform, executable-resolution and process-lifecycle contract, are in [credential-providers.md](credential-providers.md).
+
 Full Network server defaults are in [config.yaml](../apps/network/src/unifi_network_mcp/config/config.yaml). Protect and Access keep their own defaults under `apps/protect/` and `apps/access/`.
+
+The Site Manager server uses none of the controller variables above. It reads only its own cloud key, with no shared fallback:
+
+```bash
+UNIFI_SITEMANAGER_API_KEY_FILE=/absolute/path/to/sitemanager-api-key  # or UNIFI_SITEMANAGER_API_KEY / _COMMAND; set exactly one
+```
+
+See [Site Manager configuration](../apps/sitemanager/docs/configuration.md).
+
+The InnerSpace server reads InnerSpace with a console login, so it takes the host, username and password but no API key, and never reads `UNIFI_API_KEY`:
+
+```bash
+UNIFI_INNERSPACE_HOST=192.168.1.1
+UNIFI_INNERSPACE_USERNAME=innerspace-mcp
+UNIFI_INNERSPACE_PASSWORD_FILE=/absolute/path/to/innerspace-password  # or UNIFI_INNERSPACE_PASSWORD / _COMMAND
+```
+
+See [InnerSpace configuration](../apps/innerspace/docs/configuration.md).
 
 ### Worker and Relay
 
@@ -159,6 +203,13 @@ See [CLAUDE.md](../CLAUDE.md) for project development guidelines.
 
 ### Core Documentation (docs/)
 - [context-optimization-comparison.md](context-optimization-comparison.md) - Mode comparison
+- [credential-providers.md](credential-providers.md) - Credential indirection contract
+- [tls-verification.md](tls-verification.md) - Pinning or verifying the controller's certificate
+- [agent-install.md](agent-install.md) - Installing UniFi MCP with an agent, per client
+- [plugin-support.md](plugin-support.md) - Plugin support matrix
+- [plugin-upgrade.md](plugin-upgrade.md) - Plugin upgrade guide
+- [plugin-acceptance.md](plugin-acceptance.md) - Real-client plugin acceptance procedure
+- [support-bundles.md](support-bundles.md) - Sanitized support-bundle workflow and privacy contract
 - [tool-index.md](tool-index.md) - Tool index documentation
 - [sponsor/](sponsor/) - Sponsorship landing page
 

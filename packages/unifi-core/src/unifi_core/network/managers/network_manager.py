@@ -5,10 +5,24 @@ from aiounifi.models.api import ApiRequest, ApiRequestV2
 from aiounifi.models.wlan import Wlan
 
 from unifi_core.exceptions import UniFiNotFoundError
+from unifi_core.mac import normalize_mac_list
 from unifi_core.merge import deep_merge
 from unifi_core.network.managers.connection_manager import ConnectionManager
-from unifi_core.network.models.networks import DELETABLE_PURPOSES, UNSAFE_GUEST_PURPOSE_ERROR
+from unifi_core.network.models.networks import (
+    DELETABLE_PURPOSES,
+    GUEST_HOTSPOT_ZONE_ERROR,
+    GUEST_HOTSPOT_ZONE_UNVERIFIED_ERROR,
+    UNSAFE_GUEST_PURPOSE_ERROR,
+    is_hotspot_zone,
+    to_guest_create_wire,
+    validate_guest_create_fields,
+    validate_ipv6_dns_state,
+    validate_ipv6_subnet_state,
+    validate_wan_dns_state,
+)
+from unifi_core.network.models.vpn import is_vpn_network
 from unifi_core.network.models.wlans import apply_update_dependencies as apply_wlan_update_dependencies
+from unifi_core.request_paths import object_id
 from unifi_core.write_verification import WriteVerificationResult, failed_write, noop_write, verify_write
 
 logger = logging.getLogger("unifi-network-mcp")
@@ -20,6 +34,12 @@ CACHE_PREFIX_AP_GROUPS = "ap_groups"
 # Legacy configs omit default-true flags on persist: an absent 'enabled' key
 # on read-back means enabled, not that the write was dropped.
 _ABSENT_VALUE_DEFAULTS = {"enabled": True}
+
+_VPN_FIREWALL_ZONE_ERROR = (
+    "VPN networks can only use the built-in 'Vpn' zone. UniFi may persist a custom firewall_zone_id "
+    "on a VPN network without applying that zone to the tunnel interface, leaving its firewall policies ineffective. "
+    "Select the system-defined Vpn zone; no network mutation was attempted."
+)
 
 # Fields the controller never echoes back verbatim, so a re-read cannot confirm
 # them: write-only/redacted secrets, plus ap_group_mode, which the controller
@@ -75,12 +95,20 @@ class NetworkManager:
         """
         self._connection = connection_manager
 
-    async def get_networks(self) -> List[Dict[str, Any]]:
-        """Get list of networks (LAN/VLAN) for the current site."""
+    async def get_networks(self, *, force_refresh: bool = False) -> List[Dict[str, Any]]:
+        """Get the current site's networks, optionally bypassing the shared cache."""
+        if getattr(self._connection, "has_api_key", False) is True:
+            await self._connection.initialize()
+            if self._connection.integration_inventory_only:
+                # Public inventory reads are not cached by ConnectionManager, so
+                # they are already fresh when a session-authenticated route is
+                # unavailable.
+                return await self._connection.public_inventory("networks")
         cache_key = f"{CACHE_PREFIX_NETWORKS}_{self._connection.site}"
-        cached_data = self._connection.get_cached(cache_key)
-        if cached_data is not None:
-            return cached_data
+        if not force_refresh:
+            cached_data = self._connection.get_cached(cache_key)
+            if cached_data is not None:
+                return cached_data
 
         try:
             # Revert back to V1 API endpoint for listing networks
@@ -98,18 +126,12 @@ class NetworkManager:
             elif isinstance(response, list):  # aiounifi might return the list directly
                 networks_data = response
             else:
-                logger.error(
-                    "Unexpected response format from /rest/networkconf: %s. Response: %s", type(response), response
-                )
+                logger.error("Network list response had an unexpected type (%s)", type(response).__name__)
                 raise RuntimeError("Controller returned an invalid network list response")
 
             # Basic check to ensure we got a list of dicts
             if not isinstance(networks_data, list) or not all(isinstance(item, dict) for item in networks_data):
-                logger.error(
-                    "Unexpected data structure in network list: %s. Expected list of dicts. Data: %s",
-                    type(networks_data),
-                    networks_data,
-                )
+                logger.error("Network list entries had an unexpected type (%s)", type(networks_data).__name__)
                 raise RuntimeError("Controller returned malformed entries in the network list response")
 
             # Return the list of network dictionaries
@@ -118,21 +140,97 @@ class NetworkManager:
             self._connection._update_cache(cache_key, networks)
             return networks
         except Exception as e:
-            # Log original error for V1 endpoint failure
-            logger.error("Error getting networks via V1 /rest/networkconf: %s", e, exc_info=True)
+            logger.error("Network list retrieval failed (%s)", type(e).__name__)
             raise
 
-    async def get_network_details(self, network_id: str) -> Dict[str, Any]:
-        """Get detailed information for a specific network.
-
-        Raises:
-            UniFiNotFoundError: If the network does not exist.
-        """
-        networks = await self.get_networks()
+    async def get_network_details(
+        self,
+        network_id: str,
+        *,
+        force_refresh: bool = False,
+    ) -> Dict[str, Any]:
+        """Get one network, optionally bypassing the shared network cache."""
+        networks = await self.get_networks(force_refresh=force_refresh)
         network = next((n for n in networks if n.get("_id") == network_id), None)
         if network is None:
             raise UniFiNotFoundError("network", network_id)
         return network
+
+    async def _get_firewall_zone_record(self, zone_id: Any) -> Dict[str, Any]:
+        """Resolve a V2 firewall-zone ID using the full zone shape."""
+        candidate = str(zone_id or "").strip()
+        if not candidate:
+            raise UniFiNotFoundError("firewall_zone", str(zone_id or ""))
+
+        response = await self._connection.request(ApiRequestV2(method="get", path="/firewall/zone"))
+        if isinstance(response, list):
+            zones = response
+        elif isinstance(response, dict) and isinstance(response.get("data"), list):
+            zones = response["data"]
+        else:
+            raise RuntimeError("Controller returned an invalid firewall zone list response")
+
+        for zone in (item for item in zones if isinstance(item, dict)):
+            identifiers = {str(zone[key]) for key in ("_id", "id") if zone.get(key) is not None}
+            if candidate in identifiers:
+                return zone
+        raise UniFiNotFoundError("firewall_zone", candidate)
+
+    async def validate_firewall_zone_assignment(
+        self,
+        existing_network: Dict[str, Any],
+        update_data: Dict[str, Any],
+    ) -> None:
+        """Reject zone assignments the controller would not apply as requested.
+
+        VPN networks must use the built-in Vpn zone. ``purpose='guest'`` is
+        only accepted for a create (empty ``existing_network``) whose zone a
+        fresh lookup proves is the built-in Hotspot zone.
+        """
+        if update_data.get("purpose") == "guest":
+            if existing_network:
+                raise ValueError(UNSAFE_GUEST_PURPOSE_ERROR)
+            await self._validate_guest_create_zone(update_data)
+            return
+
+        zone_is_changing = "firewall_zone_id" in update_data
+        purpose_is_changing = "purpose" in update_data and update_data.get("purpose") != existing_network.get("purpose")
+        if not zone_is_changing and not purpose_is_changing:
+            return
+
+        effective_network = deep_merge(existing_network, update_data)
+        if not is_vpn_network(effective_network):
+            return
+
+        effective_zone_id = effective_network.get("firewall_zone_id")
+        if effective_zone_id is None:
+            # An omitted zone lets the controller apply its built-in default.
+            return
+
+        try:
+            zone = await self._get_firewall_zone_record(effective_zone_id)
+        except Exception as error:
+            logger.error(
+                "Failed to validate VPN firewall-zone assignment (%s)",
+                type(error).__name__,
+            )
+            raise ValueError(_VPN_FIREWALL_ZONE_ERROR) from None
+
+        is_builtin_vpn = zone.get("default_zone") is True and str(zone.get("name") or "").strip().casefold() == "vpn"
+        if not is_builtin_vpn:
+            raise ValueError(_VPN_FIREWALL_ZONE_ERROR)
+
+    async def _validate_guest_create_zone(self, network_data: Dict[str, Any]) -> None:
+        validate_guest_create_fields(network_data)
+        try:
+            zone = await self._get_firewall_zone_record(network_data["firewall_zone_id"])
+        except UniFiNotFoundError:
+            raise ValueError(GUEST_HOTSPOT_ZONE_ERROR) from None
+        except Exception as error:
+            logger.error("Failed to validate guest firewall-zone assignment (%s)", type(error).__name__)
+            raise ValueError(GUEST_HOTSPOT_ZONE_UNVERIFIED_ERROR) from None
+        if not is_hotspot_zone(zone):
+            raise ValueError(GUEST_HOTSPOT_ZONE_ERROR)
 
     async def create_network(self, network_data: Dict[str, Any]) -> WriteVerificationResult:
         """Create a network and verify its exact persisted field values."""
@@ -144,10 +242,19 @@ class NetworkManager:
                         f"Missing required field '{field}' for network creation",
                         operation="create",
                     )
-            if network_data.get("purpose") == "guest":
-                return failed_write(UNSAFE_GUEST_PURPOSE_ERROR, operation="create")
+            is_guest = network_data.get("purpose") == "guest"
+            try:
+                validate_wan_dns_state({}, network_data)
+                validate_ipv6_dns_state({}, network_data)
+                validate_ipv6_subnet_state({}, network_data)
+                if is_guest or "firewall_zone_id" in network_data:
+                    await self.validate_firewall_zone_assignment({}, network_data)
+            except ValueError as error:
+                return failed_write(str(error), operation="create")
 
-            api_request = ApiRequest(method="post", path="/rest/networkconf", data=network_data)
+            # Verification below still compares the caller's guest request.
+            wire_data = to_guest_create_wire(network_data) if is_guest else network_data
+            api_request = ApiRequest(method="post", path="/rest/networkconf", data=wire_data)
             response = await self._connection.request(api_request)
             logger.info("Create command sent for network '%s'", network_data.get("name"))
             self._connection._invalidate_cache(f"{CACHE_PREFIX_NETWORKS}_{self._connection.site}")
@@ -171,7 +278,13 @@ class NetworkManager:
                 )
 
             try:
-                refetched = await self.get_network_details(network_id)
+                # A guest create is only proven by the stored purpose and zone,
+                # so it must not be judged against cached inventory.
+                refetched = (
+                    await self.get_network_details(network_id, force_refresh=True)
+                    if is_guest
+                    else await self.get_network_details(network_id)
+                )
             except Exception as e:
                 logger.error("Created network %s could not be re-read: %s", network_id, e, exc_info=True)
                 return failed_write(
@@ -217,13 +330,22 @@ class NetworkManager:
             # 1. Existence check; raises UniFiNotFoundError on miss.
             existing_network = await self.get_network_details(network_id)
 
-            # 2. Merge updates into existing data (deep merge preserves nested sub-objects)
+            # 2. Validate cross-field state using stored values plus this partial update.
+            try:
+                validate_wan_dns_state(existing_network, update_data)
+                validate_ipv6_dns_state(existing_network, update_data)
+                validate_ipv6_subnet_state(existing_network, update_data)
+                await self.validate_firewall_zone_assignment(existing_network, update_data)
+            except ValueError as error:
+                return failed_write(str(error), operation="update", metadata={"network_id": network_id})
+
+            # 3. Merge updates into existing data (deep merge preserves nested sub-objects)
             merged_data = deep_merge(existing_network, update_data)
 
-            # 3. Send the full merged data
+            # 4. Send the full merged data
             api_request = ApiRequest(
                 method="put",
-                path=f"/rest/networkconf/{network_id}",
+                path=f"/rest/networkconf/{object_id(network_id, 'network')}",
                 data=merged_data,  # Send full object
             )
             await self._connection.request(api_request)
@@ -267,7 +389,7 @@ class NetworkManager:
                     f"Refusing to delete network {network_id}: purpose '{purpose}' is not a LAN/VLAN network. "
                     "Deleting WAN or VPN networkconf entries can sever gateway connectivity." + hint
                 )
-            api_request = ApiRequest(method="delete", path=f"/rest/networkconf/{network_id}")
+            api_request = ApiRequest(method="delete", path=f"/rest/networkconf/{object_id(network_id, 'network')}")
             await self._connection.request(api_request)
             logger.info("Delete command sent for network %s", network_id)
             self._connection._invalidate_cache(f"{CACHE_PREFIX_NETWORKS}_{self._connection.site}")
@@ -281,6 +403,10 @@ class NetworkManager:
 
     async def get_wlans(self) -> List[Wlan]:
         """Get list of wireless networks (WLANs) for the current site."""
+        if getattr(self._connection, "has_api_key", False) is True:
+            await self._connection.initialize()
+            if self._connection.integration_inventory_only:
+                return await self._connection.public_inventory("wlans")
         cache_key = f"{CACHE_PREFIX_WLANS}_{self._connection.site}"
         cached_data: Optional[List[Wlan]] = self._connection.get_cached(cache_key)
         if cached_data is not None:
@@ -305,6 +431,12 @@ class NetworkManager:
             UniFiNotFoundError: If the WLAN does not exist.
         """
         wlans = await self.get_wlans()
+        if getattr(self._connection, "integration_inventory_only", False) is True:
+            from unifi_core.exceptions import UniFiAuthError
+
+            raise UniFiAuthError(
+                "Full WLAN details and WLAN mutations require Network session authentication on this controller."
+            )
         wlan_obj: Optional[Wlan] = next(
             (w for w in wlans if isinstance(w.raw, dict) and w.raw.get("_id") == wlan_id),
             None,
@@ -403,7 +535,7 @@ class NetworkManager:
             # 4. Send the full merged data
             api_request = ApiRequest(
                 method="put",
-                path=f"/rest/wlanconf/{wlan_id}",
+                path=f"/rest/wlanconf/{object_id(wlan_id, 'WLAN')}",
                 data=merged_data,  # Send full object
             )
             await self._connection.request(api_request)
@@ -447,7 +579,7 @@ class NetworkManager:
         """
         try:
             await self.get_wlan_details(wlan_id)
-            api_request = ApiRequest(method="delete", path=f"/rest/wlanconf/{wlan_id}")
+            api_request = ApiRequest(method="delete", path=f"/rest/wlanconf/{object_id(wlan_id, 'WLAN')}")
             await self._connection.request(api_request)
             logger.info("Delete command sent for WLAN %s", wlan_id)
             self._connection._invalidate_cache(f"{CACHE_PREFIX_WLANS}_{self._connection.site}")
@@ -475,7 +607,9 @@ class NetworkManager:
             new_state = not wlan.get("enabled", False)
             update_payload = {"enabled": new_state}
 
-            api_request = ApiRequest(method="put", path=f"/rest/wlanconf/{wlan_id}", data=update_payload)
+            api_request = ApiRequest(
+                method="put", path=f"/rest/wlanconf/{object_id(wlan_id, 'WLAN')}", data=update_payload
+            )
             await self._connection.request(api_request)
             logger.info(
                 "Toggle command sent for WLAN %s (new state: %s)", wlan_id, "enabled" if new_state else "disabled"
@@ -537,6 +671,12 @@ class NetworkManager:
         Returns:
             The created AP group dictionary, or None on failure.
         """
+        # Normalized here rather than in each caller: the MCP tool and the
+        # apps/api dispatch both assemble this dict themselves, so the model's
+        # field validator never sees it.
+        if isinstance(group_data.get("device_macs"), list):
+            group_data = {**group_data, "device_macs": normalize_mac_list(group_data["device_macs"])}
+
         try:
             api_request = ApiRequestV2(method="post", path="/apgroups", data=group_data)
             response = await self._connection.request(api_request)
@@ -580,9 +720,17 @@ class NetworkManager:
             if not update_data:
                 return True
 
+            # Before the merge AND before _unpersisted_fields sees update_data:
+            # an uppercase restatement of an unchanged member list otherwise
+            # reads as a stuck field and reports a failed write that succeeded.
+            if isinstance(update_data.get("device_macs"), list):
+                update_data = {**update_data, "device_macs": normalize_mac_list(update_data["device_macs"])}
+
             merged_data = deep_merge(existing, update_data)
 
-            api_request = ApiRequestV2(method="put", path=f"/apgroups/{group_id}", data=merged_data)
+            api_request = ApiRequestV2(
+                method="put", path=f"/apgroups/{object_id(group_id, 'AP group')}", data=merged_data
+            )
             await self._connection.request(api_request)
 
             self._connection._invalidate_cache(CACHE_PREFIX_AP_GROUPS)
@@ -613,7 +761,7 @@ class NetworkManager:
             True on success, False on failure.
         """
         try:
-            api_request = ApiRequestV2(method="delete", path=f"/apgroups/{group_id}")
+            api_request = ApiRequestV2(method="delete", path=f"/apgroups/{object_id(group_id, 'AP group')}")
             await self._connection.request(api_request)
 
             self._connection._invalidate_cache(CACHE_PREFIX_AP_GROUPS)

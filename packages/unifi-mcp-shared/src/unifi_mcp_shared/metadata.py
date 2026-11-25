@@ -11,7 +11,7 @@ from mcp.types import Icon
 
 PROJECT_WEBSITE_URL = "https://github.com/sirkirby/unifi-mcp"
 _ICON_SIZES = (48, 96, 192)
-_ICON_FAMILIES = frozenset({"access", "network", "protect", "relay"})
+_ICON_FAMILIES = frozenset({"access", "drive", "innerspace", "network", "protect", "relay", "sitemanager"})
 
 _TITLE_WORDS = {
     "acl": "ACL",
@@ -19,21 +19,26 @@ _TITLE_WORDS = {
     "dns": "DNS",
     "dpi": "DPI",
     "fastmcp": "FastMCP",
+    "innerspace": "InnerSpace",
     "ip": "IP",
     "ips": "IPS",
+    "isp": "ISP",
     "mcp": "MCP",
+    "nfs": "NFS",
     "oon": "OON",
     "pdu": "PDU",
     "ptz": "PTZ",
     "qos": "QoS",
     "rf": "RF",
+    "sdwan": "SD-WAN",
+    "smb": "SMB",
     "snmp": "SNMP",
     "unifi": "UniFi",
     "vpn": "VPN",
     "wlan": "WLAN",
 }
 
-_TOOL_PREFIXES = ("unifi_", "protect_", "access_")
+_TOOL_PREFIXES = ("unifi_", "protect_", "access_", "sitemanager_", "drive_", "innerspace_")
 
 _ICON_CACHE: dict[str, tuple[Icon, ...]] = {}
 
@@ -84,8 +89,8 @@ def configure_mcp_server_metadata(
     website_url: str = PROJECT_WEBSITE_URL,
     icon_family: str | None = None,
 ) -> None:
-    """Attach app package metadata to FastMCP's underlying initialize response."""
-    mcp_server = getattr(server, "_mcp_server", None)
+    """Attach app package metadata to MCPServer's initialize/discover responses."""
+    mcp_server = getattr(server, "_lowlevel_server", None)
     if mcp_server is None:
         return
 

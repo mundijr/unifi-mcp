@@ -4,18 +4,25 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, Request, Response
+from aiounifi.errors import ServiceUnavailable
+from fastapi import Depends, FastAPI, Request, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.cors import CORSMiddleware
 from strawberry.fastapi import GraphQLRouter
 from strawberry.http import GraphQLHTTPResponse
 from strawberry.types import ExecutionResult
+from unifi_core.operation_gate import BUSY_RETRY_AFTER_SECONDS, ControllerBusyError, GateSettings
 
 from unifi_api._version import __version__ as _api_version
 from unifi_api.auth.cache import ArgonVerifyCache
@@ -33,7 +40,7 @@ from unifi_api.routes import admin_data as admin_data_routes
 from unifi_api.routes import audit as audit_routes
 from unifi_api.routes import catalog as catalog_routes
 from unifi_api.routes import controllers as controllers_routes
-from unifi_api.routes import health
+from unifi_api.routes import health, sitemanager_actions, sitemanager_connections
 from unifi_api.routes.admin import audit as admin_audit_routes
 from unifi_api.routes.admin import auth as admin_auth_routes
 from unifi_api.routes.admin import controllers as admin_controllers_routes
@@ -41,6 +48,7 @@ from unifi_api.routes.admin import dashboard as admin_dashboard_routes
 from unifi_api.routes.admin import keys as admin_keys_routes
 from unifi_api.routes.admin import logs as admin_logs_routes
 from unifi_api.routes.admin import settings as admin_settings_routes
+from unifi_api.routes.admin import sitemanager as admin_sitemanager_routes
 from unifi_api.routes.resources.access import (
     credentials as access_credentials_routes,
 )
@@ -68,6 +76,10 @@ from unifi_api.routes.resources.access import (
 from unifi_api.routes.resources.access import (
     visitors as access_visitors_routes,
 )
+from unifi_api.routes.resources.innerspace import devices as innerspace_devices_routes
+from unifi_api.routes.resources.innerspace import floor_plans as innerspace_floor_plans_routes
+from unifi_api.routes.resources.innerspace import project as innerspace_project_routes
+from unifi_api.routes.resources.innerspace import system as innerspace_system_routes
 from unifi_api.routes.resources.network import (
     acl as net_acl_routes,
 )
@@ -113,6 +125,7 @@ from unifi_api.routes.resources.network import (
 from unifi_api.routes.resources.network import (
     gateway_settings as net_gateway_settings_routes,
 )
+from unifi_api.routes.resources.network import incident_evidence as net_incident_evidence_routes
 from unifi_api.routes.resources.network import (
     legacy_firewall_rules as net_legacy_firewall_rules_routes,
 )
@@ -121,6 +134,13 @@ from unifi_api.routes.resources.network import (
 )
 from unifi_api.routes.resources.network import (
     lookup as net_lookup_routes,
+)
+from unifi_api.routes.resources.network import mdns as net_mdns_routes
+from unifi_api.routes.resources.network import (
+    mgmt as net_mgmt_routes,
+)
+from unifi_api.routes.resources.network import (
+    nat_rules as net_nat_rules_routes,
 )
 from unifi_api.routes.resources.network import (
     networks as net_networks_routes,
@@ -155,6 +175,9 @@ from unifi_api.routes.resources.network import (
 from unifi_api.routes.resources.network import (
     system as net_system_routes,
 )
+from unifi_api.routes.resources.network import teleport as net_teleport_routes
+from unifi_api.routes.resources.network import threat_management as net_threat_management_routes
+from unifi_api.routes.resources.network import threat_posture as net_threat_posture_routes
 from unifi_api.routes.resources.network import (
     traffic_flows as net_traffic_flows_routes,
 )
@@ -183,6 +206,9 @@ from unifi_api.routes.resources.protect import (
     events as protect_events_routes,
 )
 from unifi_api.routes.resources.protect import (
+    incident_evidence as protect_incident_evidence_routes,
+)
+from unifi_api.routes.resources.protect import (
     lights as protect_lights_routes,
 )
 from unifi_api.routes.resources.protect import (
@@ -200,6 +226,9 @@ from unifi_api.routes.resources.protect import (
 from unifi_api.routes.resources.protect import (
     system as protect_system_routes,
 )
+from unifi_api.routes.resources.sitemanager import inventory as sm_inventory
+from unifi_api.routes.resources.sitemanager import isp_metrics as sm_metrics
+from unifi_api.routes.resources.sitemanager import sdwan as sm_sdwan
 from unifi_api.routes.streams import (
     access as access_streams_routes,
 )
@@ -219,16 +248,49 @@ from unifi_api.routes.streams import (
     protect_per_camera as protect_per_camera_routes,
 )
 from unifi_api.serializers._registry import discover_serializers
+from unifi_api.services.audit import write_audit
 from unifi_api.services.audit_pruner import prune_audit
 from unifi_api.services.capability_cache import CapabilityCache
 from unifi_api.services.controllers import list_controllers
+from unifi_api.services.innerspace import InnerSpaceAPIError
 from unifi_api.services.log_reader import LogReader
 from unifi_api.services.managers import ManagerFactory
 from unifi_api.services.manifest import ManifestRegistry
+from unifi_api.services.operation_gate import configure_gate_settings, hold_controller_read_slots
 from unifi_api.services.settings import SettingsService
+from unifi_api.services.sitemanager_errors import SiteManagerAPIError
+from unifi_api.services.sitemanager_managers import SiteManagerFactory
 from unifi_api.services.streams import SubscriberPool
 
 _streams_log = logging.getLogger("unifi-api.streams")
+_access_log = logging.getLogger("unifi-api.access")
+_unavailable_log = logging.getLogger("unifi-api.controller")
+
+
+_PATH_PARAM = re.compile(r"{([^}:]+)(?::[^}]+)?}")
+
+
+def _route_template(request: Request) -> str | None:
+    """The matched route's path template, which names its parameters rather than their values.
+
+    An included router's route carries its path without the include prefix, and
+    include prefixes here are static, so the prefix is the request path minus the
+    route's rendered path. When that does not line up, the route's own template is
+    returned rather than anything from the request.
+    """
+    route = request.scope.get("route")
+    template = getattr(route, "path", None)
+    if not isinstance(template, str):
+        return None
+    params = request.scope.get("path_params") or {}
+    try:
+        rendered = _PATH_PARAM.sub(lambda m: str(params[m.group(1)]), template)
+    except KeyError:
+        return template
+    path = request.scope.get("path", "")
+    if rendered and path.endswith(rendered):
+        return path[: len(path) - len(rendered)] + template
+    return template
 
 
 class _UnifiGraphQLRouter(GraphQLRouter):
@@ -247,6 +309,35 @@ class _UnifiGraphQLRouter(GraphQLRouter):
         if result.extensions:
             data["extensions"] = result.extensions
         return data
+
+
+async def _request_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """FastAPI's 422 body without the rejected input it would otherwise echo.
+
+    Keeps each error's type, location and message, the parts that say what
+    to fix, and drops ``input``, ``ctx`` and ``url``.
+    """
+    if request.url.path.startswith(("/v1/sitemanager/", "/admin/sitemanager")):
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": {
+                    "kind": "invalid_sitemanager_request",
+                    "message": (
+                        "Invalid Site Manager connection fields or types."
+                        if request.url.path.startswith(("/v1/sitemanager/connection", "/admin/sitemanager"))
+                        else "Failed to validate Site Manager request: check fields and types."
+                    ),
+                }
+            },
+        )
+    detail = [{key: error[key] for key in ("type", "loc", "msg") if key in error} for error in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(detail)})
+
+
+# Console resource routes and GraphQL read controllers under a read slot of the
+# controller application's operation gate; see unifi_api.services.operation_gate.
+_CONTROLLER_READ_ROUTE = [Depends(hold_controller_read_slots)]
 
 
 def create_app(config: ApiConfig) -> FastAPI:
@@ -276,38 +367,14 @@ def create_app(config: ApiConfig) -> FastAPI:
             for product in [p for p in controller.product_kinds.split(",") if p]:
                 try:
                     async with sm() as session:
-                        mgr = await app.state.manager_factory.get_domain_manager(
+                        await app.state.manager_factory.get_domain_manager(
                             session,
                             controller.id,
                             product,
                             "event_manager",
                         )
-                    if hasattr(mgr, "start_listening"):
-                        # Background-launch: aiounifi's start_websocket awaits
-                        # its own message loop, so awaiting here blocks the
-                        # whole lifespan. The WS subscription is best-effort
-                        # warm-up for SSE consumers; failing it must not
-                        # delay HTTP readiness.
-                        async def _bg_start(c_id: str, p: str, m=mgr) -> None:
-                            try:
-                                await m.start_listening()
-                                _streams_log.info(
-                                    "[streams] start_listening ok for %s/%s",
-                                    c_id,
-                                    p,
-                                )
-                            except Exception:
-                                _streams_log.warning(
-                                    "[streams] start_listening failed for %s/%s",
-                                    c_id,
-                                    p,
-                                    exc_info=True,
-                                )
-
-                        asyncio.create_task(
-                            _bg_start(controller.id, product),
-                            name=f"start_listening:{controller.id}/{product}",
-                        )
+                    # The factory owns listener startup and shutdown, including
+                    # managers created later after credential rotation.
                 except Exception:
                     _streams_log.warning(
                         "[streams] start_listening setup failed for %s/%s",
@@ -373,22 +440,29 @@ def create_app(config: ApiConfig) -> FastAPI:
 
         app.state._audit_pruner_task = asyncio.create_task(_prune_loop())
 
-        yield
-        # Cancel background pruner task
-        task = getattr(app.state, "_audit_pruner_task", None)
-        if task is not None:
-            task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
+        try:
+            yield
+        finally:
+            # Cancel background pruner task
+            task = getattr(app.state, "_audit_pruner_task", None)
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
 
-        # Shutdown — drop manager caches first, then engine
-        factory = app.state.manager_factory
-        cached_ids = list({k[0] for k in factory._connection_cache.keys()})
-        for cid in cached_ids:
-            await factory.invalidate_controller(cid)
-        await app.state.engine.dispose()
+            # Shutdown — drop manager caches first, then engine
+            try:
+                factory = app.state.manager_factory
+                cached_ids = list({k[0] for k in factory._connection_cache.keys()})
+                for cid in cached_ids:
+                    await factory.invalidate_controller(cid)
+            finally:
+                try:
+                    await app.state.sitemanager_factory.close()
+                finally:
+                    await app.state.engine.dispose()
 
     app = FastAPI(
         title="unifi-api",
@@ -397,6 +471,72 @@ def create_app(config: ApiConfig) -> FastAPI:
         docs_url="/v1/docs",
         lifespan=lifespan,
     )
+    app.add_exception_handler(RequestValidationError, _request_validation_error)
+
+    @app.exception_handler(ControllerBusyError)
+    async def _controller_busy(request: Request, exc: ControllerBusyError):
+        """A read route found the controller busy: 503 with Retry-After, and an audit row.
+
+        Nothing was sent to the controller. The audit target is the route
+        template, which carries no MAC or other caller value.
+        """
+        route = request.scope.get("route")
+        target = getattr(route, "path", None) or "read route"
+        async with app.state.sessionmaker() as session:
+            await write_audit(
+                session,
+                key_id_prefix=getattr(request.state, "api_key_prefix", "(unknown)"),
+                controller=getattr(exc, "controller_id", None),
+                target=target,
+                outcome="error",
+                error_kind="controller_busy",
+            )
+            await session.commit()
+        return JSONResponse(
+            status_code=503,
+            content={"detail": {"kind": "controller_busy", "reason": exc.reason, "message": str(exc)}},
+            headers={"Retry-After": str(exc.retry_after)},
+        )
+
+    @app.exception_handler(ServiceUnavailable)
+    async def _controller_unavailable(request: Request, exc: ServiceUnavailable):
+        """The controller's application answered 503 (restarting or busy): a retryable 503.
+
+        The message names the route template and nothing else: the exception
+        text quotes the controller request URL and path.
+        """
+        route = request.scope.get("route")
+        target = getattr(route, "path", None) or "controller route"
+        _unavailable_log.warning("Controller application unavailable on %s %s", request.method, target)
+        return JSONResponse(
+            status_code=503,
+            content={
+                "detail": {
+                    "kind": "controller_unavailable",
+                    "message": f"Controller request failed ({request.method} {target}): "
+                    "the controller's application is unavailable. Retry shortly.",
+                }
+            },
+            headers={"Retry-After": str(BUSY_RETRY_AFTER_SECONDS)},
+        )
+
+    @app.exception_handler(SiteManagerAPIError)
+    async def _sitemanager_error(request: Request, exc: SiteManagerAPIError):
+        return JSONResponse(status_code=exc.status, content={"detail": {"kind": exc.kind, "message": exc.message}})
+
+    @app.exception_handler(InnerSpaceAPIError)
+    async def _innerspace_error(request: Request, exc: InnerSpaceAPIError):
+        headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after is not None else None
+        return JSONResponse(
+            status_code=exc.status, content={"detail": {"kind": exc.kind, "message": exc.message}}, headers=headers
+        )
+
+    @app.middleware("http")
+    async def _sitemanager_no_store(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith(("/v1/sitemanager/connection", "/admin/sitemanager")):
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
     # Auth doesn't use FastAPI's HTTPBearer dependency (the middleware reads
     # the header directly to keep the audit-on-failure path simple), so the
@@ -441,11 +581,24 @@ def create_app(config: ApiConfig) -> FastAPI:
     async def request_id_middleware(request: Request, call_next):
         rid = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:16]
         token = request_id_ctx.set(rid)
+        started = time.perf_counter()
+        status = 500
         try:
             response: Response = await call_next(request)
+            status = response.status_code
             response.headers["X-Request-ID"] = rid
             return response
         finally:
+            # The request line carries ids and cursors, so log the route template instead.
+            _access_log.info(
+                "request",
+                extra={
+                    "method": request.method,
+                    "route": _route_template(request),
+                    "status": status,
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+                },
+            )
             request_id_ctx.reset(token)
 
     # Wire DB
@@ -456,9 +609,19 @@ def create_app(config: ApiConfig) -> FastAPI:
     app.state.sessionmaker = get_sessionmaker(engine)
 
     cipher = ColumnCipher(derive_key(db_key))
+    app.state.sitemanager_factory = SiteManagerFactory(app.state.sessionmaker, cipher)
     app.state.cipher = cipher
-    app.state.manager_factory = ManagerFactory(app.state.sessionmaker, cipher)
     app.state.subscriber_pool = SubscriberPool()
+    configure_gate_settings(
+        GateSettings(
+            hold_budget_seconds=config.gate.write_hold_seconds,
+            direct_call_wait_seconds=config.gate.call_wait_seconds,
+            read_cap=config.gate.read_concurrency,
+        )
+    )
+    app.state.manager_factory = ManagerFactory(
+        app.state.sessionmaker, cipher, on_manager_discard=app.state.subscriber_pool.disconnect_manager
+    )
     app.state.argon_cache = ArgonVerifyCache()
     app.state.capability_cache = CapabilityCache()
     app.state.settings_service = SettingsService(app.state.sessionmaker)
@@ -488,6 +651,10 @@ def create_app(config: ApiConfig) -> FastAPI:
 
     app.include_router(health.router, prefix="/v1")
     app.include_router(controllers_routes.router, prefix="/v1")
+    app.include_router(sitemanager_connections.router, prefix="/v1")
+    for cloud_router in (sm_inventory, sm_metrics, sm_sdwan, sitemanager_actions):
+        app.include_router(cloud_router.router, prefix="/v1")
+    app.include_router(admin_sitemanager_routes.router)
     app.include_router(actions_routes.router, prefix="/v1")
     app.include_router(catalog_routes.router, prefix="/v1")
     app.include_router(audit_routes.router, prefix="/v1")
@@ -523,8 +690,15 @@ def create_app(config: ApiConfig) -> FastAPI:
         net_acl_routes,
         net_oon_routes,
         net_port_forwards_routes,
+        net_nat_rules_routes,
         net_vouchers_routes,
         net_snmp_routes,
+        net_mdns_routes,
+        net_teleport_routes,
+        net_mgmt_routes,
+        net_threat_management_routes,
+        net_threat_posture_routes,
+        net_incident_evidence_routes,
         # Cluster 6: stats / events / system. The network events router owns
         # the bare /events path for both products via a capability-aware
         # dispatcher; it must be included before protect_events_routes so the
@@ -533,10 +707,11 @@ def create_app(config: ApiConfig) -> FastAPI:
         net_events_routes,
         net_system_routes,
     ):
-        app.include_router(r.router, prefix="/v1")
+        app.include_router(r.router, prefix="/v1", dependencies=_CONTROLLER_READ_ROUTE)
     for r in (
         protect_cameras_routes,
         protect_events_routes,
+        protect_incident_evidence_routes,
         protect_recordings_routes,
         protect_lights_routes,
         protect_sensors_routes,
@@ -545,7 +720,7 @@ def create_app(config: ApiConfig) -> FastAPI:
         protect_recognition_routes,
         protect_system_routes,
     ):
-        app.include_router(r.router, prefix="/v1")
+        app.include_router(r.router, prefix="/v1", dependencies=_CONTROLLER_READ_ROUTE)
     for r in (
         access_doors_routes,
         access_users_routes,
@@ -557,7 +732,14 @@ def create_app(config: ApiConfig) -> FastAPI:
         access_events_routes,
         access_system_routes,
     ):
-        app.include_router(r.router, prefix="/v1")
+        app.include_router(r.router, prefix="/v1", dependencies=_CONTROLLER_READ_ROUTE)
+    for r in (
+        innerspace_system_routes,
+        innerspace_project_routes,
+        innerspace_floor_plans_routes,
+        innerspace_devices_routes,
+    ):
+        app.include_router(r.router, prefix="/v1", dependencies=_CONTROLLER_READ_ROUTE)
     for r in (
         net_streams_routes,
         protect_streams_routes,
@@ -612,6 +794,9 @@ def create_app(config: ApiConfig) -> FastAPI:
             cache=RequestCache(),
             sessionmaker=app.state.sessionmaker,
             manager_factory=app.state.manager_factory,
+            sitemanager_factory=app.state.sitemanager_factory,
+            manifest_registry=app.state.manifest_registry,
+            type_registry=app.state.type_registry,
             api_key_id=api_key_id,
             api_key_scopes=api_key_scopes,
             api_key_prefix=api_key_prefix,
@@ -623,6 +808,7 @@ def create_app(config: ApiConfig) -> FastAPI:
         context_getter=_graphql_context,
         graphql_ide="graphiql",
     )
-    app.include_router(graphql_app, prefix="/v1/graphql")
+    # GraphQL reads take controller read slots the same way as the resource routes.
+    app.include_router(graphql_app, prefix="/v1/graphql", dependencies=_CONTROLLER_READ_ROUTE)
 
     return app

@@ -24,9 +24,17 @@ from typing import Any
 
 import strawberry
 from strawberry.types import Info
+from unifi_core.incident_collection import (
+    DEFAULT_CALLS,
+    DEFAULT_ELAPSED_MS,
+    DEFAULT_EVENTS,
+    DEFAULT_WINDOW_SECONDS,
+)
+from unifi_core.mac import mac_equal
 
 from unifi_api.graphql.context import GraphQLContext
 from unifi_api.graphql.permissions import IsRead
+from unifi_api.graphql.types.incident_evidence import IncidentEvidence
 from unifi_api.graphql.types.network.acl import AclRule
 from unifi_api.graphql.types.network.ap_group import ApGroup
 from unifi_api.graphql.types.network.client import (
@@ -52,12 +60,15 @@ from unifi_api.graphql.types.network.dynamic_dns import DynamicDns
 from unifi_api.graphql.types.network.event import EventLog
 from unifi_api.graphql.types.network.firewall import (
     FirewallGroup,
+    FirewallPolicyOrder,
     FirewallPolicyOrdering,
     FirewallRule,
     FirewallZone,
     LegacyFirewallRule,
 )
 from unifi_api.graphql.types.network.gateway_settings import GatewaySettings
+from unifi_api.graphql.types.network.mdns import MdnsSettings
+from unifi_api.graphql.types.network.nat import NatRule
 from unifi_api.graphql.types.network.network import Network
 from unifi_api.graphql.types.network.oon import OonPolicy
 from unifi_api.graphql.types.network.port_forward import PortForward
@@ -83,6 +94,7 @@ from unifi_api.graphql.types.network.system import (
     AutoBackupSettings,
     Backup,
     EventTypes,
+    MgmtSettings,
     NetworkHealth,
     SiteSettings,
     SnmpSettings,
@@ -90,6 +102,9 @@ from unifi_api.graphql.types.network.system import (
     SystemInfo,
     TopClient,
 )
+from unifi_api.graphql.types.network.teleport import TeleportSettings
+from unifi_api.graphql.types.network.threat_management import ThreatManagementSettings
+from unifi_api.graphql.types.network.threat_posture import ThreatPosture
 from unifi_api.graphql.types.network.traffic_flow import (
     TrafficFlow,
     TrafficFlowPage,
@@ -98,6 +113,14 @@ from unifi_api.graphql.types.network.traffic_flow import (
 from unifi_api.graphql.types.network.voucher import Voucher
 from unifi_api.graphql.types.network.vpn import VpnClient, VpnServer
 from unifi_api.graphql.types.network.wlan import Wlan
+from unifi_api.services.controllers import get_controller
+from unifi_api.services.incident_evidence import (
+    collect_network_evidence,
+    network_request,
+    network_site,
+    presentation,
+    require_product,
+)
 
 # ---------------------------------------------------------------------------
 # Fetch helpers — each goes through ctx.cache.get_or_fetch so concurrent
@@ -694,6 +717,29 @@ async def _fetch_firewall_policy_ordering(
     return await ctx.cache.get_or_fetch(key, _do)
 
 
+async def _fetch_firewall_policy_order(
+    ctx: GraphQLContext,
+    controller: str,
+    site: str,
+    source_zone_id: str,
+    destination_zone_id: str,
+) -> dict:
+    key = f"network/firewall-policy-order/{controller}/{site}/{source_zone_id}/{destination_zone_id}"
+
+    async def _do() -> dict:
+        async with ctx.sessionmaker() as session:
+            mgr = await ctx.manager_factory.get_domain_manager(
+                session,
+                controller,
+                "network",
+                "firewall_manager",
+                site=site,
+            )
+            return dict(await mgr.get_firewall_policy_order_v2(source_zone_id, destination_zone_id))
+
+    return await ctx.cache.get_or_fetch(key, _do)
+
+
 async def _fetch_qos_rules(
     ctx: GraphQLContext,
     controller: str,
@@ -849,6 +895,22 @@ async def _fetch_port_forwards(
                 site=site,
             )
             return list(await mgr.get_port_forwards())
+
+    return await ctx.cache.get_or_fetch(key, _do)
+
+
+async def _fetch_nat_rules(ctx: GraphQLContext, controller: str, site: str) -> list:
+    key = f"network/nat-rules/{controller}/{site}"
+
+    async def _do() -> list:
+        try:
+            async with ctx.sessionmaker() as session:
+                mgr = await ctx.manager_factory.get_domain_manager(
+                    session, controller, "network", "nat_manager", site=site
+                )
+                return list(await mgr.list_nat_rules())
+        except Exception as exc:
+            raise RuntimeError(f"Failed to list NAT rules ({type(exc).__name__}).") from None
 
     return await ctx.cache.get_or_fetch(key, _do)
 
@@ -1170,7 +1232,7 @@ async def _fetch_event_types(
             )
             import inspect as _inspect
 
-            result = mgr.get_event_type_prefixes()
+            result = mgr.get_event_types()
             if _inspect.isawaitable(result):
                 result = await result
             return result
@@ -1231,6 +1293,54 @@ async def _fetch_snmp_settings(
         key,
         "get_settings",
         "snmp",
+    )
+
+
+async def _fetch_mdns_settings(ctx: GraphQLContext, controller: str, site: str) -> Any:
+    key = f"network/mdns-settings/{controller}/{site}"
+    return await _system_mgr_fetch(ctx, controller, site, key, "get_mdns_settings")
+
+
+async def _fetch_teleport_settings(ctx: GraphQLContext, controller: str, site: str) -> Any:
+    key = f"network/teleport-settings/{controller}/{site}"
+
+    async def _do() -> Any:
+        async with ctx.sessionmaker() as session:
+            mgr = await ctx.manager_factory.get_domain_manager(
+                session,
+                controller,
+                "network",
+                "vpn_manager",
+                site=site,
+            )
+            return await mgr.get_teleport_settings()
+
+    return await ctx.cache.get_or_fetch(key, _do)
+
+
+async def _fetch_threat_management_settings(ctx: GraphQLContext, controller: str, site: str) -> Any:
+    key = f"network/threat-management-settings/{controller}/{site}"
+    return await _system_mgr_fetch(ctx, controller, site, key, "get_threat_management_settings")
+
+
+async def _fetch_threat_posture(ctx: GraphQLContext, controller: str, site: str, period: str) -> Any:
+    key = f"network/threat-posture/{controller}/{site}/{period}"
+    return await _system_mgr_fetch(ctx, controller, site, key, "get_threat_posture", period)
+
+
+async def _fetch_mgmt_settings(
+    ctx: GraphQLContext,
+    controller: str,
+    site: str,
+) -> Any:
+    key = f"network/mgmt-settings/{controller}/{site}"
+    return await _system_mgr_fetch(
+        ctx,
+        controller,
+        site,
+        key,
+        "get_settings",
+        "mgmt",
     )
 
 
@@ -1629,6 +1739,12 @@ class PortForwardPage:
     next_cursor: str | None
 
 
+@strawberry.type(description="Paginated page of V2 NAT rules.")
+class NatRulePage:
+    items: list[NatRule]
+    next_cursor: str | None
+
+
 @strawberry.type(description="Paginated page of event-log entries.")
 class EventLogPage:
     items: list[EventLog]
@@ -1731,7 +1847,7 @@ def _device_key(d: Any) -> tuple:
 def _network_key(n: Any) -> tuple:
     raw = _raw(n)
     if isinstance(raw, dict):
-        nid = raw.get("_id") or raw.get("id")
+        nid = raw.get("_id") or raw.get("id") or raw.get("integration_id")
         name = raw.get("name")
     else:
         nid = getattr(raw, "_id", None) or getattr(raw, "id", None)
@@ -1753,7 +1869,7 @@ def _blocked_key(c: Any) -> tuple:
 def _id_key(obj: Any) -> tuple:
     raw = _raw(obj)
     if isinstance(raw, dict):
-        oid = raw.get("_id") or raw.get("id")
+        oid = raw.get("_id") or raw.get("id") or raw.get("integration_id")
     else:
         oid = getattr(raw, "_id", None) or getattr(raw, "id", None)
     return (0, str(oid or ""))
@@ -1928,7 +2044,7 @@ class NetworkQuery:
         for c in raw:
             r = _raw(c)
             c_mac = r.get("mac") if isinstance(r, dict) else getattr(r, "mac", None)
-            if c_mac == mac:
+            if mac_equal(c_mac, mac):
                 inst = Client.from_manager_output(c)
                 inst._controller_id = controller
                 inst._site = site
@@ -2009,7 +2125,7 @@ class NetworkQuery:
         )
         items = []
         for d in page:
-            inst = Device.from_manager_output(d)
+            inst = Device.from_manager_output(d, redact_sensitive=ctx.redact_sensitive_fields)
             inst._controller_id = controller
             inst._site = site
             items.append(inst)
@@ -2034,8 +2150,8 @@ class NetworkQuery:
         for d in raw:
             r = _raw(d)
             d_mac = r.get("mac") if isinstance(r, dict) else getattr(r, "mac", None)
-            if d_mac == mac:
-                inst = Device.from_manager_output(d)
+            if mac_equal(d_mac, mac):
+                inst = Device.from_manager_output(d, redact_sensitive=ctx.redact_sensitive_fields)
                 inst._controller_id = controller
                 inst._site = site
                 return inst
@@ -2815,6 +2931,27 @@ class NetworkQuery:
         )
         return FirewallPolicyOrdering.from_manager_output(raw)
 
+    @strawberry.field(
+        permission_classes=[IsRead],
+        description=(
+            "Get the order of the user-defined firewall policies for a source/destination zone pair "
+            "through the V2 API. Requires Network session credentials. "
+            "These IDs are scoped to the V2 firewall policy tool family — do not pass them to the "
+            "Integration API ordering queries or actions."
+        ),
+    )
+    async def firewall_policy_order(
+        self,
+        info: Info,
+        controller: strawberry.ID,
+        source_zone_id: str,
+        destination_zone_id: str,
+        site: str = "default",
+    ) -> FirewallPolicyOrder:
+        ctx: GraphQLContext = info.context
+        raw = await _fetch_firewall_policy_order(ctx, controller, site, source_zone_id, destination_zone_id)
+        return FirewallPolicyOrder.from_manager_output(raw)
+
     # ---- QoS domain ------------------------------------------------------
 
     @strawberry.field(
@@ -3091,6 +3228,64 @@ class NetworkQuery:
                 return OonPolicy.from_manager_output(p)
         return None
 
+    # ---- NAT rules (V2 controller ID family) -----------------------------
+
+    @strawberry.field(
+        permission_classes=[IsRead],
+        description=(
+            "List V2 NAT rules in descending controller ID order. "
+            "These IDs are scoped to the V2 NAT tool family — "
+            "do not pass them to port-forward or Integration API tools."
+        ),
+    )
+    async def nat_rules(
+        self,
+        info: Info,
+        controller: strawberry.ID,
+        site: str = "default",
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> NatRulePage:
+        ctx: GraphQLContext = info.context
+        raw = await _fetch_nat_rules(ctx, controller, site)
+
+        from unifi_api.services.pagination import paginate
+
+        page, next_cursor = paginate(list(raw), limit=limit, cursor=_decode_cursor(cursor), key_fn=_id_key)
+        try:
+            return NatRulePage(
+                items=[
+                    NatRule.from_manager_output(rule, redact_sensitive=ctx.redact_sensitive_fields) for rule in page
+                ],
+                next_cursor=next_cursor.encode() if next_cursor else None,
+            )
+        except Exception as exc:
+            raise RuntimeError(f"Failed to project NAT rule list ({type(exc).__name__}).") from None
+
+    @strawberry.field(
+        permission_classes=[IsRead],
+        description=("Get a V2 NAT rule by its NAT-family ID; do not use port-forward or Integration API IDs."),
+    )
+    async def nat_rule(
+        self,
+        info: Info,
+        controller: strawberry.ID,
+        id: strawberry.ID,
+        site: str = "default",
+    ) -> NatRule | None:
+        ctx: GraphQLContext = info.context
+        if not str(id).strip():
+            return None
+        raw = await _fetch_nat_rules(ctx, controller, site)
+        for rule in raw:
+            obj = _raw(rule)
+            if (obj.get("_id") or obj.get("id")) == id:
+                try:
+                    return NatRule.from_manager_output(rule, redact_sensitive=ctx.redact_sensitive_fields)
+                except Exception as exc:
+                    raise RuntimeError(f"Failed to project NAT rule ({type(exc).__name__}).") from None
+        return None
+
     # ---- Port forward domain --------------------------------------------
 
     @strawberry.field(
@@ -3255,7 +3450,7 @@ class NetworkQuery:
 
     @strawberry.field(
         permission_classes=[IsRead],
-        description="DPI stats catalog (applications + categories).",
+        description="DPI restriction rules (applications) and groups (categories); not traffic.",
     )
     async def dpi_stats(
         self,
@@ -3468,6 +3663,143 @@ class NetworkQuery:
 
     @strawberry.field(
         permission_classes=[IsRead],
+        description="Get site-wide mDNS service settings and read-only network scope.",
+    )
+    async def mdns_settings(
+        self,
+        info: Info,
+        controller: strawberry.ID,
+        site: str = "default",
+    ) -> MdnsSettings | None:
+        ctx: GraphQLContext = info.context
+        raw = await _fetch_mdns_settings(ctx, controller, site)
+        if raw is None:
+            return None
+        return MdnsSettings.from_manager_output(raw, redact_sensitive=ctx.redact_sensitive_fields)
+
+    @strawberry.field(
+        permission_classes=[IsRead],
+        description="Get Teleport VPN settings: enabled state and client address range (subnet_cidr).",
+    )
+    async def teleport_settings(
+        self,
+        info: Info,
+        controller: strawberry.ID,
+        site: str = "default",
+    ) -> TeleportSettings | None:
+        ctx: GraphQLContext = info.context
+        raw = await _fetch_teleport_settings(ctx, controller, site)
+        if raw is None:
+            return None
+        return TeleportSettings.from_manager_output(raw, redact_sensitive=ctx.redact_sensitive_fields)
+
+    @strawberry.field(
+        permission_classes=[IsRead],
+        description="Get site-wide threat management (IDS/IPS) and traffic identification settings.",
+    )
+    async def threat_management_settings(
+        self,
+        info: Info,
+        controller: strawberry.ID,
+        site: str = "default",
+    ) -> ThreatManagementSettings | None:
+        ctx: GraphQLContext = info.context
+        raw = await _fetch_threat_management_settings(ctx, controller, site)
+        if raw is None:
+            return None
+        return ThreatManagementSettings.from_manager_output(raw, redact_sensitive=ctx.redact_sensitive_fields)
+
+    @strawberry.field(
+        permission_classes=[IsRead],
+        description="Get CyberSecure threat posture for HOUR, DAY, WEEK, or MONTH using a Network session.",
+    )
+    async def threat_posture(
+        self,
+        info: Info,
+        controller: strawberry.ID,
+        site: str = "default",
+        period: str = "DAY",
+    ) -> ThreatPosture | None:
+        ctx: GraphQLContext = info.context
+        raw = await _fetch_threat_posture(ctx, controller, site, period)
+        if raw is None:
+            return None
+        return ThreatPosture.from_manager_output(raw, redact_sensitive=ctx.redact_sensitive_fields)
+
+    @strawberry.field(
+        permission_classes=[IsRead],
+        description=(
+            "Collect bounded, read-only Network event evidence for one incident window as a "
+            "unifi-incident-evidence-view (coverage plus bounded record citations), or with detail full the "
+            "whole unifi-incident-evidence document. Stops at the first spent budget and says so; check "
+            "coverage_complete before treating an empty result as an all-clear. Not cached."
+        ),
+    )
+    async def incident_evidence(
+        self,
+        info: Info,
+        controller: strawberry.ID,
+        start: str,
+        end: str,
+        site: str = "default",
+        device_macs: list[str] | None = None,
+        location_id: str | None = None,
+        max_window_seconds: int = DEFAULT_WINDOW_SECONDS,
+        max_events: int = DEFAULT_EVENTS,
+        max_calls: int = DEFAULT_CALLS,
+        max_elapsed_ms: int = DEFAULT_ELAPSED_MS,
+        mappings: strawberry.scalars.JSON | None = None,  # type: ignore[name-defined]
+        detail: str = "view",
+        max_records_returned: int | None = None,
+        resume_after: str | None = None,
+    ) -> IncidentEvidence:
+        ctx: GraphQLContext = info.context
+        # Validated before any controller I/O: invalid input never acquires a manager.
+        network_site(site)
+        incident = network_request(
+            start=start,
+            end=end,
+            device_macs=device_macs,
+            location_id=location_id,
+            max_window_seconds=max_window_seconds,
+            max_events=max_events,
+            max_calls=max_calls,
+            max_elapsed_ms=max_elapsed_ms,
+            mappings=mappings,
+        )
+        view = presentation(detail=detail, max_records_returned=max_records_returned, resume_after=resume_after)
+        async with ctx.sessionmaker() as session:
+            # From the database only, before collecting: NOT_FOUND, then CAPABILITY_MISMATCH (REST: 404, 409).
+            require_product(await get_controller(session, controller), "network")
+
+            async def acquire() -> Any:
+                return await ctx.manager_factory.get_event_reader(session, controller, "network", site=site)
+
+            try:
+                # Acquisition happens inside the first bounded read; its failures are source failures.
+                evidence = await collect_network_evidence(acquire, incident, site=site)
+            except Exception as exc:
+                raise RuntimeError(f"Failed to collect incident evidence ({type(exc).__name__})") from None
+        return IncidentEvidence.from_manager_output(evidence, presentation=view)
+
+    @strawberry.field(
+        permission_classes=[IsRead],
+        description="Get device management (mgmt) settings: device SSH, debug tools, automatic upgrades.",
+    )
+    async def mgmt_settings(
+        self,
+        info: Info,
+        controller: strawberry.ID,
+        site: str = "default",
+    ) -> MgmtSettings | None:
+        ctx: GraphQLContext = info.context
+        raw = await _fetch_mgmt_settings(ctx, controller, site)
+        if raw is None:
+            return None
+        return MgmtSettings.from_manager_output(raw)
+
+    @strawberry.field(
+        permission_classes=[IsRead],
         description="Get gateway (USG) security / NAT / connection-tracking settings.",
     )
     async def gateway_settings(
@@ -3484,7 +3816,9 @@ class NetworkQuery:
 
     @strawberry.field(
         permission_classes=[IsRead],
-        description="Get the controller's event-type prefix catalog.",
+        description=(
+            "Get exact event keys sampled from the controller's 1,000 most recent events within the last 7 days."
+        ),
     )
     async def event_types(
         self,

@@ -7,7 +7,7 @@ Mirrors the Strawberry types in
   Mutable fields per FIREWALL_POLICY_V2_CREATE_SCHEMA.
 - ``FirewallGroup`` — create/delete for firewall address/port groups.
   Mutable fields: name, group_type, members.
-- ``FirewallZone``  — read-only zone shape (no mutable fields).
+- ``FirewallZone``  — zone shape with a mutable display name.
 - ``LegacyFirewallRule`` — read-only pre-zone-based rule shape. The legacy
   engine uses different field names, lowercase actions, and flat
   source/destination fields, so it cannot share ``FirewallRule``.
@@ -30,7 +30,10 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+
+from unifi_core.mac import canonical_mac, looks_like_mac, normalize_mac
+from unifi_core.merge import deep_merge
 
 # ---------------------------------------------------------------------------
 # FirewallRule pydantic model
@@ -56,6 +59,10 @@ class FirewallRule(BaseModel):
     name: Optional[str] = Field(
         default=None,
         description="Policy name",
+    )
+    description: Optional[str] = Field(
+        default=None,
+        description="Free-text policy description; an empty string clears it on update",
     )
     action: Optional[str] = Field(
         default=None,
@@ -137,10 +144,14 @@ READ_ONLY_FIELDS: frozenset[str] = frozenset(
     if (field.json_schema_extra or {}).get("mutable", True) is False
 )
 
+# What normalize_policy_update accepts: every mutable field except index, which
+# has its own refusal pointing at the ordering tools.
+_POLICY_UPDATE_FIELDS: frozenset[str] = MUTABLE_FIELDS - {"index"}
+
 _LEGACY_V1_FIREWALL_FIELDS = frozenset({"ruleset", "rule_index", "src_address", "dst_address", "src_port", "dst_port"})
 _LEGACY_V1_ACTIONS = frozenset({"accept", "drop", "reject"})
 _LEGACY_MIGRATION_ERROR = (
-    "Legacy V1 firewall fields are no longer supported (#210). "
+    "Legacy V1 firewall fields are no longer supported. "
     "Use V2 zone-based fields: action (ALLOW/BLOCK/REJECT), source "
     "(zone_id + matching_target), destination (zone_id + matching_target). "
     "See unifi_list_firewall_policies for examples of valid V2 shape."
@@ -187,28 +198,30 @@ FIREWALLGROUP_READ_ONLY_FIELDS: frozenset[str] = frozenset(
     if (field.json_schema_extra or {}).get("mutable", True) is False
 )
 
+FIREWALLGROUP_TYPES: frozenset[str] = frozenset({"address-group", "ipv6-address-group", "port-group"})
+FIREWALLGROUP_UPDATE_FIELDS: frozenset[str] = frozenset({"name", "members"})
+
 
 # ---------------------------------------------------------------------------
-# FirewallZone pydantic model (read-only)
+# FirewallZone pydantic model
 # ---------------------------------------------------------------------------
 
 
 class FirewallZone(BaseModel):
-    """Canonical firewall zone model (read-only)."""
+    """Canonical firewall zone model (mutable name only)."""
 
     id: Optional[str] = Field(
         default=None,
-        description="Zone UUID",
+        description="V2 controller firewall-zone ObjectID (not an Integration API UUID)",
         json_schema_extra={"mutable": False},
     )
     name: Optional[str] = Field(
         default=None,
         description="Zone display name",
-        json_schema_extra={"mutable": False},
     )
     networks: Optional[List[Any]] = Field(
         default=None,
-        description="Network IDs assigned to this zone",
+        description="Network IDs assigned to this zone (managed via network firewall_zone_id)",
         json_schema_extra={"mutable": False},
     )
     default_policy: Optional[str] = Field(
@@ -218,9 +231,11 @@ class FirewallZone(BaseModel):
     )
 
 
-FIREWALLZONE_MUTABLE_FIELDS: frozenset[str] = frozenset()
+FIREWALLZONE_MUTABLE_FIELDS: frozenset[str] = frozenset({"name"})
 
-FIREWALLZONE_READ_ONLY_FIELDS: frozenset[str] = frozenset(FirewallZone.model_fields.keys())
+FIREWALLZONE_READ_ONLY_FIELDS: frozenset[str] = frozenset(
+    name for name in FirewallZone.model_fields.keys() if name not in FIREWALLZONE_MUTABLE_FIELDS
+)
 
 
 # ---------------------------------------------------------------------------
@@ -475,6 +490,7 @@ def from_controller(raw: Any) -> FirewallRule:
     return FirewallRule(
         id=raw_dict.get("_id") or raw_dict.get("id"),
         name=raw_dict.get("name"),
+        description=raw_dict.get("description"),
         action=raw_dict.get("action"),
         enabled=enabled,
         predefined=predefined,
@@ -514,6 +530,394 @@ def to_controller_update(fields: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v for k, v in fields.items() if k in MUTABLE_FIELDS and v is not None}
 
 
+def validate_policy_port_targeting(fields: Dict[str, Any]) -> None:
+    """Reject malformed V2 create-policy ports before preview or controller I/O.
+
+    Endpoints remain opaque controller dictionaries. Validate the confirmed
+    SPECIFIC port contract without changing other targeting modes or values.
+    """
+    for direction in ("source", "destination"):
+        endpoint = fields.get(direction)
+        if not isinstance(endpoint, dict):
+            continue
+        if "ports" in endpoint:
+            raise ValueError(
+                "%s.ports is not a valid field; the controller expects %s.port as a single "
+                "string (e.g. '445'), not a plural 'ports' array." % (direction, direction)
+            )
+        port = endpoint.get("port")
+        if endpoint.get("port_matching_type") == "SPECIFIC" and not (isinstance(port, str) and port.strip()):
+            raise ValueError("%s.port must be a non-empty string when port_matching_type is 'SPECIFIC'." % direction)
+
+
+# ---------------------------------------------------------------------------
+# Selector activation
+# ---------------------------------------------------------------------------
+# The controller stores a targeting selector only under the enum value that
+# activates it; under any other value it accepts the field and silently ignores
+# it. (selector key, activating enum key, activating value): the selectors that are
+# validated, and refused when left behind under another value.
+
+SELECTOR_ACTIVATORS: tuple[tuple[str, str, str], ...] = (
+    ("client_macs", "matching_target", "CLIENT"),
+    ("port", "port_matching_type", "SPECIFIC"),
+    ("port_group_id", "port_matching_type", "OBJECT"),
+)
+
+# Every selector the controller ignores outside its activating values, as
+# selector -> ((enum key, activating value), ...): active only while every pair
+# matches. The address selectors follow the same contract as the three above, but
+# only the three are refused when left behind: stored policies routinely carry a
+# stale ips or network_ids, a create or update that includes one is accepted today,
+# and refusing it would break those writes. retire_stale_selectors removes a stale
+# one when an update moves its activator instead.
+SELECTOR_ACTIVATION: Dict[str, tuple[tuple[str, str], ...]] = {
+    **{selector: ((key, value),) for selector, key, value in SELECTOR_ACTIVATORS},
+    "ips": (("matching_target", "IP"), ("matching_target_type", "SPECIFIC")),
+    "ip_group_id": (("matching_target", "IP"), ("matching_target_type", "OBJECT")),
+    "network_ids": (("matching_target", "NETWORK"),),
+}
+
+# Inversion flags that only mean something under one matching_target. Retired to
+# False, like match_opposite_ports, so a later switch back cannot silently invert.
+_TARGET_INVERSION_FLAGS: Dict[str, str] = {
+    "match_opposite_ips": "IP",
+    "match_opposite_networks": "NETWORK",
+}
+
+# The only endpoint keys retire_stale_selectors may set to None, and therefore the
+# only keys a None inside an endpoint is allowed to remove. Any other None is the
+# caller's own and must reach the controller, which rejects it loudly.
+RETIRABLE_SELECTORS: frozenset[str] = frozenset(SELECTOR_ACTIVATION)
+_REFUSED_WHEN_LEFT_BEHIND: frozenset[str] = frozenset(selector for selector, _, _ in SELECTOR_ACTIVATORS)
+
+# The endpoint keys that make a caller responsible for a selector's error. An error
+# the stored policy already had is not an update's fault, unless the update wrote one
+# of these keys - then the result is the caller's whatever it was before.
+_SELECTOR_OWNER_KEYS: Dict[str, frozenset[str]] = {
+    "matching_target": frozenset({"matching_target", "matching_target_type", "ips", "ip_group_id", "network_ids"}),
+    "client_macs": frozenset({"client_macs", "matching_target"}),
+    "port": frozenset({"port", "ports", "port_matching_type"}),
+    "port_group_id": frozenset({"port_group_id", "port_matching_type"}),
+    "match_opposite_ports": frozenset({"match_opposite_ports", "port_matching_type"}),
+}
+
+# The enum values this project has observed. A value outside its set is a controller
+# target this project has not seen (App, Web, Region, ...): validation passes it
+# through, and the list view keeps showing whatever the controller stored beside it
+# rather than hiding a selector it may well be enforcing.
+_KNOWN_ACTIVATOR_VALUES: Dict[str, frozenset[str]] = {
+    "matching_target": frozenset({"ANY", "IP", "NETWORK", "CLIENT"}),
+    "matching_target_type": frozenset({"SPECIFIC", "OBJECT"}),
+    "port_matching_type": frozenset({"ANY", "SPECIFIC", "OBJECT"}),
+}
+
+
+def activator_is_known(activator_key: str, value: Any) -> bool:
+    """Whether an endpoint's enum value is one this project recognises."""
+    return isinstance(value, str) and value.strip().upper() in _KNOWN_ACTIVATOR_VALUES.get(activator_key, frozenset())
+
+
+def _activator_matches(value: Any, activator_value: str) -> bool:
+    """Whether an endpoint's enum value activates its selector.
+
+    Case- and space-insensitive: the MCP tool normalizes endpoint enums before
+    validating, the API create translator does not, and a check that only knew
+    the upper-case spelling gave the two surfaces opposite verdicts on the same
+    policy.
+    """
+    return isinstance(value, str) and value.strip().upper() == activator_value
+
+
+def _client_macs_error(direction: str, value: Any) -> str | None:
+    """Reject a client_macs value, naming the position rather than the address.
+
+    The message reaches tool logs and the API audit row, and a MAC address is
+    one of the values this project never writes to either.
+    """
+    if not isinstance(value, list) or not value:
+        return "%s.client_macs must be a non-empty array of MAC addresses when matching_target is 'CLIENT'." % direction
+    for index, mac in enumerate(value):
+        if not looks_like_mac(mac):
+            return "%s.client_macs[%d] is not a MAC address; expected the AA:BB:CC:DD:EE:FF form." % (direction, index)
+    return None
+
+
+def _port_group_error(direction: str, value: Any) -> str | None:
+    if not value:
+        return "%s.port_group_id is required when port_matching_type is 'OBJECT'." % direction
+    return None
+
+
+# ``port`` under SPECIFIC is deliberately absent: its shape is
+# :func:`validate_policy_port_targeting`'s contract, and this table only decides
+# which selector belongs under which enum.
+_SELECTOR_VALIDATORS = {
+    "client_macs": _client_macs_error,
+    "port_group_id": _port_group_error,
+}
+
+
+def zone_target_error(direction: str, ep: Any) -> str | None:
+    """The completeness rule for one endpoint's ``matching_target``.
+
+    IP and NETWORK each need a ``matching_target_type`` and the selector that goes
+    with it; the controller stores an incomplete one and matches nothing, so a BLOCK
+    policy silently stops blocking. Unknown targets pass through, like everywhere
+    else in this module. A non-dict endpoint is :func:`validate_policy_selectors`'
+    to report, so it is ignored here rather than reported twice.
+    """
+    if not isinstance(ep, dict):
+        return None
+    target = ep.get("matching_target")
+    if target in ("IP", "NETWORK") and not ep.get("matching_target_type"):
+        expected = "'SPECIFIC' or 'OBJECT'" if target == "IP" else "'OBJECT'"
+        return "%s.matching_target_type is required when matching_target is '%s'. Use %s." % (
+            direction,
+            target,
+            expected,
+        )
+    if target == "IP":
+        target_type = ep.get("matching_target_type")
+        if target_type == "OBJECT" and not ep.get("ip_group_id"):
+            return "%s.ip_group_id is required when matching_target is 'IP' with matching_target_type 'OBJECT'." % (
+                direction
+            )
+        if target_type != "OBJECT" and not ep.get("ips"):
+            return "%s.ips array is required when matching_target is 'IP'." % direction
+    if target == "NETWORK" and not ep.get("network_ids"):
+        return "%s.network_ids array is required when matching_target is 'NETWORK'." % direction
+    return None
+
+
+def validate_zone_targeting(fields: Dict[str, Any]) -> str | None:
+    """The first ``matching_target`` completeness error across both endpoints.
+
+    Lived in the Network tool, where only ``unifi_create_firewall_policy`` called it,
+    so an update and an API create could both write a target with nothing to match.
+    Same messages and same order; the tool keeps its own name as a delegate.
+    """
+    for direction in ("source", "destination"):
+        if error := zone_target_error(direction, fields.get(direction)):
+            return error
+    return None
+
+
+def _selector_activator_errors(
+    direction: str, ep: Dict[str, Any], *, require_both_present: bool = False
+) -> List[tuple[str, str]]:
+    """``(selector key, message)`` for every selector-vs-activating-enum problem.
+
+    With ``require_both_present`` the check is limited to pairs the dict itself
+    carries, which is what a partial update can be judged on without the stored
+    policy.
+    """
+    activated: List[tuple[str, str]] = []
+    leftover: List[tuple[str, str]] = []
+    for selector, activator_key, activator_value in SELECTOR_ACTIVATORS:
+        if require_both_present and (activator_key not in ep or selector not in ep):
+            continue
+        value = ep.get(selector)
+        if _activator_matches(ep.get(activator_key), activator_value):
+            validator = _SELECTOR_VALIDATORS.get(selector)
+            error = validator(direction, value) if validator else None
+            if error:
+                activated.append((selector, error))
+        elif value:
+            # Directional on purpose. "port_matching_type must be 'OBJECT'" told a caller
+            # who had just chosen SPECIFIC to undo that choice, when the thing to remove
+            # was the port_group_id left behind. The enum's value is quoted only when it
+            # is one this project knows, so no caller string reaches a log or audit row.
+            current = ep.get(activator_key)
+            shown = (
+                "'%s'" % str(current).strip().upper()
+                if activator_is_known(activator_key, current)
+                else ("unset" if current is None else "an unrecognised value")
+            )
+            leftover.append(
+                (
+                    selector,
+                    "%s.%s is ignored while %s.%s is %s. Remove it, or set %s.%s to '%s'."
+                    % (direction, selector, direction, activator_key, shown, direction, activator_key, activator_value),
+                )
+            )
+    if _activator_matches(ep.get("port_matching_type"), "ANY") and ep.get("match_opposite_ports"):
+        leftover.append(
+            (
+                "match_opposite_ports",
+                "%s.match_opposite_ports must be false when port_matching_type is 'ANY'." % direction,
+            )
+        )
+    # What the chosen enum is missing comes first. Told "port_matching_type must be
+    # 'SPECIFIC'" when they asked for OBJECT, a caller undoes the change they meant.
+    return activated + leftover
+
+
+def _endpoint_selector_errors(direction: str, ep: Any) -> List[tuple[str, str]]:
+    """Selector problems on one source/destination value, in check order."""
+    if ep is None:
+        return []
+    if not isinstance(ep, dict):
+        return [("", "%s must be an object with zone_id and matching_target." % direction)]
+    return _selector_activator_errors(direction, ep)
+
+
+def validate_policy_selectors(fields: Dict[str, Any]) -> None:
+    """Reject targeting selectors the controller would store and then ignore.
+
+    Complements :func:`validate_policy_port_targeting` (the SPECIFIC ``port``
+    shape) and the Network tool's zone/IP/NETWORK requirements: this function
+    owns CLIENT targeting, the ``OBJECT`` port-group mode, and the rule that a
+    selector only travels with the enum value that activates it. Unknown
+    ``matching_target`` / ``port_matching_type`` values pass through so newer
+    controller targets (App, Web, Region, ...) keep working.
+    """
+    for direction in ("source", "destination"):
+        errors = _endpoint_selector_errors(direction, fields.get(direction))
+        if errors:
+            raise ValueError(errors[0][1])
+
+
+def _activation_ruled_out(selector: str, endpoint: Dict[str, Any]) -> bool:
+    """Whether ``endpoint``'s enums leave ``selector`` inactive.
+
+    A selector the leftover rule refuses is ruled out by any other value, so that
+    retiring it is never narrower than refusing it. The others are ruled out only
+    by a value this project knows: an unrecognised or missing enum may be a form
+    that still reads the selector, and dropping it there would lose data the
+    controller could be enforcing.
+    """
+    strict = selector in _REFUSED_WHEN_LEFT_BEHIND
+    for key, activating in SELECTOR_ACTIVATION[selector]:
+        value = endpoint.get(key)
+        if _activator_matches(value, activating):
+            continue
+        if strict or activator_is_known(key, value):
+            return True
+    return False
+
+
+def retire_stale_selectors(stored: Any, update: Any) -> Any:
+    """Mark selectors a partial endpoint update deactivates for removal.
+
+    A partial update that moves ``port_matching_type``, ``matching_target`` or
+    ``matching_target_type`` away from the values that activate a stored
+    selector (see :data:`SELECTOR_ACTIVATION`) would otherwise deep-merge into a
+    document carrying a selector the controller ignores, and that comes back
+    into force if the enum is ever switched back. The returned copy of
+    ``update`` sets each such selector to ``None``; the manager drops ``None``
+    keys inside an endpoint before the PUT. A target's inversion flag is set to
+    ``False`` the same way. Only an activation change the update makes itself
+    retires anything, and selectors the update sets itself are left alone.
+    """
+    if not isinstance(stored, dict) or not isinstance(update, dict):
+        return update
+    retired = dict(update)
+    merged = {**stored, **update}
+    if (
+        _activator_matches(update.get("port_matching_type"), "ANY")
+        and "match_opposite_ports" not in update
+        and stored.get("match_opposite_ports")
+    ):
+        retired["match_opposite_ports"] = False
+    target = update.get("matching_target")
+    for flag, activating in _TARGET_INVERSION_FLAGS.items():
+        if (
+            flag not in update
+            and stored.get(flag)
+            and activator_is_known("matching_target", target)
+            and not _activator_matches(target, activating)
+        ):
+            retired[flag] = False
+    for selector, activators in SELECTOR_ACTIVATION.items():
+        if selector in update or stored.get(selector) is None:
+            continue
+        if not any(key in update for key, _ in activators):
+            continue
+        if _activation_ruled_out(selector, merged):
+            retired[selector] = None
+    return retired
+
+
+def _merged_endpoint_errors(direction: str, ep: Any) -> List[tuple[str, str]]:
+    """``(selector key, message)`` for every targeting error this layer can see."""
+    errors = _endpoint_selector_errors(direction, ep)
+    if isinstance(ep, dict):
+        if zone_error := zone_target_error(direction, ep):
+            errors.append(("matching_target", zone_error))
+        try:
+            validate_policy_port_targeting({direction: ep})
+        except ValueError as exc:
+            errors.append(("port", str(exc)))
+    return errors
+
+
+def policy_update_targeting_error(current: Dict[str, Any], updates: Dict[str, Any]) -> str | None:
+    """Return the first targeting error a partial update would introduce.
+
+    The manager deep-merges ``source``/``destination`` with the stored policy,
+    so each updated side is validated as merged. Sides the update does not
+    touch are left alone, and errors the stored side already has (state this
+    project did not author) are not held against an update that leaves them
+    in place. A stale address selector (``ips``, ``ip_group_id``,
+    ``network_ids``) is retired rather than refused, so it never reaches this
+    check as an error of its own.
+    """
+    for side in ("source", "destination"):
+        if side not in updates:
+            continue
+        stored = current.get(side)
+        stored = stored if isinstance(stored, dict) else {}
+        update = updates[side]
+        merged = deep_merge(stored, update) if isinstance(update, dict) else update
+        touched = set(update) if isinstance(update, dict) else set()
+        preexisting = {key for key, _ in _merged_endpoint_errors(side, stored)}
+        for key, message in _merged_endpoint_errors(side, merged):
+            # Suppression is per selector, not per message: two updates to the same
+            # bad selector produce the same words, and comparing the words would let
+            # a caller write a new invalid value into an already-invalid selector.
+            if key in preexisting and not (touched & _SELECTOR_OWNER_KEYS.get(key, frozenset({key}))):
+                continue
+            return message
+    return None
+
+
+def _selector_contradiction_error(direction: str, ep: Any) -> str | None:
+    """Reject a selector paired with a non-activating enum inside one update dict.
+
+    This needs no stored state, so it runs at the normalization boundary and
+    protects previews on surfaces that cannot read the controller first.
+    """
+    if not isinstance(ep, dict):
+        return None
+    errors = _selector_activator_errors(direction, ep, require_both_present=True)
+    return errors[0][1] if errors else None
+
+
+def prepare_policy_update(current: Dict[str, Any], updates: Dict[str, Any]) -> Dict[str, Any]:
+    """Finish a normalized partial update against the stored policy document.
+
+    This is the shared MCP/API step that needs controller state: it retires the
+    selectors an activation change deactivates (:func:`retire_stale_selectors`)
+    and validates each updated side as the controller will store it
+    (:func:`policy_update_targeting_error`). Raises ``ValueError`` on the first
+    targeting error; the manager calls it before building the PUT body and the
+    MCP wrapper calls it for the preview.
+    """
+    # Upper-case the endpoint enums first: activation is compared case-insensitively
+    # but validate_policy_port_targeting compares against the controller's spelling,
+    # so a lower-case "specific" would look active to one check and inert to the other
+    # and write a SPECIFIC endpoint with no port. create_firewall_policy normalizes for
+    # the same reason.
+    prepared = normalize_policy_endpoint_enums(updates)
+    for side in ("source", "destination"):
+        if side in prepared:
+            prepared[side] = retire_stale_selectors(current.get(side), prepared[side])
+    if error := policy_update_targeting_error(current, prepared):
+        raise ValueError(error)
+    return prepared
+
+
 def legacy_policy_error(fields: Dict[str, Any]) -> str | None:
     """Return the actionable V1-to-V2 migration error when legacy input is detected."""
     if _LEGACY_V1_FIREWALL_FIELDS & set(fields):
@@ -524,6 +928,34 @@ def legacy_policy_error(fields: Dict[str, Any]) -> str | None:
     return None
 
 
+_ENDPOINT_ENUM_KEYS = ("matching_target", "matching_target_type", "port_matching_type")
+
+
+def _normalize_endpoint_enums(endpoint: Any) -> Any:
+    """Upper-case the enum-valued keys inside a source/destination endpoint dict."""
+    if not isinstance(endpoint, dict):
+        return endpoint
+    return {
+        k: (v.strip().upper() if k in _ENDPOINT_ENUM_KEYS and isinstance(v, str) else v) for k, v in endpoint.items()
+    }
+
+
+def normalize_policy_endpoint_enums(fields: Dict[str, Any]) -> Dict[str, Any]:
+    """Upper-case the source/destination enum values and nothing else.
+
+    The narrow half of :func:`normalize_policy_enums`, for the create paths that
+    must not also validate and rewrite the top-level fields. The controller stores
+    these enums upper-case; a validator comparing against the upper-case spelling
+    on one surface and not the other is how two surfaces reach opposite verdicts
+    on the same policy.
+    """
+    normalized = dict(fields)
+    for side in ("source", "destination"):
+        if side in normalized:
+            normalized[side] = _normalize_endpoint_enums(normalized[side])
+    return normalized
+
+
 def normalize_policy_enums(fields: Dict[str, Any]) -> Dict[str, Any]:
     """Upper-case the controller's V2 firewall enum values."""
     normalized = dict(fields)
@@ -531,7 +963,9 @@ def normalize_policy_enums(fields: Dict[str, Any]) -> Dict[str, Any]:
     if isinstance(action, str):
         upper_action = action.upper()
         if upper_action not in {"ALLOW", "BLOCK", "REJECT"}:
-            raise ValueError(f"Invalid action '{action}'.")
+            # No echo of the submitted value: this message reaches the API audit row,
+            # which scrubs secret-keyed values only.
+            raise ValueError("Invalid action; must be one of ALLOW, BLOCK, REJECT.")
         normalized["action"] = upper_action
     for key in ("ip_version", "connection_state_type"):
         if isinstance(normalized.get(key), str):
@@ -539,21 +973,69 @@ def normalize_policy_enums(fields: Dict[str, Any]) -> Dict[str, Any]:
     states = normalized.get("connection_states")
     if isinstance(states, list):
         normalized["connection_states"] = [state.upper() if isinstance(state, str) else state for state in states]
-    return normalized
+    return normalize_policy_endpoint_enums(normalized)
+
+
+def _normalize_endpoint_macs(endpoint: Any) -> Any:
+    """Lowercase the ``client_macs`` inside a source/destination endpoint dict.
+
+    ``source`` and ``destination`` are opaque ``Dict[str, Any]`` on the model,
+    so nothing else inspects what they carry - but on a CLIENT matching_target
+    they hold a MAC list that must round-trip against what the controller
+    reports.
+    """
+    if not isinstance(endpoint, dict) or "client_macs" not in endpoint:
+        return endpoint
+    macs = endpoint["client_macs"]
+    if not isinstance(macs, list):
+        return endpoint
+    # The controller reports colon-separated pairs and validation accepts the dashed
+    # and bare-hex spellings too, so send the canonical form rather than whichever
+    # one the caller happened to type.
+    return {**endpoint, "client_macs": [canonical_mac(mac) or normalize_mac(mac) or mac for mac in macs]}
 
 
 def normalize_policy_update(fields: Dict[str, Any]) -> Dict[str, Any]:
     """Validate and normalize a public V2 firewall-policy partial update.
 
     This is the shared mutation boundary for MCP and API callers. It rejects
-    retired V1 fields, normalizes the controller's upper-case enums, and drops
-    unknown/read-only fields through :func:`to_controller_update`.
+    ``index`` (ordering is a separate tool family), rejects retired V1 fields,
+    refuses read-only and unknown top-level fields by name, normalizes the
+    controller's upper-case enums, and rejects a selector paired with a
+    non-activating enum in the same update. ``None`` values are dropped; an
+    empty string is kept so a caller can clear a text field such as
+    ``description``. Checks that need the stored policy run in
+    :func:`prepare_policy_update`.
     """
+    if "index" in fields:
+        # The V2 policy endpoint accepts index and silently ignores it, so the
+        # caller would get a partly applied update. Ordering is its own tool family.
+        raise ValueError(
+            "index cannot be changed with unifi_update_firewall_policy; the controller "
+            "ignores it on this endpoint. Use unifi_reorder_firewall_policies to change policy order."
+        )
     if error := legacy_policy_error(fields):
         raise ValueError(error)
+    # Refuse, never drop: a dropped field let the tool report success for a change
+    # that was never sent. Only top-level keys are checked; source/destination stay
+    # opaque so newer controller targets inside them still pass through.
+    read_only = sorted(set(fields) & READ_ONLY_FIELDS)
+    if read_only:
+        raise ValueError("Firewall policy field(s) are read-only and cannot be updated: %s" % ", ".join(read_only))
+    unknown = sorted(set(fields) - MUTABLE_FIELDS)
+    if unknown:
+        raise ValueError(
+            "Unknown firewall policy field(s): %s. Updatable fields: %s."
+            % (", ".join(unknown), ", ".join(sorted(_POLICY_UPDATE_FIELDS)))
+        )
     normalized = normalize_policy_enums(fields)
 
     payload = to_controller_update(normalized)
+    for side in ("source", "destination"):
+        if side in payload:
+            if error := _selector_contradiction_error(side, payload[side]):
+                raise ValueError(error)
+            payload[side] = _normalize_endpoint_macs(payload[side])
     if not payload:
         raise ValueError("Update data is effectively empty or invalid.")
     return payload
@@ -588,22 +1070,110 @@ def to_group_create(model: FirewallGroup) -> Dict[str, Any]:
     return payload
 
 
+def validate_group_create(fields: Dict[str, Any]) -> Dict[str, Any]:
+    """Validate a public firewall-group create payload and return controller fields."""
+    if not isinstance(fields, dict):
+        raise ValueError("Firewall group data must be an object.")
+
+    unknown = sorted(set(fields) - FIREWALLGROUP_MUTABLE_FIELDS)
+    if unknown:
+        raise ValueError(f"Unknown or read-only firewall group field(s): {', '.join(unknown)}")
+
+    missing = [field for field in ("name", "group_type", "members") if field not in fields]
+    if missing:
+        raise ValueError(f"Missing required firewall group field(s): {', '.join(missing)}")
+
+    try:
+        model = FirewallGroup(**fields)
+    except ValidationError as error:
+        raise ValueError(f"Invalid firewall group data: {error.errors()[0]['msg']}") from None
+
+    if not model.name or not model.name.strip():
+        raise ValueError("Firewall group 'name' must not be empty.")
+    if model.group_type not in FIREWALLGROUP_TYPES:
+        allowed = ", ".join(sorted(FIREWALLGROUP_TYPES))
+        raise ValueError(f"Firewall group 'group_type' must be one of: {allowed}.")
+    return to_group_create(model)
+
+
+def validate_group_update(fields: Dict[str, Any]) -> Dict[str, Any]:
+    """Validate a public partial firewall-group update and return controller fields."""
+    if not isinstance(fields, dict):
+        raise ValueError("Firewall group update_data must be an object.")
+    if "group_type" in fields:
+        raise ValueError("Firewall group 'group_type' cannot be changed after creation.")
+
+    unknown = sorted(set(fields) - FIREWALLGROUP_UPDATE_FIELDS)
+    if unknown:
+        raise ValueError(f"Unknown or read-only firewall group update field(s): {', '.join(unknown)}")
+    if not fields:
+        raise ValueError("No firewall group fields provided for update.")
+
+    try:
+        model = FirewallGroup(**fields)
+    except ValidationError as error:
+        raise ValueError(f"Invalid firewall group update data: {error.errors()[0]['msg']}") from None
+
+    if "name" in fields and (not model.name or not model.name.strip()):
+        raise ValueError("Firewall group 'name' must not be empty.")
+
+    payload: Dict[str, Any] = {}
+    if "name" in fields:
+        payload["name"] = model.name
+    if "members" in fields:
+        payload["group_members"] = model.members
+    return payload
+
+
 # ---------------------------------------------------------------------------
 # FirewallZone factory helper
 # ---------------------------------------------------------------------------
 
 
+def _zone_networks(raw: Any) -> Optional[List[Any]]:
+    """A zone's network IDs, or ``None`` when the record has no membership list."""
+    for key in ("networks", "network_ids"):
+        value = _get(raw, key)
+        if isinstance(value, list):
+            return list(value)
+    return None
+
+
 def firewall_zone_from_controller(raw: Any) -> FirewallZone:
-    """Build a FirewallZone from a controller API response dict."""
-    networks = _get(raw, "networks") or _get(raw, "network_ids") or []
-    if not isinstance(networks, list):
-        networks = []
+    """Build a FirewallZone from a controller API response dict.
+
+    ``networks`` is left unset when the record carries no membership list, so
+    an unknown membership is omitted rather than reported as an empty zone.
+    """
+    networks = _zone_networks(raw)
     return FirewallZone(
         id=_get(raw, "_id") or _get(raw, "id"),
         name=_get(raw, "name"),
-        networks=list(networks),
+        networks=networks,
         default_policy=_get(raw, "default_policy") or _get(raw, "default_action"),
     )
+
+
+def to_zone_create(model: FirewallZone) -> Dict[str, Any]:
+    """Produce an integration-API create payload for a firewall zone.
+
+    The integration API rejects a missing/``null`` ``networkIds``, so a new
+    zone is always created with an empty membership; networks join via the
+    network-level ``firewall_zone_id`` field instead.
+    """
+    return {
+        "name": model.name,
+        "networkIds": [],
+    }
+
+
+def to_zone_update(fields: Dict[str, Any]) -> Dict[str, Any]:
+    """Filter a partial dict to the mutable firewall-zone keys only.
+
+    ``name`` is the only writable field; ``None`` values and unrecognised keys
+    are dropped.
+    """
+    return {k: v for k, v in fields.items() if k in FIREWALLZONE_MUTABLE_FIELDS and v is not None}
 
 
 def _str_list(value: Any) -> List[str]:

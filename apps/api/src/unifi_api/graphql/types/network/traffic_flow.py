@@ -45,6 +45,7 @@ class TrafficFlowEndpoint:
     name: str | None
     mac: str | None
     ip: str | None
+    port: int | None
     network_name: str | None
     zone_name: str | None
     domains: list[str]
@@ -55,6 +56,7 @@ class TrafficFlowEndpoint:
             name=_get(obj, "name"),
             mac=_get(obj, "mac"),
             ip=_get(obj, "ip"),
+            port=_get(obj, "port"),
             network_name=_get(obj, "network_name"),
             zone_name=_get(obj, "zone_name"),
             domains=_get(obj, "domains", default=[]),
@@ -168,8 +170,18 @@ class TrafficFlowTopDestination:
 
 @strawberry.type(description="An application in a traffic-flow Top-Talkers ranking (by bytes).")
 class TrafficFlowTopApplication:
-    application_id: int | None
-    category_id: int | None
+    application_id: int | None = strawberry.field(
+        description=(
+            "Low V2 traffic-flow application ID. Scoped to the V2 traffic-flow tool family; "
+            "do not pass it to Integration API DPI tools."
+        )
+    )
+    category_id: int | None = strawberry.field(
+        description=(
+            "V2 traffic-flow category ID used for one-way name annotation. Scoped to the V2 "
+            "traffic-flow tool family; do not pass it to Integration API DPI tools."
+        )
+    )
     bytes: int | None
     application_name: str | None
     category_name: str | None

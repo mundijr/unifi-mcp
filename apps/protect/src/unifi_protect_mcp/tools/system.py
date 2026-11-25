@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
         "Returns NVR model, firmware version, uptime, storage usage, and connected device counts. "
         "Use for basic 'is the NVR healthy?' checks and capacity overview."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def protect_get_system_info() -> Dict[str, Any]:
     """Get Protect NVR system information."""
@@ -50,7 +50,7 @@ async def protect_get_system_info() -> Dict[str, Any]:
         "Returns NVR health summary including CPU load and temperature, memory usage, "
         "and storage utilization. Use to diagnose performance issues or storage pressure."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def protect_get_health() -> Dict[str, Any]:
     """Get Protect NVR health metrics."""
@@ -70,7 +70,7 @@ async def protect_get_health() -> Dict[str, Any]:
         "Lists all connected Protect viewers (e.g., UP-Viewer, Viewport) with their "
         "connection state, firmware version, and assigned liveview."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def protect_list_viewers() -> Dict[str, Any]:
     """List connected Protect viewers."""
@@ -89,11 +89,12 @@ async def protect_list_viewers() -> Dict[str, Any]:
 
 @server.tool(
     name="protect_update_viewer",
+    auth="both",
     description=(
         "Updates a UniFi Protect viewer name or liveview assignment. Get viewer_id values from "
         "protect_list_viewers and liveview_id values from protect_list_liveviews. These IDs are scoped "
         "to the Protect viewer/liveview tool family - do not pass them to camera, sensor, or chime tools. "
-        "Requires a Protect public API key configured on the server via UNIFI_PROTECT_API_KEY or UNIFI_API_KEY. "
+        "Requires a Protect public API key: UNIFI_PROTECT_API_KEY (or UNIFI_API_KEY on the UNIFI_HOST console). "
         "Requires confirm=True to apply. Pass only the fields you want to change - current values are "
         "automatically preserved. Supported keys: name, liveview_id, clear_liveview. Set clear_liveview=True "
         "to remove the current liveview assignment."
@@ -149,7 +150,7 @@ async def protect_update_viewer(
         "(cameras, lights, sensors, viewers, chimes, bridges, doorlocks). "
         "Use to check whether any device needs a firmware update."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def protect_get_firmware_status() -> Dict[str, Any]:
     """Get firmware status for NVR and devices."""

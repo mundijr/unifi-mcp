@@ -3,13 +3,16 @@ name: myco:monorepo-release-pipeline
 description: >-
   Covers the full release pipeline for the unifi-mcp monorepo: determining release scope by
   analyzing changed packages, scoping hatch-vcs version tag globs per Python package to prevent
-  sibling-tag contamination, pushing tags in strict dependency order (unifi-core → unifi-mcp-shared
-  → app servers → relay → worker when needed), configuring scripts/generate_release_notes.py
-  path scoping per package, wiring per-package publish workflows for OIDC trusted publishing,
+  sibling-tag contamination, batching independent release tags while preserving real dependency
+  edges, releasing plugins (independent versions, client update paths, writebacks), configuring
+  scripts/generate_release_notes.py path scoping per package, wiring per-package publish workflows
+  for OIDC trusted publishing,
   coordinating cross-package version bumps in pyproject.toml, understanding app vs. library
   versioning and writeback behavior, validating releases post-tag, and verifying shared package
   architecture constraints (DI-only rule, scope gate, relay sync) before releasing shared packages.
-  Apply when cutting any release, bumping unifi-core, or debugging a versioning failure.
+  The single authoritative procedure for releasing anything in this repo, plugins included.
+  Apply when cutting any release, changing shipped plugin files, bumping unifi-core, or
+  debugging a versioning failure.
   CRITICAL: All PRs require pin-alignment CI gate before merge (automated, cannot be skipped).
 managed_by: myco
 user-invocable: true
@@ -18,10 +21,10 @@ allowed-tools: Read, Edit, Write, Bash, Grep, Glob
 
 # Monorepo Release Pipeline
 
-The unifi-mcp repo ships seven independently versioned Python packages plus the
+The unifi-mcp repo ships eight independently versioned Python packages plus the
 Node/TypeScript worker app: `unifi-core`
 and `unifi-mcp-shared` live under `packages/`; `unifi-network-mcp`, `unifi-protect-mcp`,
-`unifi-access-mcp`, and `unifi-api-server` live under `apps/`; `unifi-mcp-relay` lives under `packages/`
+`unifi-access-mcp`, `unifi-sitemanager-mcp`, `unifi-innerspace-mcp`, and `unifi-api-server` live under `apps/`; `unifi-mcp-relay` lives under `packages/`
 alongside core and shared; `unifi-mcp-worker` lives under `apps/worker/` and publishes to npm.
 Each has its own package identity, tag namespace, publish workflow, and release-notes scope. Getting the release sequence wrong leaves downstream
 packages referencing non-existent PyPI versions or produces contaminated release notes
@@ -30,9 +33,10 @@ that bleed across package boundaries.
 ## Prerequisites
 
 - All feature PRs for the release are merged to `main`.
-- **All PRs targeting main must pass the pin-alignment CI gate (automated blocker).** This gate
-  runs on every PR and blocks stale transitive dependency pins that would cause fresh
-  installs to fail. See Procedure D, Step 0 for details.
+- **PRs that change any package's `pyproject.toml` or `src/` must pass the pin-alignment CI gate
+  (automated blocker).** The gate builds the workspace wheels and installs them the way a user
+  would, so a downstream floor that cannot work on PyPI fails before release. See Procedure D,
+  Step 0 for exactly what it covers and what it cannot see.
 - Working tree is clean: `git status` shows nothing staged or modified.
 - Remote is current: `git fetch origin && git log origin/main..HEAD` shows nothing.
 - PyPI credentials are **not** stored locally — publishing is handled entirely by
@@ -48,6 +52,8 @@ that bleed across package boundaries.
 | `unifi-mcp-network` | `apps/network/` | `unifi-network-mcp` | `network/v*` |
 | `unifi-mcp-protect` | `apps/protect/` | `unifi-protect-mcp` | `protect/v*` |
 | `unifi-mcp-access` | `apps/access/` | `unifi-access-mcp` | `access/v*` |
+| `unifi-sitemanager-mcp` | `apps/sitemanager/` | `unifi-sitemanager-mcp` | `sitemanager/v*` |
+| `unifi-innerspace-mcp` | `apps/innerspace/` | `unifi-innerspace-mcp` | `innerspace/v*` |
 | `unifi-api-server` | `apps/api/` | `unifi-api-server` | `api/v*` |
 | `unifi-mcp-relay` | `packages/unifi-mcp-relay/` | `unifi-mcp-relay` | `relay/v*` |
 | `unifi-mcp-worker` | `apps/worker/` | `unifi-mcp-worker` (npm, unscoped) | `worker/v*` |
@@ -94,11 +100,11 @@ can lag or overstate changes.
 
 | What changed | Tags required |
 |---|---|
-| `packages/unifi-mcp-shared/` only | `shared/v*` → then `network/v*`, `protect/v*`, `access/v*`, `relay/v*` |
-| `packages/unifi-core/` only | `core/v*` → then `shared/v*` → then all downstream packages, including `api/v*` |
+| `packages/unifi-mcp-shared/` only | Always `shared/v*`; add affected downstream tags under the selectivity framework, then use Procedure F for batch boundaries |
+| `packages/unifi-core/` only | Scope includes `core/v*` and affected downstream packages, including `api/v*`; Procedure F decides batch boundaries |
 | One app only (e.g., `apps/protect/`) | `protect/v*` only |
-| Multiple apps | One tag per changed app, in dependency order |
-| Plugin-only changes (manifest/config updates) | Patch release for cache invalidation (e.g., `network/v0.14.13` → `network/v0.14.14`) |
+| Multiple apps | One tag per changed app; put independent tags in the same release batch |
+| Plugin-only changes (any shipped file) | Independent plugin manifest bump; no package tag (Procedure E) |
 | Worker (`apps/worker/`) | `worker/v*` |
 
 **Negative corollary (skip-unchanged rule):** Do NOT tag a package simply because an upstream dependency was bumped, if the package's own code did not change AND its existing `pyproject.toml` bounds already accommodate the new upstream version. Check the declared version range in `pyproject.toml` first — if the new upstream version already satisfies the existing bounds and the app code is unchanged, no new tag is required.
@@ -109,17 +115,21 @@ can lag or overstate changes.
 
 **Standard (recommended):** Tag all packages with code changes PLUS all downstream dependents to ensure they pick up shared library bumps. Use for any bump to `unifi-core` or `unifi-mcp-shared`.
 
-**Full (maximum redundancy):** Tag all seven packages every release. Use for scheduled releases or recovering from a prior broken release sequence.
+**Full (maximum redundancy):** Tag all eight Python packages every release. Use for scheduled releases or recovering from a prior broken release sequence.
 
 **Decision rule:** Default to Minimal. Escalate to Standard when a shared library change requires every dependent to ship a new wheel. Use Full when recovering from a release failure.
 
-### Plugin-only Release and Cache Invalidation
+### Plugin releases
 
-When only the plugin manifest changes with no code changes, a patch release must still be cut to invalidate the marketplace cache. Existing deployed users remain pinned to their cached version until a new tagged release appears.
+Plugins release by merge, not by tag. Follow Procedure E.
 
 ### Shared package rule
 
-Any change to `packages/unifi-mcp-shared/` underpins all server apps. Tag `shared` first, then all server apps — even if their own code didn't change.
+Any change to `packages/unifi-mcp-shared/` requires a Shared release. Add a downstream app or Relay
+tag when its own code changed, it needs the new Shared API or metadata floor, or the release plan
+explicitly selects Standard or Full coverage. Under the default Minimal strategy, unchanged
+dependents whose existing bounds accept the new Shared version do not need tags. Procedure F decides
+batch boundaries after scope is settled.
 
 ### CVE / transitive dependency changes
 
@@ -137,7 +147,9 @@ Tag only the affected app(s). Unnecessary tags create spurious releases.
 
 When releasing multiple packages in one coordination, avoid bumping major versions for multiple packages simultaneously. This prevents accidental lockstep coupling.
 
-**Strategy:** When releasing shared with core, release `core/v0.3.0` (major bump) and `shared/v0.4.9` (patch bump, staying within 0.4.x). Defer `shared/v0.5.0` to a future cycle. Downstream apps can adopt `core@0.3.0` while keeping `shared@0.4.x`, then adopt `shared@0.5.0` independently later.
+**Strategy:** When releasing shared with core, give core the larger bump (minor/major as needed) while keeping shared's bump narrow (patch-only, staying within its current minor). Defer shared's next minor bump to a future cycle. Downstream apps can adopt the new core version while keeping the prior shared minor pinned, then adopt the new shared minor independently later.
+
+**Verify current floor bounds before citing an example** — they shift every release. Re-check the live dependency line with `grep unifi-core packages/unifi-mcp-shared/pyproject.toml` rather than trusting a hardcoded version string from this skill.
 
 **When to break the rule:** Only when breaking API changes are required in both packages with no feasible bridge, all downstream maintainers are coordinated, and you can support a temporary dual-version install guide.
 
@@ -151,15 +163,24 @@ Use `dynamic = ["version"]` with hatch-vcs. Version is derived from the git tag 
 
 **`unifi-api-server` is a library package**, not an app package. It publishes to PyPI only and has no plugin manifest assets. Expect no writeback on `api/v*` tags.
 
-### App packages (network, protect, access)
+### App packages (network, protect, access, sitemanager, innerspace)
 
 These have writable manifest assets updated on tag:
 - `plugins/unifi-network/.claude-plugin/plugin.json`
 - `plugins/unifi-protect/.claude-plugin/plugin.json`
+- Corresponding `.codex-plugin/plugin.json` and `.mcp.codex.json`
 - `plugins/unifi-access/.claude-plugin/plugin.json`
-- `apps/*/server.json`
+- `plugins/unifi-sitemanager/.claude-plugin/plugin.json` (once the bundle exists)
+- InnerSpace has no plugin bundle yet; only `apps/innerspace/server.json` is written back
+- `apps/*/server.json` (server package version)
 
-**Rule:** Never expect writeback from a library package tag (core, shared, relay, api). Never accept a missing writeback from an app package tag (network, protect, access).
+**Rule:** Never expect writeback from a library package tag (core, shared, relay, api). Never accept a missing writeback from an app package tag (network, protect, access, sitemanager, innerspace).
+
+Site Manager may receive its first `sitemanager/v0.1.0` tag before its plugin bundle exists.
+The sync still regenerates `apps/sitemanager/server.json` and succeeds, skipping only that
+absent bundle. Once present, `plugins/unifi-sitemanager` follows the same pin, independent
+plugin-version and changelog writeback rules. A bundle already pinning the current tag keeps
+its initial plugin version; a later server move bumps it by the usual rules.
 
 ### Version bump selection
 
@@ -180,6 +201,8 @@ Without a per-package `git_describe_command --match` glob, any tag reachable in 
 | network | `network/v*` |
 | protect | `protect/v*` |
 | access | `access/v*` |
+| sitemanager | `sitemanager/v*` |
+| innerspace | `innerspace/v*` |
 | relay | `relay/v*` |
 | unifi-core | `core/v*` |
 | unifi-mcp-shared | `shared/v*` |
@@ -193,9 +216,24 @@ Each package must declare both `tag_regex` and `git_describe_command` scoped to 
 
 ### Step 0: Pin-Alignment CI Gate (Automated Blocker)
 
-The pin-alignment CI gate runs on every PR and **cannot be skipped**. It validates that every downstream package's dependency bounds permit the versions of upstream packages on main. If your PR fails: look at the CI output for the specific package and bound that failed, update the offending bounds in `pyproject.toml`, commit and push.
+The pin-alignment CI gate (`scripts/check_pin_alignment.py`, workflow `check-pin-alignment.yml`) runs on a PR that touches any of: a package's `pyproject.toml`, anything under `apps/*/src/**` or `packages/*/src/**` (core, shared, relay and every app), the API's force-included `alembic` files, the gate script, the workflow, or `scripts/generate_api_action_catalog.py`. If your PR fails: read the CI output for the failing package and module, update the offending bounds in `pyproject.toml` (or split the change, see the floor-bump sequencing gotcha), commit and push.
 
-**CI gate gap — import-only PRs:** The pin-alignment gate fires only when `pyproject.toml` changes. A PR that adds code using a new cross-package API (new import from `unifi-core` or `unifi-mcp-shared`) without updating the floor bound in `pyproject.toml` passes CI even when the published upstream wheel's metadata would reject the resolved version at user install time. Manually verify dependency bounds for any PR that expands cross-package imports.
+**What the gate proves, against PyPI plus the workspace-built upstream wheels:**
+
+1. Every built wheel declares the advisory-safe dependency floors, the Network and API wheels exactly pin `aiounifi` / `aiohttp` consistently, and the prior vulnerable resolutions upgrade to safe versions.
+2. Each downstream wheel installs into a clean venv, with the declared ranges resolved from PyPI. Then **every module the wheel ships is imported**. The module list comes from the installed distribution's file list, so directories without an `__init__.py` (Network's `tools/` and `utils/`) are included. Any `ImportError` fails the gate: an undeclared dependency (`ModuleNotFoundError`) and a symbol the resolved upstream does not provide (`cannot import name`). Other import-time exceptions are ignored.
+3. Each downstream wheel is installed again against **exactly its declared minimum** `unifi-core` (and, for Protect, Access and Relay, its declared minimum `unifi-mcp-shared`). The same full module import runs against those floors, so a symbol imported from a newer upstream than the floor admits fails even though the latest upstream has it.
+4. An AST scan of the installed downstream source resolves every attribute reached through an `unifi_core` / `unifi_mcp_shared` import (`import unifi_core.x as x; x.new_helper`, `from unifi_core.x import Cls; Cls.new_method`) against those floor versions. This covers use that only fails when the line runs.
+5. Network and API additionally run manager-call contracts against the Core floor: every direct `<name>_manager.<method>` call in the Network tool modules, and every API catalog binding, must exist with a compatible signature.
+
+**What the gate cannot see (verify these by hand):**
+
+- **Calls on objects the scan cannot resolve statically.** Attribute access on instances, parameters, return values, or any name that is rebound in the same file (`client = Cls(); client.new_method()`) is skipped. Network and API are covered for manager calls by their contracts; Protect, Access and Relay have no equivalent, so a new Core method called on a manager instance without a floor bump passes. Review any PR that starts calling new upstream methods against the upstream's changelog.
+- **Behavior changes with the same API shape.** A floor is checked for symbol existence and signatures, not semantics.
+- **The Shared floor of Network and API.** Network is installed with the branch-built Shared candidate (the release being cut), and the API wheel declares no direct Shared dependency, so neither is tested against its minimum published Shared.
+- **Transitive chains.** Only each package's own declared bounds are validated; see the coverage limit below.
+- **Imports that do not run at import time.** An import inside a function body never runs when the module is imported, and an import under `try/except ImportError` has its failure swallowed; the attribute scan resolves neither. A symbol absent from the floor that is only imported that way passes.
+- **Import-time exceptions other than `ImportError`** (for example a module that needs a live controller at import) are ignored, so that module's imports after the failure point go unchecked.
 
 ### Align Cross-Package Dependency Bounds Before Tagging
 
@@ -216,21 +254,22 @@ Workspace `[tool.uv.sources]` overrides take precedence over the version range d
 
 `scripts/check_pin_alignment.py` validates the direct dependency bounds declared in each package's own `pyproject.toml` — it does not walk the full transitive/nested dependency chain (e.g., relay → shared → core, multiple hops deep). A downstream package can pass the gate while a deeper transitive package in the chain is still misaligned. When releasing a change that touches a multi-hop dependency chain, manually trace and verify bounds at each hop rather than trusting a single green run of this script.
 
-### `--api-core-floor-only` Flag — Cross-Package Bridge-Method Validation
+### Running one floor check locally: `--network-core-floor-only` and `--api-core-floor-only`
 
-When a downstream package (e.g., `unifi-api-server`) is changed to call new bridge methods added to an upstream shared package (`unifi-core`), run:
+The full gate takes several minutes because it builds every wheel and builds a venv per downstream. When a PR changes only how Network or the API uses upstream code, run just that wheel's floor check:
 
 ```bash
-python3 scripts/check_pin_alignment.py --api-core-floor-only
+uv run scripts/check_pin_alignment.py --network-core-floor-only
+uv run scripts/check_pin_alignment.py --api-core-floor-only
 ```
 
-This mode enforces that the downstream package's declared `unifi-core` floor bound in `pyproject.toml` is actually high enough to guarantee the new bridge methods exist — catching the case where code was written against an unreleased Core API before the floor bound was raised to match. Run this whenever a PR adds calls to newly-added `unifi-core` methods, in addition to the standard (no-flag) pin-alignment check.
+Each mode builds that one wheel, installs it against exactly its declared `unifi-core` minimum, and runs the manager-call contract, the full module import, and the upstream attribute scan described in Step 0. A failure means the code was written against an upstream API newer than the floor admits: either raise the floor (after the upstream version is on PyPI) or remove the use. Protect, Access and Relay have no single-package flag; they are checked by the full gate.
 
 ### Pre-tag wheel-metadata check
 
 ```bash
 rm -rf /tmp/wheelcheck && mkdir -p /tmp/wheelcheck
-for app in apps/network apps/protect apps/access packages/unifi-mcp-relay; do
+for app in apps/network apps/protect apps/access apps/sitemanager apps/innerspace packages/unifi-mcp-relay; do
   echo "=== $app ==="
   uv build --wheel "$app" --out-dir /tmp/wheelcheck/$(basename $app) 2>&1 | tail -2
   whl=$(ls /tmp/wheelcheck/$(basename $app)/*.whl | tail -1)
@@ -242,36 +281,191 @@ done
 
 ---
 
-## Procedure E: Manifest Bumper — args[2] vs args[0] Correction
+## Procedure E: Plugin Releases
 
-The manifest bumper workflow (`bump-plugin-versions.yml`) must target `args[2]` (the version pin value), not `args[0]` (the flag name). The bumper must atomically update version fields in ALL plugin manifest copies — `plugin.json`, `server.json`, `.mcp.json` — in a single commit. Verify after a release that all manifest files show the updated version string.
+A plugin release is a plugin version bump landing on `main`. There is no publish
+step: every client reads the default branch unless the user pins a ref. Python
+packages and the Worker still release only by tag.
 
----
+### Triggers
 
-## Procedure F: Dependency-Ordered Tag Pushing
+- **Plugin-only release:** a PR that bumps the plugin version merges to `main`.
+- **Server release:** a Network, Protect, Access, Site Manager or InnerSpace tag runs `bump-plugin-versions.yml`,
+  which moves the server pin and bumps the plugin in one writeback commit.
 
-**Critical rule:** Push each tag INDIVIDUALLY, one at a time. Wait for PyPI confirmation before pushing the next. Batch-pushing (`git push origin tag1 tag2`) causes GitHub Actions to silently skip all but the first workflow.
+The writeback is tag-triggered, not gated on the separate PyPI publish job. Verify exact
+PyPI artifact availability before shipping a new bundle or advertising a new pin; a
+successful sync alone does not prove publication succeeded.
+
+### Clients
+
+| Client | Reads | Detects an update by | Users update with |
+|---|---|---|---|
+| Claude Code | Marketplace on the default branch unless added as `owner/repo#ref` | Manifest `version`; the cache is keyed by it | `claude plugin marketplace update unifi-plugins`, then `claude plugin update <plugin>@unifi-plugins` (or `/plugin` → Installed → Update now), then a new session: the SessionStart notice does not run on `/reload-plugins`. Auto-update is off by default for our marketplace; a user can turn it on under `/plugin` → Marketplaces, and it then installs releases in the background during a session and prompts for `/reload-plugins`, which also skips the notice. |
+| Codex | `.agents/plugins/marketplace.json` on remote HEAD unless added as `owner/repo@ref` | Manifest `version`: Codex re-clones configured Git marketplaces at the start of every session (and on `codex plugin marketplace upgrade`) and reinstalls a plugin only on a version change | Nothing: Codex runs the bundled server, which reads the per-user settings file setup writes (`UNIFI_SETTINGS_FILE`), so a pin bump starts in the session after the one that installs the release. A `[mcp_servers.<plugin>]` entry from setup before plugin 1.0.0 shadows the bundled server until the user runs setup with `--refresh` once |
+| OpenClaw | `git:owner/repo[@ref]` or our Claude-format marketplace; treats the bundle as a Codex bundle and runs the server in `.mcp.codex.json`, merging in a root `.mcp.json` if one ships (so none does) | Commits, not `version` | `openclaw plugins update <id>` or `openclaw plugins update --all`; it asks for capability consent, or needs `--accept-capabilities` without a terminal. The bundled server reads the per-user settings file setup writes, so the pin moves at the next agent turn, without a Gateway restart. An `mcp.servers.<plugin>` entry from setup before plugin 1.0.0 replaces the bundled server until the user runs setup with `--target openclaw --refresh` once |
+| Hermes Agent | Cannot load the current layout (needs a root `plugin.json`, `skills/` and `mcp.json`) | Commits | Not supported |
+
+Sources: [Claude Code host a marketplace](https://code.claude.com/docs/en/plugins/host-marketplace.md),
+[loading](https://code.claude.com/docs/en/plugins/loading.md),
+[install](https://code.claude.com/docs/en/plugins/install.md),
+[marketplace reference](https://code.claude.com/docs/en/plugins/marketplace-reference.md);
+[Codex plugins](https://developers.openai.com/plugins/build/plugins) and openai/codex
+`core-plugins/src/marketplace_upgrade.rs`, `loader.rs`;
+[OpenClaw install](https://docs.openclaw.ai/cli/plugins/install),
+[update](https://docs.openclaw.ai/cli/plugins/uninstall-and-update),
+[bundles](https://docs.openclaw.ai/plugins/bundles);
+Hermes Agent `plugins.md` and `plugin-catalog.md` (NousResearch/hermes-agent).
+
+### Rules
+
+- **One release, one merge.** Land every plugin change that makes up one release on
+  `main` together, never as a string of separate merges. Commit-tracking clients
+  (OpenClaw, Hermes) deliver every commit to their users.
+- **Never ahead of the server.** Land plugin content (skills, references, setup, MCP
+  config) that depends on a server feature only when, or after, that server version is
+  tagged and the pin moves; usually in or after the writeback.
+- **Enforcement.** `make check-plugin-versions` admits version bumps and pins;
+  `make check-plugin-tool-refs` fails when a shipped plugin file names a tool absent
+  from the release tag its product's plugin pins (unifi-intelligence: the product pins plus
+  the latest released cloud worker). Both run in `make pre-commit` and in the generated-artifacts
+  CI job. Never weaken either check to pass a PR; fix the plugin text or move the pin.
+- **Counts and references follow the pin.** Plugin skill tool counts and the generated
+  `references/*-tools.md` come from the manifest of the release tag each plugin pins
+  (`git show <tag>:<manifest>`), never the workspace: a server PR that adds a tool leaves
+  them unchanged, and the plugin release that moves the pin (the writeback runs
+  `generate_skill_references.py`) updates them. A new tool category needs its
+  `<!-- AUTO:tools:<category> -->` marker section added in that release.
+
+### Versioning
+
+- Each plugin has an independent SemVer describing everything it ships, separate from
+  the server pin. Set the same `version` in every existing Claude and Codex manifest
+  (at least one). The skills-only `unifi-intelligence` bundle has both manifests, no MCP
+  config and no pin, and names the MCP plugins it needs in the Claude manifest's
+  `dependencies`; Codex and OpenClaw install no dependencies, so its descriptions say so.
+  Keep `version` out of marketplace entries.
+- A renamed plugin is a new identity to every client, so it starts at `1.0.0`. The guard
+  checks a plugin with no files at the merge base as new and skips a removed one; say in
+  the upgrade guide what users of the old name do.
+- Bump every affected plugin in the same PR whenever any file under `plugins/<name>/`
+  changes, including skills, references, setup scripts, MCP configs and docs. Version-only
+  bumps are allowed.
+- Patch: plugin-only fixes or docs, and patch server pin moves. Minor: new
+  skills/capabilities, and minor server pin moves. Major: breaking setup/configuration,
+  and major server pin moves. Before 1.0, breaking changes advance minor and additive
+  changes advance patch (SemVer 0.x).
+- Keep the server pin identical in the inline Claude `mcpServers` of
+  `.claude-plugin/plugin.json` and in `.mcp.codex.json`; it must name a release tag.
+  Never ship a root `.mcp.json`: OpenClaw would merge it into the server it runs.
+- Writeback: `bump-plugin-versions.yml` runs
+  `python3 scripts/plugin_versions.py sync --releasing <package-tag>`. It moves the inline
+  Claude pin and the `.mcp.codex.json` pin, bumps the plugin by the size of the server move,
+  regenerates `apps/<product>/server.json` with the **server** version, and inserts one
+  `CHANGELOG.md` entry naming every plugin it bumped and linking each server release.
+  Retrying an already-synced pin does not bump again. Core, Shared and Relay triggers only coalesce
+  outstanding product tags, otherwise they write nothing.
+- `make check-plugin-versions` runs `scripts/plugin_versions.py check --base origin/main`;
+  PR CI uses the PR base SHA. Fetch base history and tags first; a missing base fails.
+  Changed plugin versions must be valid SemVer, agree across manifests and exceed the
+  merge-base version, and `CHANGELOG.md` needs an entry heading naming `<plugin> <version>`
+  for each changed or new plugin. Pins must agree and name release tags; only the workflow's exact
+  `--releasing` tag may stand in for a tag not yet discovered locally.
+
+### Release checklist
+
+1. Bump the version by the rules above and add a `CHANGELOG.md` entry below its marker:
+   `## <YYYY-MM-DD UTC> — <plugin> <version>[, <plugin> <version>…]`, then the user-visible
+   changes in plain language (what users notice, not how it was built). Repeat them in the
+   PR description. The README describes what each plugin is; never put release notes there.
+2. Run `make pre-commit` (both plugin checks included).
+3. Merge as one squash merge.
+4. Tell users how to update, per the client table: Claude Code users update the
+   marketplace and plugin themselves (unless they turned on auto-update), then start a
+   new session; Codex installs the release and its pinned server at the next session
+   start (users whose `config.toml` entry predates plugin 1.0.0 run setup with
+   `--refresh` once);
+   OpenClaw users run
+   `openclaw plugins update`.
+5. From `main`, after the merge, run the real-client acceptance procedure in
+   `docs/plugin-acceptance.md`.
+6. Roll back by reverting the merge, then bumping the version again above the bad
+   release; the version guard requires the higher version and clients keyed by version
+   need the change to reinstall.
+
+## Procedure F: Dependency-Aware Release Batching
+
+Build a dependency and writeback graph before pushing tags. A package has a hard dependency edge on
+an upstream release when its wheel metadata must name the new upstream version, its code requires
+an API that exists only in that version, or its release workflow installs the new version from
+PyPI. Existing bounds that already accept the upstream release do not create an edge by themselves.
+
+Add a writeback exclusion between Worker and any tag namespace configured in
+`bump-plugin-versions.yml`. The Worker release and plugin-version sync both checkout and push
+`main`, but they do not share a concurrency group or retry a non-fast-forward push. Keep Worker out
+of those batches. Wait for the plugin writeback to finish, fetch `main`, and then push Worker; an
+API-only tag may share the Worker batch because it does not start the plugin writeback.
+
+Put every tag whose incoming edges are already satisfied into the same batch. Create the tags from
+the intended release commit, then push each tag in its own command back-to-back. Separate push
+commands reliably trigger every tag workflow; one multi-ref `git push` can omit triggers.
 
 ```bash
-# Step 1 — upstream foundation
-git tag core/v0.2.0
-git push origin core/v0.2.0
-# WAIT: confirm https://pypi.org/project/unifi-core/ shows 0.2.0 and CI is green
+# Include only packages in this batch. Each variable is the reviewed version without the v prefix.
+release_tags=(
+  "core/v${CORE_VERSION:?Set CORE_VERSION}"
+  "shared/v${SHARED_VERSION:?Set SHARED_VERSION}"
+  "network/v${NETWORK_VERSION:?Set NETWORK_VERSION}"
+  "protect/v${PROTECT_VERSION:?Set PROTECT_VERSION}"
+  "access/v${ACCESS_VERSION:?Set ACCESS_VERSION}"
+  "sitemanager/v${SITEMANAGER_VERSION:?Set SITEMANAGER_VERSION}"
+  "innerspace/v${INNERSPACE_VERSION:?Set INNERSPACE_VERSION}"
+  "api/v${API_VERSION:?Set API_VERSION}"
+  "relay/v${RELAY_VERSION:?Set RELAY_VERSION}"
+  "worker/v${WORKER_VERSION:?Set WORKER_VERSION}"
+)
 
-# Step 2 — shared layer
-git tag shared/v0.4.0
-git push origin shared/v0.4.0
-# WAIT: confirm PyPI and CI green
+# Each loop iteration is a separate push. Do not wait for its workflow before the next iteration.
+for tag in "${release_tags[@]}"; do
+  git tag "$tag" || exit 1
+done
 
-# Step 3 — app servers (push individually, one per command)
-git tag network/v0.14.13
-git push origin network/v0.14.13
-# WAIT and repeat for protect, access, api
-
-# Step 4 — relay and worker last
-git tag relay/v0.1.0
-git push origin relay/v0.1.0
+for tag in "${release_tags[@]}"; do
+  git push origin "$tag" || exit 1
+done
 ```
+
+Monitor every workflow in the batch concurrently. Wait at a dependency boundary only: confirm the
+upstream workflow and PyPI artifact before pushing a later batch that consumes that artifact. If one
+workflow fails, let unrelated workflows finish, but hold every downstream batch that depends on the
+failure.
+
+### Consolidated plugin-manifest writebacks
+
+`bump-plugin-versions.yml` reads the current release tags and synchronizes all Network, Protect, Access and
+Site Manager server pins (when its bundle exists) and independently bumps each changed plugin. Its concurrency policy coalesces a burst of tags: earlier sync runs may be
+cancelled, and the last run writes one commit containing every app version visible at that point.
+Cancelled superseded runs are expected; the final run must succeed.
+
+After a batch containing at least one namespace configured under
+`bump-plugin-versions.yml`'s `on.push.tags`:
+
+1. Wait for the last `bump-plugin-versions.yml` run to complete.
+2. For a batch with Network, Protect, Access or Site Manager tags, fetch `origin/main`, inspect the consolidated
+   writeback commit, and verify `apps/<app>/server.json` and both MCP configs (for bundles
+   that exist) contain each released server version; existing plugin manifests must agree on the independently bumped
+   plugin version. Run `make check-plugin-versions` against the parent of the writeback commit.
+3. For a library-only trigger batch containing Core, Shared, or Relay, require the sync run to
+   succeed but allow `No version changes to commit`. Inspect a commit only if the run found an
+   outstanding app-version change.
+4. Start another batch from a writeback commit only when one was created and a later tag actually
+   consumes those committed manifests or a new dependency pin. Independent tags can share the
+   original release commit.
+
+For example, direct security floors added independently to Shared, Network, Protect, Access, API,
+and Relay form one batch when no cross-package floor changes. A new Core API plus downstream code
+that requires it forms at least two batches: publish Core first, then publish the downstream wheels
+after Core is available and their reviewed metadata floors are correct.
 
 > **Floor-bump sequencing gotcha:** Open downstream `pyproject.toml` floor-bump PRs (raising the minimum version bound on an upstream package) **only after** the upstream tag is confirmed on PyPI. Committing the floor-bump PR before the upstream version exists on PyPI causes the pin-alignment CI gate on that PR to fail — the gate tries to resolve the declared lower bound but the version does not yet exist.
 
@@ -289,22 +483,57 @@ Open `scripts/generate_release_notes.py` and locate `APP_CONFIGS`. Each entry is
 
 ---
 
+## Procedure G.5: Pre-Tag Full Release-Wide Smoke Matrix Gate
+
+Even when the merged diff touches only one package (e.g., a Core-only PR), do not tag from that PR's own targeted live validation alone. Run the full release-wide safe-phase smoke matrix across every live-validated surface (network, protect, access, sitemanager, api) before pushing any tag. A single package's isolated pass does not prove the other surfaces still function against the same rebased head — regressions in unrelated surfaces have shipped from Core-only changes that looked locally safe.
+
+```bash
+uv run python scripts/live_smoke.py --server network --phase safe
+uv run python scripts/live_smoke.py --server protect --phase safe
+uv run python scripts/live_smoke.py --server access --phase safe
+uv run python scripts/live_smoke.py --server sitemanager --phase safe
+```
+
+Site Manager is a key-only cloud smoke target: configure only `UNIFI_SITEMANAGER_API_KEY`;
+no console host, username, password or shared `UNIFI_API_KEY` is required or reused.
+
+All must exit 0 with zero failed/exception records before the first tag in the release is pushed — this is a gate on Procedure F, not just a post-tag check.
+
 ## Procedure H: Release Validation
 
-After pushing a tag:
+After pushing a release batch:
 
-1. **Check CI:** Confirm the version check job goes green.
-2. **Verify locally:** `cd apps/<app> && hatch version` — should print exactly the tagged version.
-3. **Confirm PyPI:** `pip index versions unifi-network-mcp`.
-4. **Install smoke test:** `pip install --upgrade unifi-network-mcp && python -c "import unifi_network_mcp; print(unifi_network_mcp.__version__)"`.
-5. **Post-Release Live Smoke Verification** (must run via `uv`, not system `python3`):
+1. **Check CI concurrently:** Capture every release workflow run and confirm all complete
+   successfully. Do not serialize independent workflow watches.
+2. **Verify the final manifest sync when triggered:** If the batch contains a tag namespace listed
+   in `bump-plugin-versions.yml`, confirm its last run succeeded. For Network, Protect, Access or Site Manager
+   tags, inspect the consolidated commit on `main`; for a Core-, Shared-, or Relay-only trigger,
+   accept a successful `No version changes to commit` result. API-only and Worker-only batches skip
+   this step because they do not trigger the workflow.
+3. **Verify local tag versions:** For each Python tag, change to its directory from the Package Map
+   and run `hatch version`; it must print exactly the tagged version. Worker is not a Hatch project,
+   so verify its version from the exact npm artifact in the next step.
+4. **Confirm every registry artifact:** Query PyPI for each exact Python version and run
+   `npm view unifi-mcp-worker@<version> version` for a Worker tag.
+5. **Install smoke test:** Install compatible releases together in one clean environment when
+   possible. Assert each installed distribution version, its import path under `site-packages`, and
+   any security or cross-package metadata floor that motivated the release.
+6. **Post-Release Live Smoke Verification** (must run via `uv`, not system `python3`):
    ```bash
    uv run python scripts/live_smoke.py --server network --phase safe
    uv run python scripts/live_smoke.py --server protect --phase safe
    uv run python scripts/live_smoke.py --server access --phase safe
+   uv run python scripts/live_smoke.py --server sitemanager --phase safe
    ```
-   All three must exit 0 with zero failed/exception records. This is the final release validation gate.
+   All four MCP targets must exit 0 with zero failed/exception records. This is the final release validation gate.
    **Do not invoke with bare `python3 scripts/live_smoke.py`** — the system Python lacks the workspace dependencies and the harness will fail at import time.
+7. **Post-publish installed-wheel verification:** After PyPI confirms the new versions, use the
+   clean environment from step 5 to verify every released Python distribution. For released server
+   apps, run `live_smoke.py --server <server> --phase safe` separately with that environment's
+   Python executable, not `uv run` or `--server all`. Core, Shared, API, and Relay have no standalone
+   live-smoke target, so their installed version and `site-packages` import-path assertions from
+   step 5 are their packaging gate. Worker uses the exact npm-artifact check from step 4. This
+   catches packaging defects that local workspace sources can hide.
 
 ---
 
@@ -339,11 +568,11 @@ Before releasing `packages/unifi-mcp-shared/` or `packages/unifi-core/`, verify 
 
 ### J-1: DI-Only Rule — No Reverse Imports in `unifi-mcp-shared`
 
-Every entrypoint in `packages/unifi-mcp-shared/` must accept app-specific behavior as injected parameters. Direct imports from `unifi_network_mcp`, `unifi_protect_mcp`, or `unifi_access_mcp` inside the shared package create a circular import that breaks all three app servers simultaneously at import time — blast radius is total.
+Every entrypoint in `packages/unifi-mcp-shared/` must accept app-specific behavior as injected parameters. Direct imports from `unifi_network_mcp`, `unifi_protect_mcp`, `unifi_access_mcp`, `unifi_sitemanager_mcp`, or `unifi_innerspace_mcp` inside the shared package create a circular import that breaks all five MCP app servers simultaneously at import time — blast radius is total.
 
 Verify before releasing any shared-package change:
 ```bash
-grep -r "from unifi_network_mcp\|from unifi_protect_mcp\|from unifi_access_mcp" packages/unifi-mcp-shared/
+grep -r "from unifi_network_mcp\|from unifi_protect_mcp\|from unifi_access_mcp\|from unifi_sitemanager_mcp\|from unifi_innerspace_mcp" packages/unifi-mcp-shared/
 ```
 Any match is a release blocker. Replace with an injected parameter or a typed Protocol interface defined within `packages/unifi-mcp-shared/`.
 
@@ -358,7 +587,7 @@ Decision tree for placing new code:
 Import direction must remain strictly left-to-right: `app servers → unifi-mcp-shared → unifi-core`. Verify:
 ```bash
 grep -r "from unifi_mcp_shared\|import unifi_mcp_shared" packages/unifi-core/
-grep -r "from unifi_network_mcp\|from unifi_protect_mcp\|from unifi_access_mcp" packages/unifi-mcp-shared/ packages/unifi-core/
+grep -r "from unifi_network_mcp\|from unifi_protect_mcp\|from unifi_access_mcp\|from unifi_sitemanager_mcp\|from unifi_innerspace_mcp" packages/unifi-mcp-shared/ packages/unifi-core/
 ```
 Both commands must return nothing.
 
@@ -385,13 +614,13 @@ PR checklist trigger: any PR modifying shared-package protocol must include a "r
 
 **Missing tag causes broken downstream install.** If `unifi-core` code is merged but the tag is never pushed, downstream packages requesting that version fail to install. Check PyPI before debugging code.
 
-**Main-only merges are invisible to existing users.** Cache invalidation requires a tagged release. If a manifest change is urgent, cut a patch release immediately.
+**Plugin updates need a version change.** Claude Code and Codex install a merged plugin change only when its manifest version changes. Keep the bump in the same PR as the shipped-file change (Procedure E).
 
-**Malformed git tag — missing 'v' prefix.** A tag like `protect/0.4.2` (no 'v') is syntactically wrong and ignored by hatch-vcs. Validate before pushing: `git tag -l | grep -E 'network|protect|access|relay|core|shared|api' | sort -V` — every line must contain `/v`.
+**Malformed git tag — missing 'v' prefix.** A tag like `protect/0.4.2` (no 'v') is syntactically wrong and ignored by hatch-vcs. Validate before pushing: `git tag -l | grep -E 'network|protect|access|sitemanager|relay|core|shared|api' | sort -V` — every line must contain `/v`.
 
 **PyPI pin masked by workspace source — failure mode the entire CI matrix cannot detect.** Workspace `[tool.uv.sources]` overrides mean `uv lock --check` passes with a stale pin. The pin only fails when pip resolves against PyPI on a user's machine. Run the wheel-metadata check in Procedure D before pushing tags.
 
-**Batch tag push silently skips releases.** `git push origin tag1 tag2 tag3` causes GitHub Actions to start only the first workflow. Push tags one at a time.
+**One multi-ref push silently skips releases.** `git push origin tag1 tag2 tag3` can start only the first workflow. Push each ref separately in a tight loop, then monitor the independent workflows concurrently.
 
 **Broken published wheels: remediation via PyPI yank (PEP 592).** Yank via the PyPI web UI — `twine` does not support the yank operation. Yanked versions are skipped during resolution but remain installable when explicitly pinned. Always follow a bulk yank with a corrected patch release.
 
@@ -399,7 +628,7 @@ PR checklist trigger: any PR modifying shared-package protocol must include a "r
 
 **Cross-package combined pytest run causes test configuration collision.** Running `uv run pytest packages/ apps/` causes pytest to load conflicting conftest files. Run per-package: `cd apps/network && uv run pytest`. CI workflows are already scoped this way.
 
-**Shared-package import blast radius is total.** A single `from unifi_network_mcp` import inside `packages/unifi-mcp-shared/` breaks all three app servers simultaneously at import time. The `ImportError` traceback names the shared package, masking the root cause. Run the grep from Procedure J-1 before every shared-package release.
+**Shared-package import blast radius is total.** A single `from unifi_network_mcp` import inside `packages/unifi-mcp-shared/` breaks all five MCP app servers simultaneously at import time. The `ImportError` traceback names the shared package, masking the root cause. Run the grep from Procedure J-1 before every shared-package release.
 
 **Relay protocol drift is silent.** The relay implementation files (`packages/unifi-mcp-relay/src/unifi_mcp_relay/discovery.py` and `packages/unifi-mcp-relay/src/unifi_mcp_relay/protocol.py`) have no import from `unifi-mcp-shared` — protocol changes fail silently until a real client exercises the changed path. Manual review on every protocol-touching PR is the only protection (see Procedure J-3).
 

@@ -85,10 +85,10 @@ def _make_light(**overrides):
     light.light_mode_settings = ms
 
     # Async methods
-    light.set_light = AsyncMock()
-    light.set_led_level = AsyncMock()
-    light.set_sensitivity = AsyncMock()
-    light.set_duration = AsyncMock()
+    light.set_light_public = AsyncMock()
+    light.set_led_level_public = AsyncMock()
+    light.set_sensitivity_public = AsyncMock()
+    light.set_duration_public = AsyncMock()
     light.set_status_light = AsyncMock()
     light.set_name = AsyncMock()
 
@@ -253,6 +253,7 @@ def _make_bootstrap(lights=None, sensors=None, chimes=None):
 @pytest.fixture
 def mock_cm_lights():
     cm = MagicMock()
+    cm.validate_public_id_portability = AsyncMock()
     light = _make_light()
     cm.client.bootstrap = _make_bootstrap(lights={"light-001": light})
     return cm
@@ -348,42 +349,36 @@ class TestLightManagerUpdateLight:
 
 
 class TestLightManagerApply:
+    @pytest.mark.parametrize(
+        ("field", "value", "applied", "setter", "controller_value"),
+        [
+            ("light_on", True, "light_on=True", "set_light_public", True),
+            ("led_level", 3, "led_level=3", "set_led_level_public", 3),
+            (
+                "duration_seconds",
+                60,
+                "duration_seconds=60",
+                "set_duration_public",
+                timedelta(seconds=60),
+            ),
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_apply_light_on(self, mock_cm_lights):
+    async def test_apply_settings(self, mock_cm_lights, field, value, applied, setter, controller_value):
         from unifi_core.protect.managers.light_manager import LightManager
 
         mgr = LightManager(mock_cm_lights)
         light = mock_cm_lights.client.bootstrap.lights["light-001"]
-        result = await mgr.apply_light_settings("light-001", {"light_on": True})
-        assert "light_on=True" in result["applied"]
-        light.set_light.assert_awaited_once_with(True)
-
-    @pytest.mark.asyncio
-    async def test_apply_led_level(self, mock_cm_lights):
-        from unifi_core.protect.managers.light_manager import LightManager
-
-        mgr = LightManager(mock_cm_lights)
-        light = mock_cm_lights.client.bootstrap.lights["light-001"]
-        result = await mgr.apply_light_settings("light-001", {"led_level": 3})
-        assert "led_level=3" in result["applied"]
-        light.set_led_level.assert_awaited_once_with(3)
-
-    @pytest.mark.asyncio
-    async def test_apply_duration(self, mock_cm_lights):
-        from unifi_core.protect.managers.light_manager import LightManager
-
-        mgr = LightManager(mock_cm_lights)
-        light = mock_cm_lights.client.bootstrap.lights["light-001"]
-        result = await mgr.apply_light_settings("light-001", {"duration_seconds": 60})
-        assert "duration_seconds=60" in result["applied"]
-        light.set_duration.assert_awaited_once_with(timedelta(seconds=60))
+        result = await mgr.apply_light_settings("light-001", {field: value})
+        assert applied in result["applied"]
+        getattr(light, setter).assert_awaited_once_with(controller_value)
 
     @pytest.mark.asyncio
     async def test_apply_error(self, mock_cm_lights):
         from unifi_core.protect.managers.light_manager import LightManager
 
         light = mock_cm_lights.client.bootstrap.lights["light-001"]
-        light.set_light = AsyncMock(side_effect=RuntimeError("API error"))
+        light.set_light_public = AsyncMock(side_effect=RuntimeError("API error"))
         mgr = LightManager(mock_cm_lights)
         result = await mgr.apply_light_settings("light-001", {"light_on": True})
         assert "errors" in result
@@ -582,6 +577,7 @@ class TestSensorManagerUpdateSettings:
         from unifi_core.protect.managers.sensor_manager import SensorManager
 
         cm = MagicMock()
+        cm.tls_env_prefix = "PROTECT"
         cm.require_public_api_key = MagicMock()
         cm.client.update_sensor_public = AsyncMock(side_effect=BadRequest("invalid public API payload"))
         mgr = SensorManager(cm)
@@ -967,12 +963,21 @@ class TestProtectUpdateLightTool:
 class TestProtectListSensorsTool:
     @pytest.mark.asyncio
     async def test_success(self, mock_sensor_manager):
+        from unifi_core.protect.managers.sensor_manager import SensorManager
         from unifi_protect_mcp.tools.devices import protect_list_sensors
 
-        mock_sensor_manager.list_sensors = AsyncMock(return_value=[{"id": "sensor-001", "name": "Front Door"}])
+        cm = MagicMock()
+        sensor = _make_sensor(
+            motion_detected_at=datetime(2026, 3, 16, 11, 58, tzinfo=timezone.utc), camera_id="cam-001"
+        )
+        cm.client.bootstrap = _make_bootstrap(sensors={"sensor-001": sensor})
+        summary = (await SensorManager(cm).list_sensors())[0]
+        mock_sensor_manager.list_sensors = AsyncMock(return_value=[summary])
         result = await protect_list_sensors()
         assert result["success"] is True
         assert result["data"]["count"] == 1
+        # Every field the manager emits must survive the tool projection.
+        assert result["data"]["sensors"][0] == {k: v for k, v in summary.items() if v is not None}
 
     @pytest.mark.asyncio
     async def test_error(self, mock_sensor_manager):
@@ -1286,3 +1291,16 @@ class TestProtectTriggerChimeTool:
         mock_chime_manager.trigger_chime = AsyncMock(side_effect=RuntimeError("network error"))
         result = await protect_trigger_chime("chime-001", confirm=True)
         assert result["success"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("applied", [[], ["name=new"]])
+async def test_settings_failure_is_not_success(mock_light_manager, applied):
+    from unifi_protect_mcp.tools.devices import protect_update_light
+
+    mock_light_manager.update_light = AsyncMock(return_value={})
+    mock_light_manager.apply_light_settings = AsyncMock(return_value={"applied": applied, "errors": ["setting failed"]})
+    result = await protect_update_light("device", {"led_level": 4}, confirm=True)
+    assert result["success"] is False
+    assert "setting failed" in result["error"]
+    assert result["data"]["applied"] == applied

@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from unifi_network_mcp.runtime import traffic_flow_manager
+from unifi_network_mcp.runtime import dpi_manager, traffic_flow_manager
 from unifi_network_mcp.tools.traffic_flows import (
     get_traffic_flow_statistics,
     get_traffic_flows,
@@ -25,6 +25,10 @@ _ENVELOPE = {
     "has_next": True,
     "or_more": True,
 }
+
+
+def test_runtime_wires_dpi_catalog_manager_into_traffic_flow_manager():
+    assert traffic_flow_manager._dpi_manager is dpi_manager
 
 
 @pytest.mark.asyncio
@@ -56,9 +60,44 @@ async def test_tool_maps_params_and_returns_success():
     # Omitted filters stay None (not [] or [None]).
     assert query.action is None
     assert query.destination_ip is None
+    assert query.source_port is None
+    assert query.destination_port is None
     # within_hours=2 -> window is ~2h wide (allow small clock-skew).
     assert query.time_from is not None and query.time_to is not None
     assert abs((query.time_to - query.time_from) - 2 * 3600 * 1000) < 2000
+
+
+@pytest.mark.asyncio
+async def test_tool_maps_port_filters_as_integer_lists():
+    with patch(_MANAGER_METHOD, new_callable=AsyncMock) as mock_get:
+        mock_get.return_value = dict(_ENVELOPE)
+        out = await get_traffic_flows(destination_port=7680, source_port=0, action="blocked")
+
+    assert out["success"] is True
+    query = mock_get.call_args.args[0]
+    assert query.destination_port == [7680]
+    # Port 0 is a real value, not an omitted filter.
+    assert query.source_port == [0]
+    assert query.action == ["blocked"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        pytest.param({"destination_port": 70000}, id="out-of-range-port"),
+        # page=-1 violates the model's page_number ge=0; the tool must surface this
+        # as the uniform error envelope, not let a ValidationError escape.
+        pytest.param({"time_from": 1, "time_to": 2, "page": -1}, id="negative-page"),
+    ],
+)
+async def test_tool_invalid_input_returns_error_envelope(kwargs):
+    with patch(_MANAGER_METHOD, new_callable=AsyncMock) as mock_get:
+        out = await get_traffic_flows(**kwargs)
+
+    assert out["success"] is False
+    assert "error" in out
+    mock_get.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -88,17 +127,6 @@ async def test_tool_clamps_page_size():
         assert mock_get.call_args.args[0].page_size == 1000
         await get_traffic_flows(time_from=1, time_to=2, page_size=0)
         assert mock_get.call_args.args[0].page_size == 1
-
-
-@pytest.mark.asyncio
-async def test_tool_negative_page_returns_error_envelope():
-    # page=-1 violates the model's page_number ge=0; the tool must surface this
-    # as the uniform error envelope, not let a ValidationError escape.
-    with patch(_MANAGER_METHOD, new_callable=AsyncMock) as mock_get:
-        out = await get_traffic_flows(time_from=1, time_to=2, page=-1)
-    assert out["success"] is False
-    assert "error" in out
-    mock_get.assert_not_called()
 
 
 @pytest.mark.asyncio

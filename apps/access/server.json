@@ -3,7 +3,7 @@
   "name": "io.github.sirkirby/unifi-access-mcp",
   "title": "UniFi Access MCP",
   "description": "Manage UniFi Access doors, credentials, policies, visitors, and events via MCP.",
-  "version": "0.5.8",
+  "version": "0.10.1",
   "repository": {
     "url": "https://github.com/sirkirby/unifi-mcp",
     "source": "github",
@@ -13,7 +13,7 @@
     {
       "registryType": "pypi",
       "identifier": "unifi-access-mcp",
-      "version": "0.5.8",
+      "version": "0.10.1",
       "transport": {
         "type": "stdio"
       },
@@ -52,6 +52,16 @@
           "description": "SSL certificate verification",
           "isRequired": false,
           "default": "false"
+        },
+        {
+          "name": "UNIFI_SSL_FINGERPRINT",
+          "description": "SHA-256 fingerprint pinning the controller certificate (overrides UNIFI_VERIFY_SSL)",
+          "isRequired": false
+        },
+        {
+          "name": "UNIFI_ACCESS_API_SSL_FINGERPRINT",
+          "description": "SHA-256 fingerprint pinning the developer API port's certificate",
+          "isRequired": false
         }
       ]
     }

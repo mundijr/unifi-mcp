@@ -24,8 +24,10 @@ from unifi_api.db.crypto import ColumnCipher, derive_key
 from unifi_api.db.models import Controller
 from unifi_api.routes.admin._common import render
 from unifi_api.services.controllers import (
+    CONTROLLER_PRODUCTS,
     ControllerNotFound,
     CreateControllerPayload,
+    InvalidControllerCredentials,
     create_controller,
     delete_controller,
     get_controller,
@@ -75,7 +77,11 @@ def _blank_to_none(value: str) -> str | None:
 
 def _parse_product_kinds(form_data: list[str]) -> list[str]:
     """FastAPI Form() with the same name multi-yields a list[str]."""
-    return [p for p in form_data if p in ("network", "protect", "access")]
+    if any(p not in CONTROLLER_PRODUCTS for p in form_data):
+        raise HTTPException(
+            status_code=422, detail="Controller products must be network, protect, access, or innerspace."
+        )
+    return form_data
 
 
 def _coerce_checkbox(value: str) -> bool:
@@ -143,7 +149,10 @@ async def controllers_create(
         is_default=_coerce_checkbox(is_default),
     )
     async with sm() as session:
-        await create_controller(session, cipher, payload)
+        try:
+            await create_controller(session, cipher, payload)
+        except InvalidControllerCredentials as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
         await session.commit()
     # Empty body — the form-slot is cleared; HX-Trigger refetches the table-body.
     return Response(
@@ -214,6 +223,8 @@ async def controllers_update(
             await session.commit()
         except ControllerNotFound:
             raise HTTPException(status_code=404, detail="controller not found")
+        except InvalidControllerCredentials as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
         await request.app.state.manager_factory.invalidate_controller(cid)
         request.app.state.capability_cache.invalidate(cid)
     return Response(

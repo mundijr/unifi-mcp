@@ -20,18 +20,22 @@ their cache identity remains controller + product.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
-from typing import Any, Callable
+from typing import Any, Callable, Coroutine
 from urllib.parse import urlparse
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from unifi_core.request_budget import create_uncharged_task
 
 from unifi_api.db.crypto import ColumnCipher
 from unifi_api.db.models import Controller
+from unifi_api.services.controllers import get_controller
+from unifi_api.services.operation_gate import gate_for, in_read_scope, take_read_slot
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +48,20 @@ class UnknownManager(Exception):
     """Raised when a requested domain manager attribute is not registered."""
 
 
+class ControllerInitializationFailed(ConnectionError):
+    """A connection manager did not initialize.
+
+    The message names the product and adds the connection manager's
+    ``last_connection_error``. InnerSpace builds that text from fixed strings, so
+    the InnerSpace surfaces return it. ``connection_manager`` is the manager that
+    failed when the factory keeps it (InnerSpace), otherwise ``None``.
+    """
+
+    def __init__(self, message: str, *, connection_manager: Any = None) -> None:
+        super().__init__(message)
+        self.connection_manager = connection_manager
+
+
 # Per-product mapping: runtime-singleton attribute name (as referenced by
 # tool modules, e.g. ``client_manager``) -> a builder callable that
 # constructs the domain manager from a connection_manager.
@@ -52,7 +70,7 @@ class UnknownManager(Exception):
 # product-specific modules at startup unless the product is actually used.
 
 
-def _build_network_managers() -> dict[str, Callable[[Any], Any]]:
+def _build_network_managers() -> dict[str, Callable[..., Any]]:
     from unifi_core.network.managers.acl_manager import AclManager
     from unifi_core.network.managers.client_group_manager import ClientGroupManager
     from unifi_core.network.managers.client_manager import ClientManager
@@ -65,6 +83,7 @@ def _build_network_managers() -> dict[str, Callable[[Any], Any]]:
     from unifi_core.network.managers.firewall_manager import FirewallManager
     from unifi_core.network.managers.gateway_settings_manager import GatewaySettingsManager
     from unifi_core.network.managers.hotspot_manager import HotspotManager
+    from unifi_core.network.managers.nat_manager import NatManager
     from unifi_core.network.managers.network_manager import NetworkManager
     from unifi_core.network.managers.oon_manager import OonManager
     from unifi_core.network.managers.qos_manager import QosManager
@@ -87,14 +106,22 @@ def _build_network_managers() -> dict[str, Callable[[Any], Any]]:
         # DpiManager takes (cm, auth). The connection manager carries a
         # UniFiAuth instance (see _construct_connection_manager); when no
         # API token is configured for the controller, the auth is unset
-        # internally and DpiManager returns None with a clear log line.
+        # internally and DpiManager raises with fixed text naming the setting.
         "dpi_manager": lambda cm: DpiManager(cm, getattr(cm, "unifi_auth", None)),
         "dynamic_dns_manager": lambda cm: DynamicDnsManager(cm),
         "event_manager": lambda cm: EventManager(cm),
-        "firewall_manager": lambda cm: FirewallManager(cm),
+        # FirewallManager uses both V2 session auth and the public Integration
+        # API. Pass the connection's UniFiAuth so zone CRUD and policy ordering
+        # can supply X-API-Key when an API token is configured.
+        "firewall_manager": lambda cm, *, traffic_route_manager=None: FirewallManager(
+            cm,
+            getattr(cm, "unifi_auth", None),
+            traffic_route_manager=traffic_route_manager,
+        ),
         "gateway_settings_manager": lambda cm: GatewaySettingsManager(cm),
         "hotspot_manager": lambda cm: HotspotManager(cm),
         "network_manager": lambda cm: NetworkManager(cm),
+        "nat_manager": lambda cm: NatManager(cm),
         "oon_manager": lambda cm: OonManager(cm),
         "qos_manager": lambda cm: QosManager(cm),
         "routing_manager": lambda cm: RoutingManager(cm),
@@ -103,14 +130,17 @@ def _build_network_managers() -> dict[str, Callable[[Any], Any]]:
         "stats_manager": lambda cm: StatsManager(cm, ClientManager(cm)),
         "switch_manager": lambda cm: SwitchManager(cm),
         "system_manager": lambda cm: SystemManager(cm),
-        "traffic_flow_manager": lambda cm: TrafficFlowManager(cm),
-        "traffic_route_manager": lambda cm: TrafficRouteManager(cm),
+        "traffic_flow_manager": lambda cm: TrafficFlowManager(
+            cm,
+            DpiManager(cm, getattr(cm, "unifi_auth", None)),
+        ),
+        "traffic_route_manager": lambda cm, *, network_manager=None: TrafficRouteManager(cm, network_manager),
         "usergroup_manager": lambda cm: UsergroupManager(cm),
         "vpn_manager": lambda cm: VpnManager(cm),
     }
 
 
-def _build_protect_managers() -> dict[str, Callable[[Any], Any]]:
+def _build_protect_managers() -> dict[str, Callable[..., Any]]:
     from unifi_core.protect.managers.alarm_facade import AlarmRulesFacade
     from unifi_core.protect.managers.alarm_manager import AlarmManager
     from unifi_core.protect.managers.camera_manager import CameraManager
@@ -138,7 +168,7 @@ def _build_protect_managers() -> dict[str, Callable[[Any], Any]]:
     }
 
 
-def _build_access_managers() -> dict[str, Callable[[Any], Any]]:
+def _build_access_managers() -> dict[str, Callable[..., Any]]:
     from unifi_core.access.managers.credential_manager import CredentialManager
     from unifi_core.access.managers.device_manager import DeviceManager
     from unifi_core.access.managers.door_manager import DoorManager
@@ -158,10 +188,25 @@ def _build_access_managers() -> dict[str, Callable[[Any], Any]]:
     }
 
 
-_PRODUCT_BUILDERS: dict[str, Callable[[], dict[str, Callable[[Any], Any]]]] = {
+def _build_innerspace_managers() -> dict[str, Callable[..., Any]]:
+    from unifi_core.innerspace.managers.floor_plan_manager import InnerSpaceFloorPlanManager
+    from unifi_core.innerspace.managers.inventory_manager import InnerSpaceInventoryManager
+    from unifi_core.innerspace.managers.project_manager import InnerSpaceProjectManager
+    from unifi_core.innerspace.managers.system_manager import InnerSpaceSystemManager
+
+    return {
+        "floor_plan_manager": lambda cm: InnerSpaceFloorPlanManager(cm),
+        "inventory_manager": lambda cm: InnerSpaceInventoryManager(cm),
+        "project_manager": lambda cm: InnerSpaceProjectManager(cm),
+        "system_manager": lambda cm: InnerSpaceSystemManager(cm),
+    }
+
+
+_PRODUCT_BUILDERS: dict[str, Callable[[], dict[str, Callable[..., Any]]]] = {
     "network": _build_network_managers,
     "protect": _build_protect_managers,
     "access": _build_access_managers,
+    "innerspace": _build_innerspace_managers,
 }
 
 
@@ -178,13 +223,17 @@ class ManagerFactory:
         self,
         sessionmaker: async_sessionmaker[AsyncSession],
         cipher: ColumnCipher,
+        *,
+        on_manager_discard: Callable[[Any], None] | None = None,
     ) -> None:
         self._sm = sessionmaker
         self._cipher = cipher
         self._connection_cache: dict[tuple[str, str, str | None], Any] = {}
         self._domain_cache: dict[tuple[str, str, str, str | None], Any] = {}
         self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
-        self._builder_cache: dict[str, dict[str, Callable[[Any], Any]]] = {}
+        self._builder_cache: dict[str, dict[str, Callable[..., Any]]] = {}
+        self._listener_tasks: dict[int, asyncio.Task[None]] = {}
+        self._on_manager_discard = on_manager_discard
 
     @staticmethod
     def _site_scope(product: str, site: str | None) -> str | None:
@@ -200,6 +249,51 @@ class ManagerFactory:
         return None
 
     @staticmethod
+    def _connection_key_for(domain_key: tuple[str, str, str, str | None]) -> tuple[str, str, str | None]:
+        """The connection-cache key the domain manager at ``domain_key`` was built on."""
+        controller_id, product, _attr_name, site_scope = domain_key
+        return (controller_id, product, site_scope)
+
+    async def _stop_domain_managers(self, managers: list[Any]) -> None:
+        """Stop any dropped domain manager that owns a background task.
+
+        The Network EventManager runs a reconnecting websocket task; left
+        running after its connection manager is discarded it would keep
+        logging in with the old credentials.
+        """
+
+        async def _stop_all() -> None:
+            deferred_cancellation: asyncio.CancelledError | None = None
+            for manager in managers:
+                if self._on_manager_discard is not None:
+                    self._on_manager_discard(manager)
+                task = self._listener_tasks.pop(id(manager), None)
+                if task is not None and not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                stop = getattr(manager, "stop_listening", None)
+                if stop is None:
+                    continue
+                try:
+                    result = stop()
+                    if inspect.isawaitable(result):
+                        await result
+                except asyncio.CancelledError as exc:
+                    deferred_cancellation = deferred_cancellation or exc
+                except Exception as exc:
+                    logger.warning("Failed to stop %s listener: %s", type(manager).__name__, type(exc).__name__)
+            if deferred_cancellation is not None:
+                raise deferred_cancellation
+
+        await self._finish_cleanup_before_cancellation(_stop_all())
+
+    async def _start_listener(self, manager: Any) -> None:
+        try:
+            await manager.start_listening()
+        except Exception as exc:
+            logger.warning("Failed to start event listener: %s", type(exc).__name__)
+
+    @staticmethod
     async def _close_connection_manager(cm: Any) -> None:
         close = getattr(cm, "close", None) or getattr(cm, "aclose", None) or getattr(cm, "cleanup", None)
         if close is None:
@@ -208,8 +302,51 @@ class ManagerFactory:
         if asyncio.iscoroutine(result):
             await result
 
+    @staticmethod
+    async def _finish_cleanup_before_cancellation(cleanup: Coroutine[Any, Any, None]) -> None:
+        """Let cleanup finish, then preserve cancellation of its caller."""
+        cleanup_task = asyncio.create_task(cleanup)
+        caller_cancellation: asyncio.CancelledError | None = None
+        while not cleanup_task.done():
+            try:
+                await asyncio.shield(cleanup_task)
+            except asyncio.CancelledError as exc:
+                current_task = asyncio.current_task()
+                if current_task is not None and current_task.cancelling():
+                    caller_cancellation = caller_cancellation or exc
+                if cleanup_task.done():
+                    break
+
+        try:
+            cleanup_task.result()
+        except asyncio.CancelledError:
+            if caller_cancellation is not None:
+                raise caller_cancellation
+            raise
+        if caller_cancellation is not None:
+            raise caller_cancellation
+
+    async def _close_connection_managers(self, managers: list[Any], description: str) -> None:
+        """Close every removed connection before propagating cancellation."""
+
+        async def _close_all() -> None:
+            deferred_cancellation: asyncio.CancelledError | None = None
+            for cm in managers:
+                try:
+                    await self._close_connection_manager(cm)
+                except asyncio.CancelledError as exc:
+                    deferred_cancellation = deferred_cancellation or exc
+                except Exception as exc:
+                    logger.warning("Failed to close %s connection: %s", description, type(exc).__name__)
+            if deferred_cancellation is not None:
+                raise deferred_cancellation
+
+        await self._finish_cleanup_before_cancellation(_close_all())
+
     @classmethod
-    async def _require_initialized(cls, cm: Any, product: str) -> Any:
+    async def _require_initialized(cls, cm: Any, product: str, *, keep_on_failure: bool = False) -> Any:
+        """Return ``cm`` once initialized. On an unsuccessful login, close it, or with
+        ``keep_on_failure`` hand it back open on the raised error."""
         try:
             initialized = await cm.initialize()
         except BaseException:
@@ -219,22 +356,57 @@ class ManagerFactory:
                 logger.warning(
                     "Failed to close %s connection after initialization error: %s",
                     product,
-                    cleanup_error,
+                    type(cleanup_error).__name__,
                 )
             raise
         if initialized is True:
             return cm
+        # A fixed-text failure that keeps its category (auth, permission, timeout) and status.
+        failure = getattr(cm, "initialization_failure", None)
         detail = getattr(cm, "last_connection_error", None)
+        suffix = f": {detail}" if detail else ""
+        if keep_on_failure:
+            raise ControllerInitializationFailed(
+                f"Failed to initialize {product} controller connection{suffix}", connection_manager=cm
+            )
         try:
             await cls._close_connection_manager(cm)
         except Exception as cleanup_error:
             logger.warning(
                 "Failed to close %s connection after unsuccessful initialization: %s",
                 product,
-                cleanup_error,
+                type(cleanup_error).__name__,
             )
-        suffix = f": {detail}" if detail else ""
-        raise ConnectionError(f"Failed to initialize {product} controller connection{suffix}")
+        if isinstance(failure, ConnectionError):
+            raise failure
+        raise ControllerInitializationFailed(f"Failed to initialize {product} controller connection{suffix}")
+
+    @staticmethod
+    def gate_for(controller_id: str, product: str) -> Any:
+        """The controller operation gate for ``controller_id``'s ``product``.
+
+        Keyed by the stored controller id plus product, not by connection
+        manager: the managers cached here are replaced on invalidation and
+        healing, while the gate lasts for the life of the process.
+        """
+        return gate_for(controller_id, product)
+
+    async def _take_read_slot(self, controller_id: str, product: str) -> None:
+        """Under a read route, take the request's read slot before reaching the controller.
+
+        Only a stored controller gets a gate: an id that names none (a GraphQL
+        argument) is refused here, before a gate is created for it. The check
+        uses a session of its own, closed before the wait for a slot, so a
+        queued read holds no database connection.
+        """
+        if not in_read_scope():
+            return
+        if not any(key[0] == controller_id and key[1] == product for key in self._connection_cache):
+            async with self._sm() as session:
+                await get_controller(session, controller_id)
+        await take_read_slot(
+            self.gate_for(controller_id, product), controller_id=controller_id, label=f"{product} read"
+        )
 
     async def get_connection_manager(
         self,
@@ -244,6 +416,9 @@ class ManagerFactory:
         *,
         site: str | None = None,
     ) -> Any:
+        # Under a read route, this request takes its read slot on the
+        # controller application's gate before reaching the controller.
+        await self._take_read_slot(controller_id, product)
         site_scope = self._site_scope(product, site)
         key = (controller_id, product, site_scope)
         cm = self._connection_cache.get(key)
@@ -253,12 +428,16 @@ class ManagerFactory:
             cm = self._connection_cache.get(key)
             if cm is not None:
                 return cm
-            cm = await self._construct_connection_manager(
-                session,
-                controller_id,
-                product,
-                site=site_scope,
-            )
+            # Only InnerSpace keeps a failed manager; the other products' call is unchanged.
+            keep = {"keep_failed": True} if product == "innerspace" else {}
+            try:
+                cm = await self._construct_connection_manager(session, controller_id, product, site=site_scope, **keep)
+            except ControllerInitializationFailed as failure:
+                if failure.connection_manager is not None:
+                    # A kept InnerSpace manager: later requests use it, so a refused
+                    # login waits out its reconnect cool-down instead of logging in again.
+                    self._connection_cache[key] = failure.connection_manager
+                raise
             self._connection_cache[key] = cm
             return cm
 
@@ -269,7 +448,14 @@ class ManagerFactory:
         product: str,
         *,
         site: str | None = None,
+        keep_failed: bool = False,
     ) -> Any:
+        """Build and initialize a product's connection manager.
+
+        ``keep_failed`` keeps an InnerSpace manager whose login failed open and
+        hands it back on :class:`ControllerInitializationFailed`; the probe leaves
+        it unset, so it never caches what it builds.
+        """
         controller = await session.get(Controller, controller_id)
         if controller is None:
             raise ValueError(f"controller {controller_id} not found")
@@ -284,6 +470,7 @@ class ManagerFactory:
         #   - network: site, cache_timeout, max_retries, retry_delay
         #   - protect: site, api_key
         #   - access:  api_key, api_port
+        #   - innerspace: none; it is session-only and never receives the API token
         # Connections are NOT established at construction time — we must call
         # initialize() eagerly here so callers don't hang on the first
         # authenticated request. The MCP servers do this at startup; the
@@ -298,18 +485,14 @@ class ManagerFactory:
 
             cm: Any = NetCM(
                 host=host,
-                username=creds["username"],
-                password=creds["password"],
+                username=creds.get("username") or "",
+                password=creds.get("password") or "",
                 port=port,
                 site=site or "default",
                 verify_ssl=controller.verify_tls,
+                auth=UniFiAuth(api_key=creds.get("api_token") or None),
             )
-            # Stash a UniFiAuth carrying the controller's API token (if any)
-            # so managers that hit the official integration API (DPI today,
-            # potentially others later) can authenticate. None when the
-            # operator hasn't provided a token; consuming managers handle
-            # that case with a clear error rather than crashing.
-            cm.unifi_auth = UniFiAuth(api_key=creds.get("api_token") or None)
+            # Negotiate the same independent auth routes as the MCP runtime.
             return await self._require_initialized(cm, product)
         if product == "protect":
             from unifi_core.protect.managers.connection_manager import (
@@ -339,9 +522,30 @@ class ManagerFactory:
                 api_key=creds.get("api_token"),
             )
             return await self._require_initialized(cm, product)
+        if product == "innerspace":
+            from unifi_core.innerspace.managers.connection_manager import InnerSpaceConnectionManager
+
+            # Session only: a stored API token belongs to the other products and
+            # is never passed here. No tls_env_prefix: the API reads no
+            # INNERSPACE settings, so the manager neither warns nor hints at them.
+            try:
+                cm = InnerSpaceConnectionManager(
+                    host=host,
+                    username=creds.get("username") or "",
+                    password=creds.get("password") or "",
+                    port=port,
+                    verify_ssl=controller.verify_tls,
+                )
+            except ValueError:
+                # The manager's text is fixed; it never carries the address.
+                raise ControllerInitializationFailed(
+                    "Failed to initialize innerspace controller connection: the controller address is not a valid "
+                    "console host and port"
+                ) from None
+            return await self._require_initialized(cm, product, keep_on_failure=keep_failed)
         raise UnknownProduct(f"unknown product '{product}'")
 
-    def _builders_for(self, product: str) -> dict[str, Callable[[Any], Any]]:
+    def _builders_for(self, product: str) -> dict[str, Callable[..., Any]]:
         """Lazy-load (and cache) the per-product domain manager builder map."""
         cached = self._builder_cache.get(product)
         if cached is not None:
@@ -372,13 +576,13 @@ class ManagerFactory:
         site scope. Does NOT take the per-controller lock here —
         get_connection_manager already serializes the slow path
         (initialize()), and the rest of this function is a synchronous builder
-        call where a brief race on first-use produces last-writer-wins on the
-        cache, which is harmless because builders are pure and share the
-        cached connection manager for the same site.
+        call. Recheck the domain cache after awaiting the connection so concurrent
+        first-use callers share one manager and one listener startup task.
 
         Acquiring the lock here would deadlock — it's non-reentrant and
         get_connection_manager acquires the same lock.
         """
+        await self._take_read_slot(controller_id, product)
         site_scope = self._site_scope(product, site)
         key = (controller_id, product, attr_name, site_scope)
         cached = self._domain_cache.get(key)
@@ -394,9 +598,78 @@ class ManagerFactory:
             product,
             site=site_scope,
         )
-        instance = builder(cm)
+        # Another waiter may have populated the domain cache while connection
+        # initialization yielded. Reuse it before creating a background owner.
+        cached = self._domain_cache.get(key)
+        if cached is not None:
+            return cached
+        if product == "network" and attr_name == "firewall_manager":
+            # Legacy firewall route methods delegate to the guarded manager. Reuse
+            # the factory-cached instance so its network dependency and cache policy
+            # match all other route entry points for this controller/site.
+            traffic_route_manager = await self.get_domain_manager(
+                session,
+                controller_id,
+                product,
+                "traffic_route_manager",
+                site=site_scope,
+            )
+            # Awaiting the dependency yielded, so another caller may now own this
+            # manager. Preserve the single-instance factory contract.
+            cached = self._domain_cache.get(key)
+            if cached is not None:
+                return cached
+            instance = builder(cm, traffic_route_manager=traffic_route_manager)
+        elif product == "network" and attr_name == "traffic_route_manager":
+            network_manager = await self.get_domain_manager(
+                session,
+                controller_id,
+                product,
+                "network_manager",
+                site=site_scope,
+            )
+            cached = self._domain_cache.get(key)
+            if cached is not None:
+                return cached
+            instance = builder(cm, network_manager=network_manager)
+        else:
+            instance = builder(cm)
         self._domain_cache[key] = instance
+        if attr_name == "event_manager" and callable(getattr(instance, "start_listening", None)):
+            # Uncharged: a listener started while a bounded read runs must never draw on its budget.
+            self._listener_tasks[id(instance)] = create_uncharged_task(
+                self._start_listener(instance), name="api-event-listener"
+            )
         return instance
+
+    async def get_event_reader(
+        self,
+        session: AsyncSession,
+        controller_id: str,
+        product: str,
+        *,
+        site: str | None = None,
+    ) -> Any:
+        """An event manager for one bounded, one-shot read, never starting a listener.
+
+        Reuses the cached event manager when a route already built one (its
+        listener is already owned by the factory). Otherwise builds an uncached
+        instance on the cached connection: bounded evidence collection must not
+        leave a background websocket listener behind.
+        """
+        # A cached reader still reads the controller: take the slot first.
+        await self._take_read_slot(controller_id, product)
+        site_scope = self._site_scope(product, site)
+        key = (controller_id, product, "event_manager", site_scope)
+        cached = self._domain_cache.get(key)
+        if cached is not None:
+            return cached
+        builder = self._builders_for(product).get("event_manager")
+        if builder is None:
+            raise UnknownManager(f"product '{product}' has no domain manager named 'event_manager'")
+        cm = await self.get_connection_manager(session, controller_id, product, site=site_scope)
+        # A route may have built the cached manager while the connection initialized.
+        return self._domain_cache.get(key) or builder(cm)
 
     async def probe_controller(self, controller_id: str) -> dict:
         """Live connectivity probe across all products the controller advertises.
@@ -497,23 +770,25 @@ class ManagerFactory:
             ]
             if not healable:
                 return
-            # Domain managers may be bound to the blocked connections; sweep
-            # them synchronously with the pops (same invariant as
-            # invalidate_controller). Survivors rebuild from cached healthy
-            # connections on next use.
-            for k in [k for k in self._domain_cache if k[0] == controller_id]:
-                self._domain_cache.pop(k, None)
+            # A controller id covers every product and site on one console, so
+            # sweeping by it alone would stop a healthy Protect listener to heal a
+            # blocked Network one. Sweep synchronously with the pops, same
+            # invariant as invalidate_controller.
+            healed = set(healable)
+            dropped = [
+                self._domain_cache.pop(k)
+                for k in [k for k in self._domain_cache if self._connection_key_for(k) in healed]
+            ]
             removed = [self._connection_cache.pop(k) for k in healable]
+            try:
+                await self._stop_domain_managers(dropped)
+            finally:
+                await self._close_connection_managers(removed, "auth-blocked")
             logger.info(
                 "Probe succeeded; dropping %d auth-blocked cached connection(s) for controller %s",
                 len(removed),
                 controller_id,
             )
-            for cm in removed:
-                try:
-                    await self._close_connection_manager(cm)
-                except Exception as exc:
-                    logger.warning("Failed to close auth-blocked connection for controller %s: %s", controller_id, exc)
 
     async def invalidate_controller(self, controller_id: str) -> None:
         """Drop all cached managers for a controller and dispose their sessions."""
@@ -523,13 +798,11 @@ class ManagerFactory:
             # state: a domain-cache miss followed by a connection-cache hit on
             # an entry still awaiting close would rebuild a domain manager
             # around a disposed session and its pre-rotation credentials.
-            for k in [k for k in self._domain_cache if k[0] == controller_id]:
-                self._domain_cache.pop(k, None)
+            dropped = [self._domain_cache.pop(k) for k in [k for k in self._domain_cache if k[0] == controller_id]]
             removed = [
                 self._connection_cache.pop(k) for k in [k for k in self._connection_cache if k[0] == controller_id]
             ]
-            for cm in removed:
-                try:
-                    await self._close_connection_manager(cm)
-                except Exception as exc:
-                    logger.warning("Failed to close invalidated controller connection %s: %s", controller_id, exc)
+            try:
+                await self._stop_domain_managers(dropped)
+            finally:
+                await self._close_connection_managers(removed, "invalidated controller")

@@ -46,7 +46,36 @@ def test_serializer_maps_core_and_traffic_data():
     assert flow.bytes_tx == 2310
     assert flow.flow_start_time == 1779742800000
     assert flow.time == 1779742801200
-    assert "region" not in flow.destination.model_dump()
+    # This recorded record has no region; the manager's dump must not invent one.
+    assert "region" not in flow.destination.model_dump(exclude_none=True)
+
+
+def test_query_accepts_port_filters_and_rejects_out_of_range():
+    q = TrafficFlowQuery(time_from=1, time_to=2, source_port=[51514], destination_port=[443, 7680])
+    assert q.source_port == [51514]
+    assert q.destination_port == [443, 7680]
+    for kwargs in ({"source_port": [-1]}, {"destination_port": [65536]}):
+        with pytest.raises(ValidationError):
+            TrafficFlowQuery(time_from=1, time_to=2, **kwargs)
+
+
+def test_serializer_maps_endpoint_ports():
+    flow = traffic_flow_from_controller(_first_record())
+    assert flow.source.port == 51514
+    assert flow.destination.port == 443
+
+
+@pytest.mark.parametrize("raw_port", [None, "", "443", True, -1, 65536, 1.5])
+def test_serializer_drops_malformed_port(raw_port):
+    flow = traffic_flow_from_controller({"destination": {"ip": "203.0.113.20", "port": raw_port}})
+    assert flow.destination.port is None
+    assert flow.destination.ip == "203.0.113.20"
+    assert "port" not in flow.model_dump(exclude_none=True)["destination"]
+
+
+def test_serializer_keeps_port_zero():
+    flow = traffic_flow_from_controller({"source": {"port": 0}})
+    assert flow.source.port == 0
 
 
 def test_endpoint_name_falls_back_to_host_name():
@@ -172,3 +201,53 @@ def test_statistics_skips_null_region_subentry():
 
     stats = traffic_flow_statistics_from_controller({"allowed_count_by_region_by_risk": {"US": {"low": 5}, "DE": None}})
     assert stats.allowed_count_by_region_by_risk == {"US": {"low": 5}}
+
+
+def test_endpoints_carry_the_region():
+    flow = traffic_flow_from_controller({"source": {"region": "DE"}, "destination": {"region": "US"}})
+    assert (flow.source.region, flow.destination.region) == ("DE", "US")
+    blank = traffic_flow_from_controller({"source": {"region": ""}, "destination": {"region": 7}})
+    assert (blank.source.region, blank.destination.region) == (None, None)
+
+
+def test_destination_region_filter_matches_the_controllers_uppercase_codes():
+    # A lowercase code returns 200 with zero flows.
+    query = TrafficFlowQuery(time_from=1, time_to=2, destination_region=["us", "De"])
+    assert query.destination_region == ["US", "DE"]
+
+
+def test_filters_that_match_nothing_by_spelling_are_normalized():
+    query = TrafficFlowQuery(
+        time_from=1, time_to=2, destination_region=[" nl "], destination_domain=[" WWW.Example.Test "], service=[" DNS"]
+    )
+    assert query.destination_region == ["NL"]
+    assert query.destination_domain == ["www.example.test"]
+    assert query.service == ["DNS"]
+
+
+_LIST_FILTERS = [name for name, field in TrafficFlowQuery.model_fields.items() if "list[" in str(field.annotation)]
+
+
+@pytest.mark.parametrize("name", _LIST_FILTERS)
+def test_an_empty_filter_is_refused_not_dropped(name):
+    with pytest.raises(ValidationError):
+        TrafficFlowQuery(time_from=1, time_to=2, **{name: []})
+
+
+@pytest.mark.parametrize("name", [name for name in _LIST_FILTERS if not name.endswith("_port")])
+@pytest.mark.parametrize("value", ["", "  "])
+def test_a_blank_filter_value_is_refused(name, value):
+    with pytest.raises(ValidationError):
+        TrafficFlowQuery(time_from=1, time_to=2, **{name: [value]})
+
+
+@pytest.mark.parametrize(
+    "policies,domains,expected",
+    [
+        (["x", None, {"type": "FIREWALL"}], ["a.test", None, 7], ([{"type": "FIREWALL"}], ["a.test"])),
+        ({"a": 1}, "a.test", ([], [])),
+    ],
+)
+def test_malformed_entries_do_not_fail_the_page(policies, domains, expected):
+    flow = traffic_flow_from_controller({"policies": policies, "destination": {"domains": domains}})
+    assert (flow.policies, flow.destination.domains) == expected

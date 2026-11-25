@@ -4,8 +4,11 @@ dynamic = ["version"]
 description = "UniFi controller connectivity: auth, detection, retry, exceptions"
 requires-python = ">=3.13"
 dependencies = [
-    "aiohttp>=3.14.3",
-    "pydantic>=2.10.0",
+    "aiohttp>=3.14.5",
+    # Published wheels do not consume uv.lock; keep aiohttp's advisory-safe
+    # multidict floor explicit so upgrades cannot retain a vulnerable install.
+    "multidict>=6.9.1",
+    "pydantic>=2.13.5",
     "pyyaml>=6.0",
 ]
 
@@ -17,18 +20,24 @@ dependencies = [
 [project.optional-dependencies]
 network = ["aiounifi>=92"]
 protect = [
-    "uiprotect>=15.14.2",
+    # Camera/light public setters require a Protect API key; see the Protect README.
+    "uiprotect>=16.16.1,<17",
     # uiprotect permits older PyJWT releases; published Core wheels must enforce
     # the advisory-safe floor even when installed over an existing environment.
-    "PyJWT>=2.13.0",
+    "PyJWT>=2.15.0",
 ]
-access = ["py-unifi-access>=1.1.1"]
+access = ["py-unifi-access>=1.6.1"]
 
 [dependency-groups]
 dev = [
+    "omegaconf>=2.3.0",
     "pytest>=9.0.3",
     "pytest-asyncio>=0.21.0",
     "aioresponses>=0.7.9",
+    # Generates the self-signed certificate for the real TLS handshake tests.
+    "cryptography>=50.0.1",
+    # Validates the committed incident-evidence JSON Schema and its golden corpus.
+    "jsonschema>=4.26.0",
 ]
 
 [build-system]
@@ -38,6 +47,7 @@ build-backend = "hatchling.build"
 [tool.hatch.version]
 source = "vcs"
 raw-options.root = "../.."
+raw-options.dist_name = "unifi-core"
 raw-options.tag_regex = "^core/v(?P<version>\\d+(?:\\.\\d+)*)(?:\\S*)$"
 raw-options.git_describe_command = ["git", "describe", "--dirty", "--tags", "--long", "--match", "core/v*"]
 raw-options.fallback_version = "0.0.0"

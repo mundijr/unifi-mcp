@@ -142,11 +142,14 @@ If the PR introduces lint errors, request fixes via fork-edit (trusted contribut
 review comment (first-time contributors).
 
 **Cross-package import check:** When a PR adds a new cross-package import (e.g., `unifi-network`
-importing from `unifi-core`), verify the dependency is declared in `pyproject.toml`. PRs that add
-cross-package imports without updating `pyproject.toml` silently skip the `check-pin-alignment` CI
-gate, which enforces version floor consistency across packages. If the import is new and no
-`pyproject.toml` change is present, flag it as a potential blocker and request an explicit floor
-bump to the imported package's minimum version.
+importing from `unifi-core`), verify the dependency is declared in `pyproject.toml`. The
+`check-pin-alignment` CI gate runs on source changes and fails when a module imports a symbol, or
+reaches a module or class attribute, that the declared floor version of `unifi-core` or
+`unifi-mcp-shared` does not provide. Network and API manager calls are also checked against the
+floor. It cannot see other calls on instances (for example a new method on a Protect or Access
+manager), imports inside function bodies, or imports guarded by `try/except ImportError`. If the PR
+uses newer upstream API in those ways and no `pyproject.toml` change is present, flag it as a
+potential blocker and request an explicit floor bump to the imported package's minimum version.
 
 #### 1B: F-String Logger — Hard Blocker
 
@@ -427,6 +430,10 @@ There is no goodwill concern — a bot is a tool whose value is the idea, not th
 
 ## Step 1b — Post Feedback With the Right Review Type
 
+**Copilot review threads are not approval gates.** "Open Copilot reviews" shown on a GitHub PR are review threads/comments, not a blocking review state — they do not by themselves prevent merge the way a human REQUEST_CHANGES review does. Do not treat an unresolved Copilot thread as a hard blocker unless its content identifies a real issue; verify against the actual PR review state (`gh pr view --json reviews`), not the presence of Copilot comments.
+
+**PR head can drift between pre-submit refresh and GitHub accepting the review.** Refreshing the PR head immediately before posting a formal review (REQUEST_CHANGES or otherwise) does not guarantee the review lands against that exact commit — a contributor can push a new commit in the narrow window between your refresh and GitHub accepting the review call, silently attaching your review to a stale diff. Re-check the PR head SHA right before submitting, and re-verify after submission that the review's `commit_id` matches what you expect.
+
 When you find merge blockers in Step 1, submit your GitHub review as **`request-changes`**, not
 as `comment`. This prevents accidental merge and signals mandatory work clearly.
 
@@ -630,7 +637,7 @@ Resolution:
 4. Push the regenerated artifacts and wait for CI to re-run.
 5. Proceed with the standard review checklist on the rebased branch.
 
-Do not merge both PRs in rapid succession without first checking for shared artifact dependencies.
+Do not merge both PRs in rapid succession without first checking for shared artifact dependencies. Release-batch check: if an open PR touches the same package as a diff just merged, fold it into the same release batch instead of tagging early; if not, tag now and start the next batch with that PR.
 
 ---
 
@@ -752,9 +759,15 @@ may be working from a stale branch or an AI hallucination. Before accepting the 
    may have shifted and their fix may have merge conflicts that invalidate the analysis.
 Only after all three checks pass should you treat the AI-traced diagnosis as actionable.
 
-**Gotcha: hardware-specific bug reports still need the UniFi OS version, even when well-investigated.** A well-investigated hardware-specific bug report (device the maintainer lacked access to) omitted the OS version needed to correlate against a firmware-version block. Always request it explicitly.
+**Gotcha: hardware-specific bug reports still need the UniFi OS version, even when well-investigated.** A well-investigated hardware-specific bug report (device the maintainer lacked access to) omitted the OS version needed to correlate against a firmware-version block. Always request it explicitly. Similarly, don't close an issue on the reporter's say-so that a sub-issue "implemented" it — verify the sub-issue's acceptance criteria cover the parent issue's full scope and that the fix shipped in a released version (not just merged to `main`) before closing.
 
 ---
+
+## Copilot PR-Review Calibration
+
+**Governance note:** Copilot Code Review's own configuration is live and mutable — the source of truth for what Copilot reads (instructions/config files) and who can change it must be tightly scoped and audited, the same way code changes are. Treat Copilot config changes with the same rigor as the quality gate above, not as a lower-stakes doc change.
+
+When automating GitHub Copilot code review on unifi-mcp PRs, calibrate methodology, budget, and scope around one theme: optimize for the real operational outcome (faster, trustworthy community PR/issue triage) rather than maximizing raw review coverage. Treat Copilot review output as an input to the existing quality gate checklist above, not a replacement for it — apply the same hard-blocker/minor-item triage and evidence-first standards to Copilot-sourced findings as to human or dual-subagent findings.
 
 ## Quick Reference — Gate Summary
 
@@ -764,7 +777,7 @@ Only after all three checks pass should you treat the AI-traced diagnosis as act
 | PR type (Gate 0) | Routing gate | PR description + linked issue | Applying feature-addition checklist to a governance/refactor PR |
 | Design fit (Gate 0) | Feature PR primary | Scope, duplication, project intent | Mechanical gates pass but tool is out of scope |
 | Ruff lint (Gate 1A) | Hard block | Output of `make lint` | Lint violations not run or not fixed |
-| Cross-package imports (Gate 1A) | Potential block | PR diff + pyproject.toml | New import without floor bump skips check-pin-alignment CI |
+| Cross-package imports (Gate 1A) | Potential block | PR diff + pyproject.toml | New upstream method call on a Protect/Access/Relay instance, or guarded/function-local import, without floor bump is invisible to check-pin-alignment CI |
 | F-string loggers (Gate 1B) | Hard block | `*_manager.py` | Manager layer even when tool layer is clean; full-payload calls promoted to INFO |
 | No-issue-refs in test strings (Gate 1B) | Hard block | Test docstrings and comment strings in PR diff | `#NNN` literals in pytest docstrings/parameterize IDs invisible to logger scanner |
 | Pydantic model wiring (Gate 2) | Critical (silent) | `unifi-core/models/<domain>.py` + tool `to_controller_update` call | Domain model exists but tool bypasses it with raw dict |

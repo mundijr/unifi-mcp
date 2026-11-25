@@ -11,13 +11,21 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from unifi_core.confirmation import create_preview, delete_preview, toggle_preview, update_preview
+from unifi_core.exceptions import UniFiNotFoundError
 from unifi_core.network.models.firewall import (
+    FirewallGroup,
     firewall_group_from_controller,
     firewall_zone_from_controller,
     legacy_firewall_rule_from_controller,
     legacy_policy_error,
     normalize_policy_enums,
     normalize_policy_update,
+    prepare_policy_update,
+    validate_group_create,
+    validate_group_update,
+    validate_policy_port_targeting,
+    validate_policy_selectors,
+    validate_zone_targeting,
 )
 from unifi_core.network.read_views import LEGACY_ENGINE_HINT, shape_firewall_policy_list
 from unifi_core.redaction import redact_sensitive_fields
@@ -28,17 +36,19 @@ logger = logging.getLogger(__name__)
 
 @server.tool(
     name="unifi_list_firewall_policies",
+    auth="either",
     description=(
         "List firewall policies configured on the Unifi Network controller. "
         "Returns V2 zone-based targeting (zone_id, matching_target, matching_target_type, "
-        "IPs, network IDs).\n\n"
+        "IPs, network IDs, client MACs, IP/port groups, port matching).\n\n"
         "Filters: search (name substring), action (ALLOW/BLOCK/REJECT), enabled_only, "
         "limit (default 50), include_predefined. By default (summary=true) returns a curated "
-        "entry per policy (id, name, enabled, action, rule_index, description + source/destination "
-        "targeting). Set summary=false for the full fw_from_controller().model_dump() shape "
-        "including protocol, schedule, logging, ip_version, index, etc."
+        "entry per policy (id, name, enabled, action, rule_index, description, protocol + "
+        "source/destination targeting incl. port_matching_type/port/port_group_id when set). "
+        "Set summary=false for the full fw_from_controller().model_dump() shape including "
+        "schedule, logging, ip_version, connection_state_type, index, etc."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def list_firewall_policies(
     search: Annotated[
@@ -75,7 +85,7 @@ async def list_firewall_policies(
     """Lists firewall policies for the current UniFi site.
 
     Returns V2 zone-based policy fields (zone_id, matching_target, matching_target_type)
-    in source/destination. Legacy V1 ruleset support was removed in #210.
+    in source/destination. Legacy V1 ruleset support has been removed.
     """
     try:
         policies = await firewall_manager.get_firewall_policies(include_predefined=include_predefined)
@@ -95,8 +105,9 @@ async def list_firewall_policies(
 
 @server.tool(
     name="unifi_get_firewall_policy_details",
+    auth="either",
     description="Get detailed configuration for a specific firewall policy by ID.",
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def get_firewall_policy_details(
     policy_id: Annotated[
@@ -145,9 +156,7 @@ async def get_firewall_policy_details(
     try:
         if not policy_id:
             return {"success": False, "error": "policy_id is required"}
-        policies = await firewall_manager.get_firewall_policies(include_predefined=True)
-        policies_raw = [p.raw if hasattr(p, "raw") else p for p in policies]
-        policy = next((p for p in policies_raw if p.get("_id") == policy_id), None)
+        policy = await _read_policy(policy_id)
         if not policy:
             return {
                 "success": False,
@@ -209,14 +218,12 @@ async def toggle_firewall_policy(
     }
     """
     try:
-        policies = await firewall_manager.get_firewall_policies(include_predefined=True)
-        policy_obj = next((p for p in policies if p.id == policy_id), None)
-        if not policy_obj or not policy_obj.raw:
+        policy = await _read_policy(policy_id)
+        if not policy:
             return {
                 "success": False,
                 "error": f"Firewall policy with ID '{policy_id}' not found.",
             }
-        policy = policy_obj.raw
 
         current_state = policy.get("enabled", False)
         policy_name = policy.get("name", policy_id)
@@ -239,11 +246,8 @@ async def toggle_firewall_policy(
         success = await firewall_manager.toggle_firewall_policy(policy_id)
 
         if success:
-            toggled_policy_obj = next(
-                (p for p in await firewall_manager.get_firewall_policies(include_predefined=True) if p.id == policy_id),
-                None,
-            )
-            final_state = toggled_policy_obj.enabled if toggled_policy_obj else new_state
+            toggled_policy = await _read_policy(policy_id)
+            final_state = toggled_policy.get("enabled", False) if toggled_policy else new_state
 
             logger.info("Successfully toggled firewall policy '%s' (%s) to %s", policy_name, policy_id, final_state)
             return {
@@ -254,11 +258,8 @@ async def toggle_firewall_policy(
             }
         else:
             logger.error("Failed to toggle firewall policy '%s' (%s). Manager returned false.", policy_name, policy_id)
-            policy_after_toggle_obj = next(
-                (p for p in await firewall_manager.get_firewall_policies(include_predefined=True) if p.id == policy_id),
-                None,
-            )
-            state_after = policy_after_toggle_obj.enabled if policy_after_toggle_obj else "unknown"
+            policy_after_toggle = await _read_policy(policy_id)
+            state_after = policy_after_toggle.get("enabled", False) if policy_after_toggle else "unknown"
             return {
                 "success": False,
                 "policy_id": policy_id,
@@ -271,34 +272,57 @@ async def toggle_firewall_policy(
 
 
 def _validate_zone_targeting(validated_data: Dict[str, Any]) -> str | None:
-    """Validate matching_target_type requirements for zone-based policies.
+    """Every targeting rule, as one message or None, for the create preview.
 
-    Returns an error message string if validation fails, or None if valid.
+    A delegate: the rules themselves live in ``unifi_core`` so the API dispatcher and
+    the update path apply the same ones. Kept under this name because the create tool
+    reads better for it.
     """
-    for direction in ("source", "destination"):
-        ep = validated_data.get(direction, {})
-        if not isinstance(ep, dict):
-            continue
-        target = ep.get("matching_target")
-        if target in ("IP", "NETWORK") and not ep.get("matching_target_type"):
-            expected = "'SPECIFIC' or 'OBJECT'" if target == "IP" else "'OBJECT'"
-            return "%s.matching_target_type is required when matching_target is '%s'. Use %s." % (
-                direction,
-                target,
-                expected,
-            )
-        if target == "IP":
-            target_type = ep.get("matching_target_type")
-            if target_type == "OBJECT" and not ep.get("ip_group_id"):
-                return (
-                    "%s.ip_group_id is required when matching_target is 'IP' with matching_target_type 'OBJECT'."
-                    % direction
-                )
-            if target_type != "OBJECT" and not ep.get("ips"):
-                return "%s.ips array is required when matching_target is 'IP'." % direction
-        if target == "NETWORK" and not ep.get("network_ids"):
-            return "%s.network_ids array is required when matching_target is 'NETWORK'." % direction
+    if error := validate_zone_targeting(validated_data):
+        return error
+    try:
+        validate_policy_port_targeting(validated_data)
+        validate_policy_selectors(validated_data)
+    except ValueError as exc:
+        return str(exc)
     return None
+
+
+def _selector_applied(key: str, expected: Any, actual: Dict[str, Any]) -> bool:
+    """Whether the controller's re-read shows an updated endpoint key as applied.
+
+    ``prepare_policy_update`` marks a retired selector with ``None`` and the manager
+    removes the key from the PUT body, so the controller may answer with the key gone
+    or with its own empty default. Both mean retired; only a surviving value does not.
+    A caller clearing a selector with ``[]`` or ``""`` gets the same answer: the
+    controller drops an empty selector rather than storing it. So does an inversion
+    flag set to ``False``, by the caller or by retirement when the update leaves the
+    target it belongs to: under the new target the controller drops the key.
+    """
+    if expected is None or expected is False or expected == [] or expected == "":
+        return not actual.get(key)
+    return actual.get(key) == expected
+
+
+def _field_applied(field: str, expected: Any, actual: Dict[str, Any]) -> bool:
+    """Whether the re-read policy shows an updated top-level, non-dict field as applied.
+
+    A text field cleared with ``""`` (``description``) counts as applied when the
+    controller answers with an empty string or omits the key; any other value
+    must match exactly.
+    """
+    if expected == "":
+        return not actual.get(field)
+    return actual.get(field) == expected
+
+
+async def _read_policy(policy_id: str) -> Dict[str, Any] | None:
+    """The stored policy document, or None when the controller has no such policy."""
+    try:
+        policy = await firewall_manager.get_firewall_policy_by_id(policy_id)
+    except UniFiNotFoundError:
+        return None
+    return policy.raw if isinstance(policy.raw, dict) else None
 
 
 @server.tool(
@@ -310,8 +334,13 @@ def _validate_zone_targeting(validated_data: Dict[str, Any]) -> str | None:
         "targeting: matching_target='IP', matching_target_type='SPECIFIC', "
         "ips=[...]. For network targeting: matching_target='NETWORK', "
         "matching_target_type='OBJECT', network_ids=[...]. For any in zone: "
-        "matching_target='ANY'. Use unifi_list_firewall_zones to discover "
-        "zone_ids; unifi_list_networks for network_ids."
+        "matching_target='ANY'. For client targeting: matching_target='CLIENT', "
+        "client_macs=[...]. For port targeting (same source/destination dict): "
+        "port_matching_type='SPECIFIC', port='53,853' (a single string, not a 'ports' "
+        "array) or port_matching_type='OBJECT', port_group_id=<port group>; set protocol "
+        "to tcp, udp or tcp_udp. Use unifi_list_firewall_zones to discover zone_ids; "
+        "unifi_list_networks for network_ids; unifi_list_firewall_groups for "
+        "ip_group_id/port_group_id."
     ),
     permission_category="firewall_policies",
     permission_action="create",
@@ -327,9 +356,12 @@ async def create_firewall_policy(
                 "destination (same structure). For IP targeting: matching_target='IP', "
                 "matching_target_type='SPECIFIC', ips=[...]. For network targeting: "
                 "matching_target='NETWORK', matching_target_type='OBJECT', "
-                "network_ids=[...]. For any in zone: matching_target='ANY'. Optional: "
-                "enabled, description, protocol, connection_state_type, connection_states, "
-                "ip_version, schedule, logging."
+                "network_ids=[...]. For any in zone: matching_target='ANY'. For clients: "
+                "matching_target='CLIENT', client_macs=[...]. Ports on either side: "
+                "port_matching_type='SPECIFIC' + port='53,853' (a single string, not a "
+                "'ports' array) or 'OBJECT' + port_group_id. Optional: enabled, description, "
+                "protocol, connection_state_type, connection_states, ip_version, "
+                "schedule, logging."
             )
         ),
     ],
@@ -346,7 +378,7 @@ async def create_firewall_policy(
             "error": "policy_data must be a non-empty dictionary.",
         }
 
-    # Reject legacy V1 fields up front with an actionable migration error (#210).
+    # Reject legacy V1 fields up front with an actionable migration error.
     legacy_error = legacy_policy_error(policy_data)
     if legacy_error:
         return {"success": False, "error": legacy_error}
@@ -473,9 +505,14 @@ async def create_firewall_policy(
     name="unifi_update_firewall_policy",
     description=(
         "Update specific fields of an existing V2 zone-based firewall policy by ID. "
-        "Accepts: name, action (ALLOW/BLOCK/REJECT), enabled, source, destination, "
-        "protocol, ip_version, index, logging, connection_state_type, connection_states, "
-        "schedule."
+        "Accepts: name, description, action (ALLOW/BLOCK/REJECT), enabled, source, "
+        "destination, protocol, ip_version, logging, connection_state_type, "
+        "connection_states, schedule. source/destination are deep-merged with the current policy and accept "
+        "the same targeting and port fields as create (matching_target, port_matching_type, "
+        "port, port_group_id, client_macs); the merged result is checked for port shape and "
+        "selector activation, while the zone/IP/NETWORK completeness rules are checked on "
+        "create only. To change policy order use unifi_reorder_firewall_policies; index is "
+        "rejected here."
     ),
     permission_category="firewall_policies",
     permission_action="update",
@@ -492,9 +529,16 @@ async def update_firewall_policy(
         Dict[str, Any],
         Field(
             description=(
-                "Dictionary of V2 zone-based fields to update: name, action "
-                "(ALLOW/BLOCK/REJECT), enabled, source, destination, protocol, ip_version, "
-                "index, logging, connection_state_type, connection_states, schedule."
+                "Dictionary of V2 zone-based fields to update: name, description "
+                "('' clears it), action (ALLOW/BLOCK/REJECT), enabled, source, destination, "
+                "protocol, ip_version, logging, connection_state_type, connection_states, "
+                "schedule. Any other top-level key is refused by name, not dropped. "
+                "Partial source/destination dicts are merged with the current policy; "
+                "port_matching_type='SPECIFIC' needs port, 'OBJECT' needs port_group_id, and "
+                "switching port_matching_type, matching_target or matching_target_type "
+                "retires the stored selectors the new values no longer use "
+                "(port/port_group_id/client_macs/ips/ip_group_id/network_ids) automatically. "
+                "index is not accepted here; use unifi_reorder_firewall_policies to change order."
             )
         ),
     ],
@@ -509,8 +553,9 @@ async def update_firewall_policy(
         return {"success": False, "error": "policy_id is required"}
     if not update_data:
         return {"success": False, "error": "update_data cannot be empty"}
-
     try:
+        # normalize_policy_update is the shared MCP/API boundary; it rejects index
+        # (the V2 endpoint silently ignores it) before any controller read or write.
         validated_data = normalize_policy_update(update_data)
     except ValueError as e:
         return {"success": False, "error": str(e)}
@@ -518,14 +563,20 @@ async def update_firewall_policy(
     updated_fields_list = list(validated_data.keys())
 
     try:
-        policies = await firewall_manager.get_firewall_policies(include_predefined=True)
-        current_policy_obj = next((p for p in policies if p.id == policy_id), None)
-        if not current_policy_obj or not current_policy_obj.raw:
+        current = await _read_policy(policy_id)
+        if not current:
             return {
                 "success": False,
                 "error": "Firewall policy with ID '%s' not found." % policy_id,
             }
-        current = current_policy_obj.raw
+
+        # Retire deactivated selectors and validate each updated side as merged. The
+        # manager runs the same step before its PUT; it is repeated here so the preview
+        # shows the retired selectors and fails the same way.
+        try:
+            validated_data = prepare_policy_update(current, validated_data)
+        except ValueError as e:
+            return {"success": False, "error": str(e)}
 
         if not confirm:
             return redact_sensitive_fields(
@@ -541,44 +592,31 @@ async def update_firewall_policy(
 
         logger.info("Updating firewall policy '%s' fields: %s", policy_id, ", ".join(updated_fields_list))
 
-        success = await firewall_manager.update_firewall_policy(policy_id, validated_data)
+        # The stored document just read is passed on, so the manager merges into it
+        # without reading the policy a second time.
+        success = await firewall_manager.update_firewall_policy(policy_id, validated_data, current=current)
 
         if success:
-            updated_policy_obj = next(
-                (p for p in await firewall_manager.get_firewall_policies(include_predefined=True) if p.id == policy_id),
-                None,
-            )
-            updated_details = updated_policy_obj.raw if updated_policy_obj else {}
+            updated_details = await _read_policy(policy_id) or {}
 
             # Verify the controller actually applied the requested changes.
             # For nested dicts (source, destination, schedule), check that each
             # requested key-value is present in the response (subset check),
             # since deep_merge preserves unmentioned sibling keys.
+            # The log names the field, never the value: an update payload can carry a
+            # MAC address, and a MAC never goes to a log.
             mismatched = []
             for field, expected in validated_data.items():
                 actual = updated_details.get(field)
                 if isinstance(expected, dict) and isinstance(actual, dict):
                     for k, v in expected.items():
-                        if actual.get(k) != v:
+                        if not _selector_applied(k, v, actual):
                             mismatched.append(field)
-                            logger.warning(
-                                "Firewall policy %s field '%s.%s' not applied: expected %s, got %s",
-                                policy_id,
-                                field,
-                                k,
-                                v,
-                                actual.get(k),
-                            )
+                            logger.warning("Firewall policy %s field '%s.%s' not applied", policy_id, field, k)
                             break
-                elif actual != expected:
+                elif not _field_applied(field, expected, updated_details):
                     mismatched.append(field)
-                    logger.warning(
-                        "Firewall policy %s field '%s' not applied: expected %s, got %s",
-                        policy_id,
-                        field,
-                        expected,
-                        actual,
-                    )
+                    logger.warning("Firewall policy %s field '%s' not applied", policy_id, field)
             if mismatched:
                 return redact_sensitive_fields(
                     {
@@ -616,14 +654,17 @@ async def update_firewall_policy(
 
 @server.tool(
     name="unifi_get_firewall_policy_ordering",
+    auth="both",
     description=(
         "Get user-defined firewall policy ordering for a source/destination firewall zone pair. "
         "Returns policy IDs from the UniFi public integration API (UUIDs); these IDs are scoped "
         "to the ordering tool family — pass them ONLY to unifi_reorder_firewall_policies. They "
         "do NOT correspond to the policy IDs returned by unifi_list_firewall_policies or any "
-        "other controller-API firewall tool. Requires a UniFi API key (UNIFI_API_KEY)."
+        "other controller-API firewall tool. Requires UNIFI_NETWORK_API_KEY (or UNIFI_API_KEY on "
+        "the UNIFI_HOST console) and session credentials. "
+        "The current ordering path requires a legacy connection even when Integration zone UUIDs are supplied."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def get_firewall_policy_ordering(
     source_firewall_zone_id: Annotated[
@@ -657,13 +698,15 @@ async def get_firewall_policy_ordering(
 
 @server.tool(
     name="unifi_reorder_firewall_policies",
+    auth="both",
     description=(
         "Reorder user-defined firewall policies for a source/destination firewall zone pair. "
         "Pass the complete orderedFirewallPolicyIds object obtained from "
         "unifi_get_firewall_policy_ordering (beforeSystemDefined + afterSystemDefined arrays). "
         "These IDs are integration-API UUIDs scoped to the ordering tool family — they are NOT "
-        "the policy IDs returned by unifi_list_firewall_policies. Requires confirmation and a "
-        "UniFi API key (UNIFI_API_KEY)."
+        "the policy IDs returned by unifi_list_firewall_policies. Requires confirmation, "
+        "UNIFI_NETWORK_API_KEY (or UNIFI_API_KEY on the UNIFI_HOST console) and session credentials. "
+        "The current ordering path requires a legacy connection even when Integration zone UUIDs are supplied."
     ),
     permission_category="firewall_policies",
     permission_action="update",
@@ -774,10 +817,116 @@ async def reorder_firewall_policies(
         return {"success": False, "error": f"Failed to reorder firewall policies: {e}"}
 
 
+_V2_ORDER_SCOPE = (
+    "These IDs are scoped to the V2 firewall policy tool family — do not pass them to "
+    "unifi_get_firewall_policy_ordering, unifi_reorder_firewall_policies or other Integration API tools."
+)
+_V2_ZONE_ID = "V2 firewall zone ID from unifi_list_firewall_zones"
+
+
+@server.tool(
+    name="unifi_get_firewall_policy_order",
+    auth="local_only",
+    description=(
+        "Get the order of the user-defined firewall policies between two zones through the V2 API, "
+        "as V2 policy IDs split into before_predefined_ids and after_predefined_ids. "
+        "Requires Network session credentials. " + _V2_ORDER_SCOPE
+    ),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
+)
+async def get_firewall_policy_order(
+    source_zone_id: Annotated[str, Field(description="Source " + _V2_ZONE_ID)],
+    destination_zone_id: Annotated[str, Field(description="Destination " + _V2_ZONE_ID)],
+) -> Dict[str, Any]:
+    """Get the V2 order of the user-defined firewall policies for a zone pair."""
+    try:
+        order = await firewall_manager.get_firewall_policy_order_v2(source_zone_id, destination_zone_id)
+        return {
+            "success": True,
+            "source_zone_id": source_zone_id,
+            "destination_zone_id": destination_zone_id,
+            "order": order,
+        }
+    except Exception as e:
+        logger.error("Error getting V2 firewall policy order: %s", e, exc_info=True)
+        return {"success": False, "error": "Failed to get firewall policy order: %s" % e}
+
+
+@server.tool(
+    name="unifi_set_firewall_policy_order",
+    auth="local_only",
+    description=(
+        "Reorder the user-defined firewall policies between two zones through the V2 API, with a "
+        "read-back of the applied order. Pass every current policy ID from "
+        "unifi_get_firewall_policy_order. Requires confirmation and Network session credentials. " + _V2_ORDER_SCOPE
+    ),
+    permission_category="firewall_policies",
+    permission_action="update",
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+)
+async def set_firewall_policy_order(
+    source_zone_id: Annotated[str, Field(description="Source " + _V2_ZONE_ID)],
+    destination_zone_id: Annotated[str, Field(description="Destination " + _V2_ZONE_ID)],
+    before_predefined_ids: Annotated[
+        list[str],
+        Field(description="V2 policy IDs to place before the predefined policies, first match first"),
+    ],
+    after_predefined_ids: Annotated[
+        list[str],
+        Field(
+            description=(
+                "V2 policy IDs to place after the predefined policies, first match first. Together with "
+                "before_predefined_ids, exactly the pair's current user policy IDs"
+            )
+        ),
+    ],
+    confirm: Annotated[
+        bool,
+        Field(description="When true, applies the reorder. When false (default), returns a preview"),
+    ] = False,
+) -> Dict[str, Any]:
+    """Reorder the user-defined firewall policies for a zone pair through the V2 API."""
+    try:
+        if not confirm:
+            preview = await firewall_manager.preview_reorder_firewall_policies_v2(
+                source_zone_id,
+                destination_zone_id,
+                before_predefined_ids,
+                after_predefined_ids,
+            )
+            return update_preview(
+                resource_type="firewall_policy_order",
+                resource_id=f"{source_zone_id}->{destination_zone_id}",
+                resource_name="Firewall policy order",
+                current_state=preview["current"],
+                updates=preview["requested"],
+            )
+
+        order = await firewall_manager.reorder_firewall_policies_v2(
+            source_zone_id,
+            destination_zone_id,
+            before_predefined_ids,
+            after_predefined_ids,
+        )
+        return {
+            "success": True,
+            "source_zone_id": source_zone_id,
+            "destination_zone_id": destination_zone_id,
+            "order": order,
+        }
+    except Exception as e:
+        logger.error("Error reordering firewall policies through the V2 API: %s", e, exc_info=True)
+        return {"success": False, "error": "Failed to reorder firewall policies: %s" % e}
+
+
 @server.tool(
     name="unifi_list_firewall_zones",
-    description="List controller firewall zones (V2 API).",
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    auth="either",
+    description="List controller firewall zones (V2 API) with the network IDs assigned to each "
+    "(networks; resolve them with unifi_list_networks). Returned IDs are V2 controller "
+    "ObjectIDs, not Integration API UUIDs; use them with the firewall-zone CRUD tools and "
+    "network firewall_zone_id.",
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def list_firewall_zones() -> Dict[str, Any]:
     try:
@@ -797,6 +946,166 @@ async def list_firewall_zones() -> Dict[str, Any]:
         return {"success": False, "error": f"Failed to list firewall zones: {exc}"}
 
 
+@server.tool(
+    name="unifi_create_firewall_zone",
+    description="Create a new firewall zone. Zones group networks for zone-based "
+    "firewall policy targeting. Network assignment happens separately via "
+    "firewall_zone_id on unifi_update_network. Requires UNIFI_NETWORK_API_KEY "
+    "(or UNIFI_API_KEY on the UNIFI_HOST console) and session authentication. "
+    "Returns a V2 controller ObjectID, not an Integration API UUID. Requires confirmation.",
+    permission_category="firewall",
+    permission_action="create",
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
+    auth="both",
+)
+async def create_firewall_zone(
+    name: Annotated[str, Field(description="Name of the firewall zone (must be unique)")],
+    confirm: Annotated[
+        bool,
+        Field(description="When true, creates the zone. When false (default), returns a preview"),
+    ] = False,
+) -> Dict[str, Any]:
+    """Creates a new firewall zone."""
+    name = name.strip()
+    if not name:
+        return {"success": False, "error": "name is required"}
+
+    if not confirm:
+        return create_preview(
+            resource_type="firewall_zone",
+            resource_data={"name": name, "networkIds": []},
+            resource_name=name,
+        )
+
+    try:
+        zone = await firewall_manager.create_firewall_zone(name)
+        return {
+            "success": True,
+            "message": f"Firewall zone '{name}' created successfully.",
+            "zone": firewall_zone_from_controller(zone).model_dump(exclude_none=True),
+        }
+    except Exception as e:
+        logger.error("Error creating firewall zone: %s", e, exc_info=True)
+        return {"success": False, "error": f"Failed to create firewall zone: {e}"}
+
+
+@server.tool(
+    name="unifi_update_firewall_zone",
+    description="Rename an existing firewall zone by ID. Only the name is mutable; "
+    "network membership is managed via firewall_zone_id on the network. Requires UNIFI_NETWORK_API_KEY "
+    "(or UNIFI_API_KEY on the UNIFI_HOST console) and session authentication. The ID must come from "
+    "unifi_list_firewall_zones; it is a V2 controller ObjectID, not an Integration API UUID. Requires confirmation.",
+    permission_category="firewall",
+    permission_action="update",
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+    auth="both",
+)
+async def update_firewall_zone(
+    zone_id: Annotated[
+        str,
+        Field(description="V2 controller ObjectID from unifi_list_firewall_zones; not an Integration API UUID"),
+    ],
+    name: Annotated[str, Field(description="New name for the zone")],
+    confirm: Annotated[
+        bool,
+        Field(description="When true, updates the zone. When false (default), returns a preview"),
+    ] = False,
+) -> Dict[str, Any]:
+    """Renames an existing firewall zone."""
+    if not zone_id:
+        return {"success": False, "error": "zone_id is required"}
+    name = name.strip()
+    if not name:
+        return {"success": False, "error": "name is required"}
+
+    if not confirm:
+        try:
+            current = await firewall_manager.get_firewall_zone_by_id(zone_id)
+            if current.get("default_zone"):
+                return {
+                    "success": False,
+                    "error": f"Cannot rename system-defined firewall zone '{current.get('name')}'.",
+                }
+            current_state = firewall_zone_from_controller(current).model_dump(exclude_none=True)
+            return update_preview(
+                resource_type="firewall_zone",
+                resource_id=zone_id,
+                resource_name=current_state.get("name") or zone_id,
+                current_state=current_state,
+                updates={"name": name},
+            )
+        except Exception as e:
+            logger.error("Error previewing firewall zone update %s: %s", zone_id, e, exc_info=True)
+            return {"success": False, "error": f"Failed to preview firewall zone update '{zone_id}': {e}"}
+
+    try:
+        success = await firewall_manager.update_firewall_zone(zone_id, name)
+        if success:
+            return {"success": True, "message": f"Firewall zone '{zone_id}' renamed to '{name}'."}
+        return {"success": False, "error": f"Failed to update firewall zone '{zone_id}'."}
+    except Exception as e:
+        logger.error("Error updating firewall zone %s: %s", zone_id, e, exc_info=True)
+        return {"success": False, "error": f"Failed to update firewall zone '{zone_id}': {e}"}
+
+
+@server.tool(
+    name="unifi_delete_firewall_zone",
+    description="Delete a firewall zone by ID. System-defined zones cannot be deleted. "
+    "Requires UNIFI_NETWORK_API_KEY (or UNIFI_API_KEY on the UNIFI_HOST console) and session "
+    "authentication. The ID must come from unifi_list_firewall_zones; it is a V2 controller ObjectID, "
+    "not an Integration API UUID. Requires confirmation.",
+    permission_category="firewall",
+    permission_action="delete",
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False),
+    auth="both",
+)
+async def delete_firewall_zone(
+    zone_id: Annotated[
+        str,
+        Field(description="V2 controller ObjectID from unifi_list_firewall_zones; not an Integration API UUID"),
+    ],
+    confirm: Annotated[
+        bool,
+        Field(description="When true, deletes the zone. When false (default), returns a preview"),
+    ] = False,
+) -> Dict[str, Any]:
+    """Deletes a firewall zone."""
+    if not zone_id:
+        return {"success": False, "error": "zone_id is required"}
+
+    if not confirm:
+        try:
+            current = await firewall_manager.get_firewall_zone_by_id(zone_id)
+            if current.get("default_zone"):
+                return {
+                    "success": False,
+                    "error": f"Cannot delete system-defined firewall zone '{current.get('name')}'.",
+                }
+            current_state = firewall_zone_from_controller(current).model_dump(exclude_none=True)
+            return delete_preview(
+                resource_type="firewall_zone",
+                resource_id=zone_id,
+                resource_data=current_state,
+                resource_name=current_state.get("name") or zone_id,
+                warnings=[
+                    "System-defined zones cannot be deleted.",
+                    "Reassign member networks and review policies before deleting this zone.",
+                ],
+            )
+        except Exception as e:
+            logger.error("Error previewing firewall zone deletion %s: %s", zone_id, e, exc_info=True)
+            return {"success": False, "error": f"Failed to preview firewall zone deletion '{zone_id}': {e}"}
+
+    try:
+        success = await firewall_manager.delete_firewall_zone(zone_id)
+        if success:
+            return {"success": True, "message": f"Firewall zone '{zone_id}' deleted successfully."}
+        return {"success": False, "error": f"Failed to delete firewall zone '{zone_id}'."}
+    except Exception as e:
+        logger.error("Error deleting firewall zone %s: %s", zone_id, e, exc_info=True)
+        return {"success": False, "error": f"Failed to delete firewall zone '{zone_id}': {e}"}
+
+
 # ---- Legacy Firewall Rules (v1 REST) ----
 
 
@@ -810,7 +1119,7 @@ async def list_firewall_zones() -> Dict[str, Any]:
         "networks and firewall groups, protocol, connection-state matching, "
         "logging, and enabled state."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def list_legacy_firewall_rules() -> Dict[str, Any]:
     """Lists legacy firewall rules for the current UniFi site."""
@@ -845,7 +1154,7 @@ async def list_legacy_firewall_rules() -> Dict[str, Any]:
     description="List firewall groups (address and port groups) used as reusable objects in firewall policies. "
     "Address groups contain IP addresses/CIDRs, port groups contain port numbers/ranges. "
     "These are referenced by firewall policies via ip_group_id and port_group_id fields.",
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def list_firewall_groups() -> Dict[str, Any]:
     """Lists all firewall groups."""
@@ -866,7 +1175,7 @@ async def list_firewall_groups() -> Dict[str, Any]:
 @server.tool(
     name="unifi_get_firewall_group_details",
     description="Get detailed configuration for a specific firewall group by ID.",
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def get_firewall_group_details(
     group_id: Annotated[str, Field(description="The unique identifier (_id) of the firewall group")],
@@ -885,7 +1194,7 @@ async def get_firewall_group_details(
             {
                 "success": True,
                 "group_id": group_id,
-                "details": json.loads(json.dumps(group, default=str)),
+                "details": firewall_group_from_controller(group).model_dump(exclude_none=True),
             },
             redact_sensitive=redact_sensitive,
         )
@@ -899,21 +1208,16 @@ async def get_firewall_group_details(
     description="Create a new firewall group (address or port group). "
     "group_type must be 'address-group' (for IPs/CIDRs), 'ipv6-address-group', or 'port-group' (for port numbers/ranges). "
     "IMPORTANT: group_type cannot be changed after creation. "
-    "group_members format: addresses use ['10.0.0.1', '10.0.0.0/24'], ports use ['80', '443', '8080-8090']. "
+    "members format: addresses use ['10.0.0.1', '10.0.0.0/24'], ports use ['80', '443', '8080-8090']. "
     "Requires confirmation.",
     permission_category="firewall",
     permission_action="create",
     annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
 )
 async def create_firewall_group(
-    name: Annotated[str, Field(description="Name of the firewall group")],
-    group_type: Annotated[
-        str,
-        Field(description="Type: 'address-group' (IPv4), 'ipv6-address-group' (IPv6), or 'port-group'"),
-    ],
-    group_members: Annotated[
-        list[str],
-        Field(description="List of IPs/CIDRs (for address groups) or port numbers/ranges (for port groups)"),
+    group_data: Annotated[
+        dict,
+        Field(description="Firewall group fields: name, group_type, and members"),
     ],
     confirm: Annotated[
         bool,
@@ -922,30 +1226,28 @@ async def create_firewall_group(
 ) -> Dict[str, Any]:
     """Creates a new firewall group."""
     redact_sensitive = should_redact_sensitive_fields()
-    group_data = {
-        "name": name,
-        "group_type": group_type,
-        "group_members": group_members,
-    }
-
-    if not confirm:
-        return redact_sensitive_fields(
-            create_preview(
-                resource_type="firewall_group",
-                resource_data=group_data,
-                resource_name=name,
-            ),
-            redact_sensitive=redact_sensitive,
-        )
-
     try:
-        result = await firewall_manager.create_firewall_group(group_data)
+        controller_data = validate_group_create(group_data)
+        public_data = FirewallGroup(**group_data).model_dump(exclude_none=True)
+        name = public_data["name"]
+
+        if not confirm:
+            return redact_sensitive_fields(
+                create_preview(
+                    resource_type="firewall_group",
+                    resource_data=public_data,
+                    resource_name=name,
+                ),
+                redact_sensitive=redact_sensitive,
+            )
+
+        result = await firewall_manager.create_firewall_group(controller_data)
         if result:
             return redact_sensitive_fields(
                 {
                     "success": True,
                     "message": f"Firewall group '{name}' created successfully.",
-                    "group": json.loads(json.dumps(result, default=str)),
+                    "group": firewall_group_from_controller(result).model_dump(exclude_none=True),
                 },
                 redact_sensitive=redact_sensitive,
             )
@@ -957,17 +1259,17 @@ async def create_firewall_group(
 
 @server.tool(
     name="unifi_update_firewall_group",
-    description="Update an existing firewall group. Requires the full group object "
-    "(PUT replaces entire resource). group_type cannot be changed. Requires confirmation.",
+    description="Update an existing firewall group. Pass only the fields you want to change — current values are "
+    "automatically preserved. Accepted fields are name and members; group_type cannot be changed. Requires confirmation.",
     permission_category="firewall",
     permission_action="update",
     annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
 )
 async def update_firewall_group(
     group_id: Annotated[str, Field(description="The ID of the group to update")],
-    group_data: Annotated[
+    update_data: Annotated[
         dict,
-        Field(description="The complete updated group object with all fields"),
+        Field(description="Fields to update: name and/or members"),
     ],
     confirm: Annotated[
         bool,
@@ -976,18 +1278,29 @@ async def update_firewall_group(
 ) -> Dict[str, Any]:
     """Updates an existing firewall group."""
     redact_sensitive = should_redact_sensitive_fields()
-    if not confirm:
-        return redact_sensitive_fields(
-            create_preview(
-                resource_type="firewall_group",
-                resource_data=group_data,
-                resource_name=group_id,
-            ),
-            redact_sensitive=redact_sensitive,
-        )
-
+    if not isinstance(group_id, str) or not group_id.strip():
+        return {"success": False, "error": "group_id is required"}
     try:
-        success = await firewall_manager.update_firewall_group(group_id, group_data)
+        controller_updates = validate_group_update(update_data)
+        public_updates = FirewallGroup(**update_data).model_dump(include=set(update_data), exclude_none=True)
+
+        if not confirm:
+            current = await firewall_manager.get_firewall_group_by_id(group_id)
+            if current is None:
+                return {"success": False, "error": f"Firewall group '{group_id}' not found."}
+            public_current = firewall_group_from_controller(current).model_dump(exclude_none=True)
+            return redact_sensitive_fields(
+                update_preview(
+                    resource_type="firewall_group",
+                    resource_id=group_id,
+                    resource_name=public_current.get("name"),
+                    current_state=public_current,
+                    updates=public_updates,
+                ),
+                redact_sensitive=redact_sensitive,
+            )
+
+        success = await firewall_manager.update_firewall_group(group_id, controller_updates)
         if success:
             return {"success": True, "message": f"Firewall group '{group_id}' updated successfully."}
         return {"success": False, "error": f"Failed to update firewall group '{group_id}'."}

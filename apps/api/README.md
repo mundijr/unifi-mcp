@@ -1,8 +1,8 @@
 # unifi-api-server
 
-REST + GraphQL HTTP API for UniFi controllers — a standalone HTTP service for
-desktop apps, web dashboards, Pi extensions, and any consumer that wants typed
-read access to UniFi Network, Protect, and Access without speaking MCP.
+REST + GraphQL HTTP API for UniFi controllers. Run it as a standalone HTTP
+service for desktop apps, web dashboards, Pi extensions, automation services,
+and MCP adapters that need typed access to UniFi Network, Protect, Access, and InnerSpace.
 
 ## Quickstart
 
@@ -48,6 +48,9 @@ first-boot, and prints the URL and key. Open the URL, paste the key, sign in.
 Once you're signed in:
 
 - **Register a controller** via the **Controllers** tab (or `POST /v1/controllers`).
+- **Optionally add a Site Manager cloud connection** via the **Site Manager**
+  tab, to read every console on a UI account from Ubiquiti's cloud. See
+  [Site Manager cloud connection](#site-manager-cloud-connection).
 - **Mint your own keys** via the **Keys** tab — pick `read`, `write`, or `admin`
   scope per consumer. Once you have a personal key saved, revoke
   `bootstrap-admin` and delete `/var/lib/unifi-api/bootstrap-admin-key`.
@@ -126,6 +129,34 @@ inputs only when that catalog is generated in a repository checkout; at
 runtime the API depends on the shared managers and models in `unifi-core`, not
 on the Network, Protect, or Access MCP app packages.
 
+### Custom orchestration and MCP adapters
+
+Use the API server as the backend when an application needs dependent calls,
+joins, filtering, loops, branching, or an isolated code-execution runtime:
+
+1. Use GraphQL for typed, paginated reads when the application needs field
+   selection, or use REST for typed resource reads.
+2. Process intermediate results inside the application's own runtime and
+   resource limits.
+3. Call `POST /v1/actions/{tool_name}` for supported controller operations.
+4. Subscribe to the SSE endpoints for live events instead of polling an MCP
+   event resource.
+
+An MCP adapter can expose its own tools while using `unifi-api-server` as its
+backend. The API and MCP applications share the `unifi-core` manager behavior,
+but the adapter defines its outward tool contract. The API server does not
+sandbox generated code or set CPU, memory, or execution-time limits for caller
+logic. The application must enforce those limits.
+
+Keep mutation approval as two requests. First send the JSON request body with
+`"confirm": false` and present the returned preview to the user. After approval,
+resend the same body with `"confirm": true`. Do not preview and execute a mutation
+inside one code-execution request.
+
+For V2 NAT actions, the generic API preview shows the validated partial
+request, without a fresh merged controller document. Confirmation performs
+the fresh merge and persistence check in Core. NAT GraphQL remains read-only.
+
 Regenerate all product manifests and the API projection together:
 
 ```bash
@@ -144,6 +175,246 @@ metadata, manager bindings, exclusions, or bytes drift from the product source.
 ### Sensitive response fields
 
 REST, GraphQL, and action responses redact known controller secret fields by default. Disable redaction for a trusted local API process with `UNIFI_API_REDACT_SENSITIVE_FIELDS=false` or the global `UNIFI_REDACT_SENSITIVE_FIELDS=false` policy flag when raw values are required. The action endpoint (`POST /v1/actions/{tool}`) rejects `include_sensitive`; response redaction is process policy, not a request argument.
+
+## Site Manager cloud connection
+
+> Site Manager support needs `unifi-api-server` 0.28.0 or later.
+
+The API server serves the same nine read-only reads as the
+[Site Manager MCP server](../sitemanager/): hosts, sites, devices, ISP metrics
+and SD-WAN configurations for a whole UI account, read from Ubiquiti's cloud
+API at `https://api.ui.com`. That destination is fixed and cannot be
+configured.
+
+The cloud account is **one account-level connection**, separate from
+controllers. It is not a controller record, it takes no host or site, and its
+key is never read from the environment, `config.yaml`, or a console's API key.
+There is at most one connection per API server.
+
+### Add, rotate, probe and remove
+
+Create the key at [unifi.ui.com](https://unifi.ui.com) under Settings > API
+Keys. Every management path needs the `admin` scope. The key is stored
+encrypted in the state database with the same column encryption as controller
+credentials, and no route, page or command ever returns it: reads show only
+`key_configured`. Adding a connection makes no call to the cloud; probe it to
+check the key.
+
+**CLI.** The key enters only through a hidden prompt or one line of stdin,
+never as an argument:
+
+```bash
+unifi-api-server sitemanager add --name "Example account"      # prompts for the key
+unifi-api-server sitemanager add --name "Example account" --key-stdin < /path/to/sitemanager-api-key
+unifi-api-server sitemanager list                               # metadata only; never the key
+unifi-api-server sitemanager probe                              # one small read against api.ui.com
+unifi-api-server sitemanager update --rotate-key                # prompts for the replacement key
+unifi-api-server sitemanager update --key-stdin < /path/to/new-key
+unifi-api-server sitemanager update --name "Renamed account"
+unifi-api-server sitemanager delete
+```
+
+In the container, run the same commands with `docker exec -i unifi-api-server`
+in front, and pass `--config-path` if you use a custom `config.yaml`.
+
+**REST** (`admin` scope):
+
+| Method and path | Purpose |
+|---|---|
+| `POST /v1/sitemanager/connection` | Create; body `{"name": "...", "site_manager_api_key": "..."}`. Returns `201`, or `409` (`sitemanager_already_configured`) when one exists |
+| `GET /v1/sitemanager/connection` | `id`, `name`, `key_configured`, `revision`, `created_at`, `updated_at` |
+| `PATCH /v1/sitemanager/connection` | Rename, or rotate with a new `site_manager_api_key` |
+| `DELETE /v1/sitemanager/connection` | Remove the connection and its stored key; `204` |
+| `POST /v1/sitemanager/connection/probe` | One small read to check the key: `ok`, `latency_ms`, `error_kind`, `checked_at` |
+
+```bash
+curl -s -X POST http://localhost:8080/v1/sitemanager/connection \
+  -H "Authorization: Bearer $ADMIN_KEY" -H "Content-Type: application/json" \
+  --data @- <<< "{\"name\": \"Example account\", \"site_manager_api_key\": \"$(cat /path/to/sitemanager-api-key)\"}"
+```
+
+**Admin UI.** The **Site Manager** page at `/admin/sitemanager` adds, edits,
+probes and deletes the connection; leave the key field empty when editing to
+keep the stored key.
+
+Management responses carry `Cache-Control: no-store`. Each create, update,
+delete and probe writes an audit record with the connection id and never the
+key; filter them with `GET /v1/audit?sitemanager_connection=<id>`. Updating or
+deleting the connection retires the cached cloud session, so later reads use
+the new state.
+
+### Reading the account
+
+All read paths need only the `read` scope:
+
+| Surface | Paths |
+|---|---|
+| REST | `GET /v1/sitemanager/hosts`, `GET /v1/sitemanager/hosts/{host_id}`, `GET /v1/sitemanager/sites`, `GET /v1/sitemanager/devices`, `GET /v1/sitemanager/isp-metrics`, `POST /v1/sitemanager/isp-metrics/query`, `GET /v1/sitemanager/sd-wan-configs`, `GET /v1/sitemanager/sd-wan-configs/{config_id}`, `GET /v1/sitemanager/sd-wan-configs/{config_id}/status` |
+| GraphQL | The `sitemanager` namespace: `hosts`, `host`, `sites`, `devices`, `ispMetrics`, `queryIspMetrics`, `sdwanConfigs`, `sdwanConfig`, `sdwanConfigStatus` |
+| Actions | `POST /v1/sitemanager/actions/{tool_name}` with `{"args": {...}}`, for the nine `sitemanager_*` read tools |
+
+`POST /v1/sitemanager/isp-metrics/query` is a read that takes its site list in
+the body. The paged reads take `page_size` (1-500) and `cursor` and return
+`next_cursor`, one page per request. No read takes a `controller`
+argument: there is only one account.
+
+```bash
+curl -s "http://localhost:8080/v1/sitemanager/hosts?page_size=10" \
+  -H "Authorization: Bearer $READ_KEY"
+
+curl -s http://localhost:8080/v1/graphql \
+  -H "Authorization: Bearer $READ_KEY" -H "Content-Type: application/json" \
+  -d '{"query":"{ sitemanager { hosts(pageSize: 10) { items { id name state } nextCursor } } }"}'
+
+curl -s -X POST http://localhost:8080/v1/sitemanager/actions/sitemanager_list_sites \
+  -H "Authorization: Bearer $READ_KEY" -H "Content-Type: application/json" \
+  -d '{"args": {"page_size": 10}}'
+```
+
+The controller action endpoint `POST /v1/actions/{tool_name}` refuses
+`sitemanager_*` tools with `409` and points to the account endpoint, and the
+account endpoint refuses console tools the same way. Each account action
+writes an audit record.
+
+**What `read` now exposes.** Once a connection exists, every API key with the
+`read` scope (and every `admin` key) can read the whole UI account behind it:
+every console, site and device the cloud key can see. There is no per-key or
+per-console restriction on Site Manager reads.
+Before adding a connection, review which keys hold `read`.
+
+Host, site and device ids from these routes belong to the Site Manager family.
+Do not pass them to Network, Protect or Access routes.
+
+### Errors
+
+Errors use fixed text and never include the key or upstream exception text.
+REST answers `{"detail": {"kind": "...", "message": "..."}}`; GraphQL puts the
+code in the error's `extensions`.
+
+| Situation | REST status and `kind` | GraphQL code |
+|---|---|---|
+| No connection configured (reads) | `503` `sitemanager_not_configured` | `NOT_CONFIGURED` |
+| No connection configured (`GET`, `PATCH`, `DELETE` on the connection) | `404` `sitemanager_not_configured` | |
+| Stored key cannot be decrypted | `503` `sitemanager_configuration_error` | `NOT_CONFIGURED` |
+| Key rejected by Ubiquiti | `502` `sitemanager_auth_failed` | `UPSTREAM_AUTH_FAILED` |
+| Ubiquiti refused the request | `502` `sitemanager_permission_denied` | `UPSTREAM_FORBIDDEN` |
+| Host or SD-WAN configuration not found | `404` `sitemanager_resource_not_found` | `NOT_FOUND` |
+| Rate limited by Ubiquiti | `429` `sitemanager_rate_limited` | `RATE_LIMITED` |
+| Network or upstream failure | `502` `sitemanager_upstream_error` | `UPSTREAM_ERROR` |
+
+An unconfigured read answers, for example:
+
+```json
+{"detail": {"kind": "sitemanager_not_configured", "message": "Failed to list hosts from Site Manager: Ask an administrator to configure the API cloud connection."}}
+```
+
+A probe without a connection answers `503` with `"ok": false` and
+`"error_kind": "sitemanager_not_configured"`.
+
+## InnerSpace console product
+
+The API server serves the nine reads of the [InnerSpace MCP server](../innerspace/)
+for a controller that declares the `innerspace` product. It is a read-only
+console product: it reads the console's InnerSpace application through a
+console login session, through the same `unifi-core` managers as the MCP
+server. It needs `unifi-api-server` 0.34.2 or later.
+
+### Register the controller
+
+`POST /v1/controllers` (or the **Controllers** tab, or the CLI) with
+`"innerspace"` in `product_kinds`. InnerSpace needs a **username and password**,
+on create and on update: a controller that declares it with only an API token
+is refused. The stored API token, if any, is never passed to the InnerSpace
+connection, and a console's local API key is never used for InnerSpace. The
+account must be able to open the InnerSpace application, for example a Super
+Admin.
+
+```bash
+curl -s -X POST http://localhost:8080/v1/controllers \
+  -H "Authorization: Bearer $ADMIN_KEY" -H "Content-Type: application/json" \
+  -d '{"name": "Example console", "base_url": "https://192.168.1.1",
+       "product_kinds": ["innerspace"], "username": "innerspace-mcp",
+       "password": "<password>", "verify_tls": false}'
+```
+
+The capability probe does not probe InnerSpace, so a controller's
+`product_kinds` are what you declare: `GET /v1/controllers/{cid}/capabilities`
+lists a declared `innerspace` under `not_probed`, never under `products`.
+Whether InnerSpace is installed and running is decided at the first read, from
+the console's system endpoint, never from a 403 or a 404. The admin probe
+(`POST /v1/controllers/{cid}/probe`) proves only that the login works, not that
+InnerSpace is installed, and it spends one console login.
+
+### Reading InnerSpace
+
+All reads need only the `read` scope, name the controller with the `controller`
+query parameter, and call the same manager methods:
+
+| Surface | Paths |
+|---|---|
+| REST | `GET /v1/sites/{site_id}/innerspace/status`, `GET /v1/sites/{site_id}/innerspace/project`, `GET /v1/sites/{site_id}/innerspace/floor-plans`, `GET /v1/sites/{site_id}/innerspace/floor-plans/{plan_id}/walls`, `GET /v1/sites/{site_id}/innerspace/floor-plans/{plan_id}/devices`, `GET /v1/sites/{site_id}/innerspace/floor-plans/{plan_id}/asset`, `GET /v1/sites/{site_id}/innerspace/access-points`, `GET /v1/sites/{site_id}/innerspace/switches`, `GET /v1/sites/{site_id}/innerspace/inventory` |
+| GraphQL | The `innerspace` namespace: `status`, `project`, `floorPlans`, `walls`, `placedDevices`, `accessPoints`, `switches`, `inventory`, `planAsset` |
+| Actions | `POST /v1/actions/{tool_name}` for the nine `innerspace_*` read tools |
+
+The path `site_id` is the controller site of the other console products and is
+**ignored** for InnerSpace. The InnerSpace site filter is the query parameter
+`innerspace_site_id` (`innerspaceSiteId` in GraphQL), which is the manager's own
+`site_id`. Lengths come back in the project's unit, or the `unit` you pass
+(`metric` or `imperial`). Walls and placed devices take `limit` (1-2000, default
+500) and report `total` and `truncated`. InnerSpace lists are not paged, so
+there is no cursor. IDs from these routes belong to the InnerSpace family: do
+not pass them to Network, Protect, Access or Site Manager routes.
+
+```bash
+curl -s "http://localhost:8080/v1/sites/default/innerspace/floor-plans?controller=<id>" \
+  -H "Authorization: Bearer $READ_KEY"
+
+curl -s http://localhost:8080/v1/graphql \
+  -H "Authorization: Bearer $READ_KEY" -H "Content-Type: application/json" \
+  -d '{"query":"{ innerspace { floorPlans(controller: \"<id>\") { id name scalePerUnit } } }"}'
+
+curl -s -X POST http://localhost:8080/v1/actions/innerspace_list_walls \
+  -H "Authorization: Bearer $READ_KEY" -H "Content-Type: application/json" \
+  -d '{"controller": "<id>", "args": {"plan_id": "<plan_id>", "limit": 100}}'
+```
+
+### Plan images are not served
+
+The API never returns image bytes. `GET .../floor-plans/{plan_id}/asset`,
+`planAsset` and `innerspace_get_plan_asset` return image metadata only: file
+name, type, pixel size, scale, image scale and offset. Read the image through
+the InnerSpace MCP server's plan image resources,
+`innerspace://plans/{plan_id}/image` (PNG) and
+`innerspace://plans/{plan_id}/image.jpg` (JPEG).
+
+### Errors
+
+Invalid arguments, a missing plan and refused access are answered with fixed
+text; the rejected value is never in a response, a log line or an audit record.
+REST answers `{"detail": {"kind": "...", "message": "..."}}`; GraphQL puts the
+code in the error's `extensions`.
+
+| Situation | REST status and `kind` | GraphQL code |
+|---|---|---|
+| Invalid arguments (bad id, `limit` out of range) | `422` `invalid_innerspace_request` | `BAD_REQUEST` |
+| No such floor plan | `404` `innerspace_not_found` | `NOT_FOUND` |
+| The console refused the session for InnerSpace (expired session or no InnerSpace access) | `403` `innerspace_forbidden` | `UPSTREAM_FORBIDDEN` |
+| The InnerSpace application answered `503` (restarting or busy) | `503` `innerspace_unavailable`, with `Retry-After` | `UPSTREAM_ERROR` |
+| Not installed, not running, login rejected, connection, other HTTP or malformed | `502` `innerspace_upstream_error` | `UPSTREAM_ERROR` |
+| The console rate-limited the request | `429` `innerspace_rate_limited` | `RATE_LIMITED` |
+| No read slot in time at the operation gate | `503` `controller_busy`, with `Retry-After` | `CONTROLLER_BUSY` |
+| Controller does not declare `innerspace` | `409` `capability_mismatch` | |
+
+InnerSpace not being installed is a `502`, never a `404`. Over the action
+endpoint, a failure keeps the repository's generic contract: HTTP `200` with
+`success: false`, fixed text, and the error class audited as `error_kind`.
+
+### What read exposes, and redaction
+
+Every key with the `read` scope can read the project's floor plans, wall
+positions and device placements for any registered InnerSpace controller.
+Response redaction hides secret-looking fields by name and is on by default;
+MAC addresses, serial numbers and plan geometry are not redacted.
 
 ## Distribution
 
@@ -169,9 +440,42 @@ standard local install; override only what you need.
 | `UNIFI_API_HTTP_HOST` | `127.0.0.1` | Bind address (set to `0.0.0.0` for non-localhost access) |
 | `UNIFI_API_HTTP_PORT` | `8080` | Listen port |
 | `UNIFI_API_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
+| `UNIFI_API_GATE_WRITE_HOLD_SECONDS` | `120` | How long one write to a controller application may hold its turn (10 to 3600) before requests queued behind it are refused as busy |
+| `UNIFI_API_GATE_CALL_WAIT_SECONDS` | `25` | How long a request waits for its turn before it is refused as busy (1 to 3600) |
+| `UNIFI_API_GATE_READ_CONCURRENCY` | `8` | Reads per controller application that may run at once (1 to 64) |
+
+### Controller operation gate
+
+Writes to one controller application (a stored controller's Network, Protect
+or Access) run one at a time, in the order they arrive: a confirmed action
+holds the write turn for the manager call, so two clients never interleave a
+read-modify-write. Reads (read actions, resource routes, GraphQL) share a
+capped number of slots per controller application and never wait behind
+writes; event streams take none. A REST request that cannot get its turn in
+time gets `503` with `Retry-After`, nothing is sent to the controller, and an
+audit row records it. A GraphQL field that cannot gets HTTP `200` with an error
+whose `extensions.code` is `CONTROLLER_BUSY` and `extensions.retryAfter` the
+suggested delay; GraphQL busy errors write no audit row. A confirmed action cut
+off at the hold budget answers `success: false` with `mutation_applied: null`,
+since it may have reached the controller (read the resource back before
+retrying), or `false` when it was refused before sending. A REST read that goes
+through `ConnectionManager.request()` and whose controller application answers
+`503` (restarting or busy) gets `503` with `Retry-After` and `detail.kind`
+`controller_unavailable`, no audit row, and no controller text; collection
+refreshes and GraphQL error mapping are unchanged. A request holds at most
+one read slot per controller application, released when it ends, and a
+multi-controller query waits for each in turn, at most the wait budget each.
+Controller reads outside the cap: the capability probes
+(`/v1/controllers/{id}/capabilities`) and controller probes, which manage the
+connection itself. A value out of range stops the server at startup. The
+guarantee is per API server process; these variables apply to the API server
+only, not to the MCP servers, which have their own
+(`UNIFI_<SERVER>_WRITE_HOLD_SECONDS` and so on).
 
 Per-controller credentials are stored encrypted in the state DB after the first
-`POST /v1/controllers` call — no controller credentials in env vars.
+`POST /v1/controllers` call — no controller credentials in env vars. The
+optional Site Manager cloud key is stored the same way and is never read from
+the environment; see [Site Manager cloud connection](#site-manager-cloud-connection).
 
 ## MFA / 2FA support
 
@@ -189,6 +493,8 @@ This is the same constraint the MCP servers (`unifi-network-mcp`,
 
 ## Documentation
 
+- [MAC parameter migration](../network/docs/mac-parameter-migration.md) for Network MCP and API action calls.
+
 - **Reference docs** are auto-generated and drift-gated. Browse them in-repo or
   via the live exploration UIs:
   - [REST OpenAPI spec (JSON)](openapi.json)
@@ -198,17 +504,13 @@ This is the same constraint the MCP servers (`unifi-network-mcp`,
   - **Live exploration:** Swagger UI at `/v1/docs`, GraphiQL at `/v1/graphql`
 - [`docs/README.md`](docs/README.md) — index linking all artifacts plus
   deployment patterns
-- [`docs/release-smoke-checklist.md`](docs/release-smoke-checklist.md) — manual
-  release smoke checks
-- [`docs/release-coverage.md`](docs/release-coverage.md) — coverage matrix
-  (live smoke / fixture e2e / known gaps)
 - [`docs/graphql-versioning.md`](docs/graphql-versioning.md) — schema
   versioning policy
 
 ## Development
 
 The project uses an `uv` workspace covering `apps/api/` plus the shared
-`packages/unifi-core/` and three MCP apps. Common development commands:
+`packages/unifi-core/` and the five MCP apps. Common development commands:
 
 ```bash
 # Install everything once

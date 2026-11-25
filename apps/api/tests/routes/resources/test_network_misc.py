@@ -168,7 +168,7 @@ async def test_get_port_forward_404(tmp_path, monkeypatch) -> None:
 
 @pytest.mark.asyncio
 async def test_get_port_forward_unifi_not_found(tmp_path, monkeypatch) -> None:
-    """Manager refactor PR #172: get_port_forward_by_id raises UniFiNotFoundError."""
+    """Manager-owned existence check: get_port_forward_by_id raises UniFiNotFoundError."""
     monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
     app, key, cid = await _bootstrap(tmp_path)
     _stub_connection(app, cid)
@@ -279,6 +279,33 @@ async def test_get_snmp_settings_happy_path(tmp_path, monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_get_snmp_settings_exposes_v3_and_redacts_the_password(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    app, key, cid = await _bootstrap(tmp_path)
+    _stub_connection(app, cid)
+
+    fake = [{"enabled": True, "community": "public", "enabledV3": True, "username": "monitor", "x_password": "p"}]
+
+    async def fake_get(self, section):
+        return fake
+
+    from unifi_core.network.managers.system_manager import SystemManager
+
+    monkeypatch.setattr(SystemManager, "get_settings", fake_get)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.get(
+            f"/v1/sites/default/snmp-settings?controller={cid}",
+            headers={"Authorization": f"Bearer {key}"},
+        )
+    assert r.status_code == 200, r.text
+    data = r.json()["data"]
+    assert data["enabled_v3"] is True
+    assert data["username"] == "monitor"
+    assert data["x_password"] == "***REDACTED***"
+
+
+@pytest.mark.asyncio
 async def test_get_gateway_settings_happy_path(tmp_path, monkeypatch) -> None:
     """Gateway (USG) settings singleton projects through the detail route."""
     monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
@@ -322,7 +349,7 @@ async def test_get_snmp_settings_policy_disabled_returns_raw_community(tmp_path,
 
     async def fake_get(self, section):
         assert section == "snmp"
-        return [{"enabled": True, "community": "public", "port": 161, "version": "v2c"}]
+        return [{"enabled": True, "community": "public", "port": 161, "version": "v2c", "x_password": "p"}]
 
     from unifi_core.network.managers.system_manager import SystemManager
 
@@ -335,3 +362,35 @@ async def test_get_snmp_settings_policy_disabled_returns_raw_community(tmp_path,
         )
     assert r.status_code == 200, r.text
     assert r.json()["data"]["community"] == "public"
+    assert r.json()["data"]["x_password"] == "p"
+
+
+@pytest.mark.asyncio
+async def test_get_mgmt_settings_happy_path(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("UNIFI_API_DB_KEY", "k")
+    app, key, cid = await _bootstrap(tmp_path)
+    _stub_connection(app, cid)
+
+    fake = [{"x_ssh_enabled": True, "x_ssh_password": "clear", "x_ssh_sha512passwd": "$6$hash", "auto_upgrade": True}]
+
+    async def fake_get(self, section):
+        assert section == "mgmt"
+        return fake
+
+    from unifi_core.network.managers.system_manager import SystemManager
+
+    monkeypatch.setattr(SystemManager, "get_settings", fake_get)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.get(
+            f"/v1/sites/default/mgmt-settings?controller={cid}",
+            headers={"Authorization": f"Bearer {key}"},
+        )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["render_hint"]["kind"] == "detail"
+    assert body["data"]["x_ssh_enabled"] is True
+    assert body["data"]["ssh_password_set"] is True
+    assert body["data"]["ssh_password_hash_set"] is True
+    assert "x_ssh_password" not in body["data"]
+    assert "$6$hash" not in r.text and "clear" not in r.text

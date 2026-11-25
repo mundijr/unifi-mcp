@@ -19,8 +19,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-from unifi_core.manifest_helpers import get_tool_annotations
-
+from unifi_mcp_shared.manifest_helpers import get_tool_annotations
 from unifi_mcp_shared.meta_tools import register_load_tools, register_meta_tools
 from unifi_mcp_shared.tool_loader import auto_load_tools
 
@@ -28,6 +27,12 @@ from unifi_mcp_shared.tool_loader import auto_load_tools
 class _ManifestLazyLoader:
     async def load_tool(self, tool_name: str) -> bool:
         return False
+
+
+async def _manifest_support_bundle_handler(*, probe: str = "summary", resource: str | None = None) -> dict[str, Any]:
+    """Non-executing build-time handler used only to expose the tool schema."""
+    del probe, resource
+    return {"success": False, "error": "Support bundle collection is unavailable during manifest generation."}
 
 
 def _build_module_map(
@@ -53,7 +58,7 @@ def _build_module_map(
         module_name = f"{package}.tools.{tool_file.stem}"
 
         try:
-            content = tool_file.read_text()
+            content = tool_file.read_text(encoding="utf-8")
             for tool_name in pattern.findall(content):
                 tool_map[tool_name] = module_name
         except Exception as e:
@@ -72,6 +77,7 @@ def _generate_manifest(
     server_label: str,
     fallback_label: str,
     logger: logging.Logger,
+    support_bundle: bool = True,
 ) -> dict[str, Any]:
     logger.info("Generating tool manifest with full schemas...")
 
@@ -96,6 +102,7 @@ def _generate_manifest(
         start_async_tool=jobs_mod.start_async_tool,
         get_job_status=jobs_mod.get_job_status,
         register_tool=tool_index_mod.register_tool,
+        support_bundle_handler=_manifest_support_bundle_handler if support_bundle else None,
         prefix=meta_prefix,
         server_label=server_label,
     )
@@ -147,6 +154,7 @@ def _generate_manifest(
         tool_data: dict[str, Any] = {
             "name": meta.name,
             "description": meta.description,
+            "auth_method": meta.auth_method,
             "schema": {"input": meta.input_schema},
         }
         if meta.title:
@@ -194,6 +202,7 @@ def generate_and_write(
     meta_prefix: str,
     server_label: str,
     fallback_label: str | None = None,
+    support_bundle: bool = True,
 ) -> int:
     """Generate a tool manifest for the given app package and write it to disk.
 
@@ -206,6 +215,9 @@ def generate_and_write(
         server_label: Human-readable server label (e.g. ``"UniFi Network"``).
         fallback_label: Label used in the minimal fallback manifest descriptor.
             Defaults to ``server_label`` if not supplied.
+        support_bundle: Whether the server registers the support-bundle
+            meta-tool. Pass ``False`` for a server that has none, so the
+            manifest lists only tools the server serves.
 
     Returns:
         Process exit code: 0 on success, 1 on unhandled failure.
@@ -225,6 +237,7 @@ def generate_and_write(
             server_label=server_label,
             fallback_label=fallback_label or server_label,
             logger=logger,
+            support_bundle=support_bundle,
         )
 
         output_path = project_root / "src" / package / "tools_manifest.json"

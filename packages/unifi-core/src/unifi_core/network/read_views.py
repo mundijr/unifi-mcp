@@ -9,13 +9,16 @@ public contract; they perform no controller I/O and import no app packages.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+import re
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from unifi_core.network.models.clients import _is_online, client_from_controller
+from unifi_core.network.models.clients import _is_online, _stringify_dt, client_from_controller
 from unifi_core.network.models.devices import normalize_radio_channel
+from unifi_core.network.models.firewall import SELECTOR_ACTIVATION, _activator_matches, activator_is_known
 from unifi_core.network.models.firewall import from_controller as firewall_policy_from_controller
 from unifi_core.network.models.networks import from_controller as network_from_controller
+from unifi_core.network.models.vouchers import voucher_from_controller
 
 LEGACY_ENGINE_HINT = (
     "No zone-based firewall configuration was returned. This site may still be running the "
@@ -41,8 +44,42 @@ def _raw(value: Any) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+def _with_inventory_source(response: dict[str, Any], records: list[Any]) -> dict[str, Any]:
+    if getattr(records, "source_api", None) == "integration" or any(
+        _raw(record).get("source_api") == "integration" for record in records
+    ):
+        response["_meta"] = {
+            "source_api": "integration",
+            "complete": False,
+            "note": (
+                "Public inventory has limited fields/coverage. integration_id is a public UUID, not a legacy ID. "
+                "Missing legacy fields are unknown; legacy operations may require session credentials."
+            ),
+        }
+    return response
+
+
+# Filter values the list views accept. An unknown value is refused rather than
+# matching nothing or skipping the filter, which would echo a filter that was
+# never applied. Device types are what ``classify_device`` can return.
+CLIENT_TYPE_FILTERS = ("all", "wired", "wireless")
+CLIENT_LIST_FILTERS = (*CLIENT_TYPE_FILTERS, "thread")
+DEVICE_TYPE_FILTERS = ("all", "ap", "switch", "gateway", "pdu", "wan", "unknown")
+DEVICE_STATUS_STATES = {"online": 1, "offline": 0, "pending": 2, "adopting": 4, "provisioning": 5, "upgrading": 6}
+DEVICE_STATUS_FILTERS = ("all", *DEVICE_STATUS_STATES)
+
+
+def invalid_filter(name: str, value: Any, allowed: tuple[str, ...]) -> dict[str, Any] | None:
+    """The error envelope for a filter value outside ``allowed``, or None when it is valid."""
+    if value in allowed:
+        return None
+    return {"success": False, "error": f"Invalid {name} '{value}'. Must be one of: {', '.join(allowed)}."}
+
+
 def classify_device(device: dict[str, Any]) -> str:
     """Classify a raw controller device into its public semantic category."""
+    if device.get("source_api") == "integration":
+        return device.get("device_category", "unknown")
     device_type = device.get("type", "")
     model = device.get("model", "")
     if device_type.startswith("usp"):
@@ -58,9 +95,22 @@ def classify_device(device: dict[str, Any]) -> str:
         return "switch"
     if device_type[:3] in ("ugw", "udm", "uxg"):
         return "gateway"
-    if device_type == "uci":
+    if device_type in ("uci", "umbb"):
         return "wan"
     return "unknown"
+
+
+_WAN_KEY = re.compile(r"wan[1-9]\d*")
+
+
+def _wan_keys(device: dict[str, Any]) -> list[str]:
+    """``wan1`` and ``wan2``, then every further ``wanN`` uplink the gateway reports, in order.
+
+    Gateways number their uplinks sparsely: a failover modem can be ``wan3``
+    with no ``wan2`` configured, so the numbered keys are read from the device.
+    """
+    extra = {key for key, value in device.items() if _WAN_KEY.fullmatch(key) and isinstance(value, dict)}
+    return sorted({"wan1", "wan2"} | extra, key=lambda key: int(key[3:]))
 
 
 def get_wifi_bands(device: dict[str, Any]) -> list[str]:
@@ -86,9 +136,11 @@ def shape_client_list(
     fields: str | None = None,
 ) -> dict[str, Any]:
     """Apply the public client-list filters, projection, and envelope."""
+    if error := invalid_filter("filter_type", filter_type, CLIENT_TYPE_FILTERS):
+        return error
     clients_raw = [_raw(client) for client in clients]
     if filter_type == "wireless":
-        clients_raw = [client for client in clients_raw if not client.get("is_wired", False)]
+        clients_raw = [client for client in clients_raw if client.get("is_wired", False) is False]
     elif filter_type == "wired":
         clients_raw = [client for client in clients_raw if client.get("is_wired", False)]
 
@@ -100,12 +152,15 @@ def shape_client_list(
             if search_lower in (client.get("name") or "").lower()
             or search_lower in (client.get("hostname") or "").lower()
             or search_lower in (client.get("ip") or "").lower()
+            or search_lower in (client.get("last_ip") or "").lower()
             or search_lower in (client.get("mac") or "").lower()
         ]
 
     total_count = len(clients_raw)
     clients_raw = clients_raw[:limit]
     known_fields = {
+        "source_api",
+        "integration_id",
         "mac",
         "name",
         "hostname",
@@ -114,6 +169,7 @@ def shape_client_list(
         "status",
         "last_seen",
         "_id",
+        "fixed_ip",
         "essid",
         "signal_dbm",
         "channel",
@@ -130,11 +186,20 @@ def shape_client_list(
         full_data = client_from_controller(client).model_dump(exclude_none=True)
         full_data["connection_type"] = "Wired" if client.get("is_wired", False) else "Wireless"
         full_data["_id"] = client.get("_id")
+        if client.get("use_fixedip") and client.get("fixed_ip"):
+            full_data["fixed_ip"] = client["fixed_ip"]
+        if client.get("source_api") == "integration":
+            full_data.update(source_api="integration", integration_id=client["integration_id"])
+            full_data.update(is_wired=client.get("is_wired"), is_guest=None)
+            if client.get("is_wired") is None:
+                full_data["connection_type"] = None
         if not client.get("is_wired", False):
             full_data["essid"] = client.get("essid", "Unknown")
             full_data["signal_dbm"] = client.get("signal")
             full_data["channel"] = client.get("channel", "Unknown")
             full_data["radio"] = client.get("radio", "Unknown")
+        if client.get("source_api") == "integration":
+            full_data.update(essid=None, channel=None, radio=None)
         formatted_clients.append(
             {key: value for key, value in full_data.items() if key in requested_fields}
             if requested_fields
@@ -155,7 +220,154 @@ def shape_client_list(
     }
     if unknown_fields:
         response["unknown_fields"] = unknown_fields
+    return _with_inventory_source(response, clients)
+
+
+THREAD_CLIENT_FIELDS = (
+    "thread_client_id",
+    "name",
+    "model",
+    "vendor",
+    "connection_type",
+    "status",
+    "matter_status",
+    "first_seen",
+    "last_seen",
+    "ipv6_addresses",
+    "thread_network_name",
+    "thread_network_id",
+    "channel",
+    "signal_dbm",
+    "parent_mac",
+    "parent_name",
+    "border_router_mac",
+    "border_router_name",
+)
+
+
+def thread_client_from_controller(raw: dict[str, Any]) -> dict[str, Any]:
+    """Public shape of one V2 ``MATTER_THREAD`` active-client record.
+
+    Thread end devices have no MAC address; ``thread_client_id`` is the
+    controller's own identifier for the record. Serial numbers and Matter
+    fabric/endpoint internals are deliberately not exposed.
+    """
+    matter = raw.get("matter") if isinstance(raw.get("matter"), dict) else {}
+    basic_info = matter.get("basic_info") if isinstance(matter.get("basic_info"), dict) else {}
+    ipv6 = raw.get("ipv6_address")
+    shaped = {
+        "thread_client_id": raw.get("id"),
+        "name": raw.get("name") or raw.get("display_name"),
+        "model": raw.get("model_name") or basic_info.get("product_name"),
+        "vendor": basic_info.get("vendor_name"),
+        "connection_type": "Thread",
+        "status": raw.get("status"),
+        "matter_status": matter.get("status"),
+        "first_seen": _stringify_dt(raw.get("first_seen")),
+        "last_seen": _stringify_dt(raw.get("last_seen")),
+        "ipv6_addresses": [addr for addr in ipv6 if isinstance(addr, str)] if isinstance(ipv6, list) else None,
+        "thread_network_name": raw.get("network_name"),
+        "thread_network_id": raw.get("network_id"),
+        "channel": raw.get("channel"),
+        "signal_dbm": raw.get("signal") if raw.get("signal") is not None else raw.get("last_rssi"),
+        "parent_mac": raw.get("uplink_id"),
+        "parent_name": raw.get("uplink_name"),
+        "border_router_mac": raw.get("uplink_tbr_mac"),
+        "border_router_name": raw.get("uplink_tbr_name"),
+    }
+    return {key: value for key, value in shaped.items() if value is not None}
+
+
+def shape_thread_client_list(
+    clients: list[Any],
+    *,
+    site: str,
+    search: str | None = None,
+    limit: int = 100,
+    fields: str | None = None,
+) -> dict[str, Any]:
+    """Apply the public client-list filters and envelope to Matter/Thread clients."""
+    shaped = [thread_client_from_controller(_raw(client)) for client in clients]
+    if search and search.strip():
+        needle = search.strip().lower()
+        shaped = [
+            client
+            for client in shaped
+            if any(
+                needle in str(client.get(key) or "").lower()
+                for key in ("name", "model", "vendor", "thread_client_id", "parent_mac", "border_router_mac")
+            )
+            or any(needle in addr.lower() for addr in client.get("ipv6_addresses", []))
+        ]
+    total_count = len(shaped)
+    shaped = shaped[:limit]
+    unknown_fields: list[str] = []
+    if fields and fields.strip():
+        requested = {field.strip() for field in fields.split(",")}
+        unknown_fields = sorted(requested - set(THREAD_CLIENT_FIELDS))
+        shaped = [{key: value for key, value in client.items() if key in requested} for client in shaped]
+    response: dict[str, Any] = {
+        "success": True,
+        "site": site,
+        "filter_type": "thread",
+        "search": search,
+        "fields": fields,
+        "total_count": total_count,
+        "returned_count": len(shaped),
+        "count": len(shaped),
+        "limit": limit,
+        "clients": shaped,
+        "note": (
+            "Matter/Thread clients have no MAC address and cannot be passed to the MAC-based client tools. "
+            "thread_client_id is scoped to Thread client listings."
+        ),
+    }
+    if unknown_fields:
+        response["unknown_fields"] = unknown_fields
     return response
+
+
+def shape_client_inventory(
+    inventory: dict[str, Any],
+    *,
+    site: str,
+    filter_type: str = "all",
+    search: str | None = None,
+    limit: int = 100,
+    fields: str | None = None,
+) -> dict[str, Any]:
+    """Public client list from :meth:`ClientManager.get_client_inventory`.
+
+    ``thread`` lists the Matter/Thread end devices in their own shape. The
+    other filters keep the MAC-keyed wired/Wi-Fi list; for ``all`` the count
+    of Thread end devices is added when the controller has any, so totals
+    reconcile with the Network UI.
+    """
+    if error := invalid_filter("filter_type", filter_type, CLIENT_LIST_FILTERS):
+        return error
+    if filter_type == "thread":
+        return shape_thread_client_list(
+            inventory.get("thread_clients") or [], site=site, search=search, limit=limit, fields=fields
+        )
+    result = shape_client_list(
+        inventory.get("clients") or [],
+        site=site,
+        filter_type=filter_type,
+        search=search,
+        limit=limit,
+        fields=fields,
+    )
+    thread_clients = inventory.get("thread_clients")
+    if (
+        filter_type == "all"
+        and result.get("success")
+        and result.get("_meta", {}).get("source_api") != "integration"
+        and thread_clients
+    ):
+        result["included_connection_types"] = ["Wired", "Wireless"]
+        result["thread_client_count"] = len(thread_clients)
+        result["thread_hint"] = "Use filter_type='thread' to list Matter/Thread clients."
+    return result
 
 
 def shape_client_details(
@@ -205,7 +417,10 @@ def shape_client_details(
                 "vlan": raw.get("vlan"),
                 "use_fixedip": raw.get("use_fixedip", False),
                 "fixed_ip": raw.get("fixed_ip"),
+                "local_dns_record_enabled": raw.get("local_dns_record_enabled", False),
                 "local_dns_record": raw.get("local_dns_record"),
+                "fixed_ap_enabled": raw.get("fixed_ap_enabled", False),
+                "fixed_ap_mac": raw.get("fixed_ap_mac"),
             }
         )
     if (include_all or "wireless" in sections) and not raw.get("is_wired", False):
@@ -259,6 +474,36 @@ def shape_client_details(
 
 
 def _device_base(device: dict[str, Any]) -> dict[str, Any]:
+    if device.get("source_api") == "integration":
+        return {
+            "mac": device.get("mac"),
+            "name": device.get("name"),
+            "model": device.get("model"),
+            "ip": device.get("ip"),
+            "firmware": device.get("version"),
+            "upgradable": device.get("upgradable"),
+            "status": {
+                0: "offline",
+                1: "online",
+                2: "pending_adoption",
+                4: "managed_by_other/adopting",
+                5: "provisioning",
+                6: "upgrading",
+            }.get(device.get("state")),
+            "device_category": classify_device(device),
+            "adopted": True,
+            "_id": None,
+            "source_api": "integration",
+            "integration_id": device["integration_id"],
+            "uptime": None,
+            "last_seen": None,
+            "type": None,
+            "connection_network": None,
+            "uplink": None,
+            "load_avg_1": None,
+            "mem_pct": None,
+            "model_eol": None,
+        }
     state = device.get("state", 0)
     state_map = {
         0: "offline",
@@ -288,9 +533,12 @@ def _device_base(device: dict[str, Any]) -> dict[str, Any]:
         "type": device.get("type", ""),
         "device_category": classify_device(device),
         "ip": device.get("ip", ""),
+        # A gateway's ip is the address the controller reports, its active
+        # WAN; lan_ip is the address it serves the LAN on.
+        **({"lan_ip": device["lan_ip"]} if device.get("lan_ip") else {}),
         "status": state_map.get(state, f"unknown_state ({state})"),
         "uptime": str(timedelta(seconds=device.get("uptime", 0))) if device.get("uptime") else "N/A",
-        "last_seen": datetime.fromtimestamp(device.get("last_seen", 0)).isoformat()
+        "last_seen": datetime.fromtimestamp(device.get("last_seen", 0), tz=timezone.utc).isoformat()
         if device.get("last_seen")
         else "N/A",
         "firmware": device.get("version", ""),
@@ -305,7 +553,29 @@ def _device_base(device: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _radio_power_summary(device: dict[str, Any], radio: dict[str, Any]) -> dict[str, Any]:
+    """Transmit-power fields for a compact radio summary.
+
+    ``tx_power`` in ``radio_table`` is the stored custom-mode value: it only
+    takes effect when ``tx_power_mode`` is ``custom`` and otherwise keeps a
+    stale default. Report the mode next to it, plus the power the radio is
+    actually transmitting at (``radio_table_stats``) when the device reports it.
+    """
+    summary: dict[str, Any] = {
+        "tx_power_mode": radio.get("tx_power_mode"),
+        "tx_power": radio.get("tx_power"),
+    }
+    name = radio.get("name")
+    for stats in device.get("radio_table_stats") or []:
+        if name and stats.get("name") == name:
+            summary["current_tx_power"] = stats.get("tx_power")
+            break
+    return summary
+
+
 def _add_device_details(device: dict[str, Any], target: dict[str, Any], *, summary: bool) -> None:
+    if device.get("source_api") == "integration":
+        return
     category = classify_device(device)
     target.update(
         {
@@ -322,7 +592,11 @@ def _add_device_details(device: dict[str, Any], target: dict[str, Any], *, summa
             {
                 "radio_count": len(radio_table),
                 "radios": [
-                    {"band": radio.get("radio"), "channel": radio.get("channel"), "tx_power": radio.get("tx_power")}
+                    {
+                        "band": radio.get("radio"),
+                        "channel": radio.get("channel"),
+                        **_radio_power_summary(device, radio),
+                    }
                     for radio in radio_table
                 ],
                 "vap_count": len(vap_table),
@@ -345,15 +619,13 @@ def _add_device_details(device: dict[str, Any], target: dict[str, Any], *, summa
         )
     elif summary and category == "gateway":
         network_table = device.get("network_table", [])
-        wan1 = device.get("wan1", {})
-        wan2 = device.get("wan2", {})
         system_stats = device.get("system-stats", {})
+        for key in _wan_keys(device):
+            wan = device.get(key) or {}
+            target[f"{key}_ip"] = wan.get("ip") if wan else None
+            target[f"{key}_up"] = wan.get("up", False) if wan else None
         target.update(
             {
-                "wan1_ip": wan1.get("ip") if wan1 else None,
-                "wan1_up": wan1.get("up", False) if wan1 else None,
-                "wan2_ip": wan2.get("ip") if wan2 else None,
-                "wan2_up": wan2.get("up", False) if wan2 else None,
                 "num_clients": device.get("user-num_sta", 0) + device.get("guest-num_sta", 0),
                 "network_count": len(network_table),
                 "cpu_usage": system_stats.get("cpu"),
@@ -385,16 +657,28 @@ def _add_device_details(device: dict[str, Any], target: dict[str, Any], *, summa
             }
         )
     elif not summary and category == "gateway":
+        target.update({key: device.get(key, {}) for key in _wan_keys(device)})
         target.update(
             {
-                "wan1": device.get("wan1", {}),
-                "wan2": device.get("wan2", {}),
                 "num_clients": device.get("user-num_sta", 0) + device.get("guest-num_sta", 0),
                 "network_table": device.get("network_table", []),
                 "system_stats": device.get("system-stats", {}),
                 "speedtest_status": device.get("speedtest-status", {}),
             }
         )
+
+
+DEVICE_LIST_FIELDS = frozenset(
+    "mac name model type device_category ip lan_ip status uptime last_seen firmware upgradable adopted "
+    "connection_network uplink load_avg_1 mem_pct model_eol _id source_api integration_id "
+    "serial hw_revision model_display clients radio_count radios vap_count wifi_bands experience_score "
+    "num_clients total_ports ports_up ports_poe_enabled poe_power poe_voltage wan1_ip wan1_up wan2_ip "
+    "wan2_up network_count cpu_usage mem_usage radio_table vap_table ports poe_info wan1 wan2 "
+    "network_table system_stats speedtest_status".split()
+)
+
+
+_WAN_FIELD = re.compile(r"wan[1-9]\d*(_ip|_up)?")
 
 
 def shape_device_list(
@@ -407,15 +691,29 @@ def shape_device_list(
     limit: int | None = None,
     include_details: bool = False,
     summary: bool = True,
+    fields: str | None = None,
 ) -> dict[str, Any]:
     """Apply device inventory filters and compact/raw detail shaping."""
+    if fields is not None and not isinstance(fields, str):
+        return {"success": False, "error": "Invalid fields: expected a comma-separated string."}
+    requested_fields = {field.strip() for field in (fields or "").split(",") if field.strip()}
+    if any(field not in DEVICE_LIST_FIELDS and not _WAN_FIELD.fullmatch(field) for field in requested_fields):
+        return {
+            "success": False,
+            "error": "Unknown device projection field. Supported fields: "
+            + ", ".join(sorted(DEVICE_LIST_FIELDS))
+            + ". Further gateway uplinks follow the same pattern (wan3, wan3_ip, wan3_up).",
+        }
+    if error := invalid_filter("device_type", device_type, DEVICE_TYPE_FILTERS) or invalid_filter(
+        "status", status, DEVICE_STATUS_FILTERS
+    ):
+        return error
     devices_raw = [_raw(device) for device in devices]
     if device_type != "all":
         devices_raw = [device for device in devices_raw if classify_device(device) == device_type]
     if status != "all":
-        state = {"online": 1, "offline": 0, "pending": 2, "adopting": 4, "provisioning": 5, "upgrading": 6}.get(status)
-        if state is not None:
-            devices_raw = [device for device in devices_raw if device.get("state") == state]
+        state = DEVICE_STATUS_STATES[status]
+        devices_raw = [device for device in devices_raw if device.get("state") == state]
     if search and search.strip():
         search_lower = search.strip().lower()
         devices_raw = [
@@ -423,6 +721,7 @@ def shape_device_list(
             for device in devices_raw
             if search_lower in (device.get("name") or "").lower()
             or search_lower in (device.get("ip") or "").lower()
+            or search_lower in (device.get("lan_ip") or "").lower()
             or search_lower in (device.get("mac") or "").lower()
         ]
     total_count = len(devices_raw)
@@ -433,19 +732,24 @@ def shape_device_list(
         item = _device_base(device)
         if include_details:
             _add_device_details(device, item, summary=summary)
-        formatted.append(item)
-    return {
-        "success": True,
-        "site": site,
-        "filter_type": device_type,
-        "filter_status": status,
-        "search": search,
-        "total_count": total_count,
-        "returned_count": len(formatted),
-        "count": len(formatted),
-        "limit": limit,
-        "devices": formatted,
-    }
+        formatted.append(
+            {key: value for key, value in item.items() if key in requested_fields} if requested_fields else item
+        )
+    return _with_inventory_source(
+        {
+            "success": True,
+            "site": site,
+            "filter_type": device_type,
+            "filter_status": status,
+            "search": search,
+            "total_count": total_count,
+            "returned_count": len(formatted),
+            "count": len(formatted),
+            "limit": limit,
+            "devices": formatted,
+        },
+        devices,
+    )
 
 
 def shape_device_details(
@@ -485,6 +789,7 @@ def shape_device_details(
                 "model": raw.get("model"),
                 "type": raw.get("type"),
                 "ip": raw.get("ip"),
+                **({"lan_ip": raw["lan_ip"]} if raw.get("lan_ip") else {}),
                 "status": state_map.get(state, f"unknown ({state})"),
                 "uptime": str(timedelta(seconds=raw.get("uptime", 0))) if raw.get("uptime") else None,
                 "firmware": raw.get("version"),
@@ -520,7 +825,7 @@ def shape_device_details(
             {
                 "radio": radio.get("radio"),
                 "channel": normalize_radio_channel(radio.get("channel")),
-                "tx_power": radio.get("tx_power"),
+                **_radio_power_summary(raw, radio),
             }
             for radio in raw["radio_table"]
         ]
@@ -576,6 +881,8 @@ def shape_network_list(
     total_count = len(filtered)
     filtered = filtered[:limit]
     known_fields = {
+        "source_api",
+        "integration_id",
         "_id",
         "name",
         "enabled",
@@ -607,6 +914,8 @@ def shape_network_list(
             "dhcpd_start": shaped.dhcpd_start,
             "dhcpd_stop": shaped.dhcpd_stop,
         }
+        if network.get("source_api") == "integration":
+            full_data.update(source_api="integration", integration_id=network["integration_id"])
         formatted.append(
             {key: value for key, value in full_data.items() if key in requested_fields}
             if requested_fields
@@ -626,7 +935,7 @@ def shape_network_list(
     }
     if unknown_fields:
         response["unknown_fields"] = unknown_fields
-    return response
+    return _with_inventory_source(response, networks)
 
 
 def shape_network_details(
@@ -676,6 +985,10 @@ def shape_network_details(
             "dhcpd_stop",
             "dhcpd_leasetime",
             "dhcpd_dns_enabled",
+            "dhcpd_dns_1",
+            "dhcpd_dns_2",
+            "dhcpd_dns_3",
+            "dhcpd_dns_4",
             "dhcpd_gateway_enabled",
             "dhcpd_unifi_controller",
         ):
@@ -683,6 +996,7 @@ def shape_network_details(
     if include_all or "ipv6" in sections:
         for key in (
             "ipv6_interface_type",
+            "ipv6_subnet",
             "ipv6_aliases",
             "ipv6_pd_interface",
             "ipv6_pd_prefixid",
@@ -696,6 +1010,10 @@ def shape_network_details(
             "dhcpdv6_enabled",
             "dhcpdv6_allow_slaac",
             "dhcpdv6_dns_auto",
+            "dhcpdv6_dns_1",
+            "dhcpdv6_dns_2",
+            "dhcpdv6_dns_3",
+            "dhcpdv6_dns_4",
             "dhcpdv6_leasetime",
             "dhcpdv6_start",
             "dhcpdv6_stop",
@@ -709,6 +1027,8 @@ def shape_network_details(
             "wan_networkgroup",
             "wan_type",
             "wan_dns_preference",
+            "wan_dns1",
+            "wan_dns2",
             "wan_load_balance_type",
             "wan_load_balance_weight",
             "wan_failover_priority",
@@ -742,6 +1062,16 @@ def shape_network_details(
     return response
 
 
+def _wlan_security_details(wlan: dict[str, Any]) -> dict[str, Any]:
+    """The fields that tell WPA2, WPA2/WPA3 and WPA3 apart, and the bands an SSID is on.
+
+    ``security`` is ``wpapsk`` for all three personal modes. Only fields the
+    controller reported are returned, so an unknown value is never shown as false.
+    """
+    fields = ("wpa_mode", "wpa3_support", "wpa3_transition", "wlan_bands")
+    return {field: wlan[field] for field in fields if wlan.get(field) is not None}
+
+
 def shape_wlan_list(
     wlans: list[Any],
     *,
@@ -765,22 +1095,77 @@ def shape_wlan_list(
             "name": wlan.get("name"),
             "enabled": wlan.get("enabled"),
             "security": wlan.get("security"),
+            **_wlan_security_details(wlan),
             "network_id": wlan.get("networkconf_id"),
             "usergroup_id": wlan.get("usergroup_id"),
+            **(
+                {"source_api": "integration", "integration_id": wlan["integration_id"]}
+                if wlan.get("source_api") == "integration"
+                else {}
+            ),
         }
         for wlan in raw
     ]
-    return {
-        "success": True,
-        "site": site,
-        "search": search,
-        "enabled_only": enabled_only,
-        "total_count": total_count,
-        "returned_count": len(formatted),
-        "count": len(formatted),
-        "limit": limit,
-        "wlans": formatted,
-    }
+    return _with_inventory_source(
+        {
+            "success": True,
+            "site": site,
+            "search": search,
+            "enabled_only": enabled_only,
+            "total_count": total_count,
+            "returned_count": len(formatted),
+            "count": len(formatted),
+            "limit": limit,
+            "wlans": formatted,
+        },
+        wlans,
+    )
+
+
+# selector -> ((activating enum key, value), ...); a selector under any other value is
+# not shown. The selectors are the write side's SELECTOR_ACTIVATION, which retires them
+# when an update moves their activator, but a stale one survives on any policy last
+# written elsewhere — and showing `ips` beside `matching_target: ANY` reports a
+# zone-wide rule as if it were address-scoped, which is the reading this summary must
+# never produce. The inversion flags are gated here for display only.
+_SELECTOR_ACTIVATION: dict[str, tuple[tuple[str, str], ...]] = {
+    **SELECTOR_ACTIVATION,
+    "match_opposite_ips": (("matching_target", "IP"),),
+    "match_opposite_networks": (("matching_target", "NETWORK"),),
+    "match_opposite_ports": (("port_matching_type", "SPECIFIC"),),
+}
+
+
+def _selector_is_active(endpoint: dict[str, Any], activators: tuple[tuple[str, str], ...]) -> bool:
+    """Whether a stored selector is one the controller acts on, for display purposes."""
+    for position, (key, activating) in enumerate(activators):
+        value = endpoint.get(key)
+        if value is None and position:
+            # A refining enum (matching_target_type under IP) that is not stored does
+            # not say which address form is in force, so both stay shown.
+            continue
+        if value is not None and not activator_is_known(key, value):
+            # A target this project has not seen (App, Web, Region, ...). The controller
+            # may well be enforcing the selector, and reporting a narrow rule as broad is
+            # the worse error on the surface the firewall auditor reads.
+            return True
+        if not _activator_matches(value, activating):
+            return False
+    return True
+
+
+_FIREWALL_TARGETING_KEYS = (
+    "matching_target_type",
+    "ips",
+    "ip_group_id",
+    "network_ids",
+    "client_macs",
+    "port",
+    "port_group_id",
+    "match_opposite_ips",
+    "match_opposite_networks",
+    "match_opposite_ports",
+)
 
 
 def shape_firewall_policy_list(
@@ -819,11 +1204,24 @@ def shape_firewall_policy_list(
             "rule_index": shaped.index,
             "description": policy.get("description", policy.get("desc", "")),
         }
+        if shaped.protocol:
+            entry["protocol"] = shaped.protocol
         for direction in ("source", "destination"):
             endpoint = getattr(shaped, direction)
             if endpoint and isinstance(endpoint, dict):
                 targeting = {"zone_id": endpoint.get("zone_id"), "matching_target": endpoint.get("matching_target")}
-                for key in ("matching_target_type", "ips", "network_ids", "client_macs"):
+                port_matching_type = endpoint.get("port_matching_type")
+                if port_matching_type and port_matching_type != "ANY":
+                    targeting["port_matching_type"] = port_matching_type
+                # Selectors and inversion flags, in display order; only set (truthy) values are shown,
+                # and a port selector only under the port_matching_type that activates it.
+                for key in _FIREWALL_TARGETING_KEYS:
+                    activator = _SELECTOR_ACTIVATION.get(key)
+                    if key == "match_opposite_ports" and _activator_matches(port_matching_type, "OBJECT"):
+                        # Inversion also applies to a stored port-group match.
+                        activator = None
+                    if activator and not _selector_is_active(endpoint, activator):
+                        continue
                     if endpoint.get(key):
                         targeting[key] = endpoint[key]
                 entry[direction] = targeting
@@ -945,4 +1343,151 @@ def shape_dashboard(
         "history_seconds": history_seconds,
         "omitted_sections": omitted,
         "dashboard": formatted,
+    }
+
+
+VOUCHER_ALLOWED_FIELDS: frozenset[str] = frozenset(
+    {
+        "id",
+        "code",
+        "status",
+        "duration",
+        "qos_overwrite",
+        "created_at",
+        "used_at",
+        "quota",
+        "used",
+        "note",
+        "up_limit_kbps",
+        "down_limit_kbps",
+        "data_limit_mb",
+    }
+)
+
+
+def _matches_voucher_search(v: dict[str, Any], search_lower: str) -> bool:
+    """Match search query against voucher code and note, including UI hyphenated codes."""
+    code = (v.get("code") or "").lower()
+    note = (v.get("note") or "").lower()
+    if search_lower in code or search_lower in note:
+        return True
+    if "-" in search_lower:
+        search_digits = search_lower.replace("-", "")
+        if search_digits.isdigit() and search_digits in code.replace("-", ""):
+            return True
+    return False
+
+
+def shape_voucher_list(
+    vouchers: list[Any],
+    *,
+    site: str,
+    search: str | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+    fields: str | None = None,
+) -> dict[str, Any]:
+    """Apply voucher filtering, deterministic paging, and strict field projection.
+
+    Deterministic pagination for shaped requests sorts by created_at descending with
+    id descending tie-break. Unshaped calls preserve controller return order for
+    backward compatibility. Search matches case-insensitively over note and code,
+    including UI hyphenated digit codes.
+    """
+    if limit is not None:
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 1000:
+            return {
+                "success": False,
+                "error": f"Invalid limit: {limit}. Must be an integer between 1 and 1000.",
+            }
+
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        return {
+            "success": False,
+            "error": f"Invalid offset: {offset}. Must be a non-negative integer.",
+        }
+
+    requested_fields: set[str] | None = None
+    if fields is not None:
+        if not isinstance(fields, str):
+            return {
+                "success": False,
+                "error": f"Invalid fields parameter type: {type(fields).__name__}. Expected comma-separated string.",
+            }
+        field_items = [f.strip() for f in fields.split(",") if f.strip()]
+        if field_items:
+            unknown_fields = set(field_items) - VOUCHER_ALLOWED_FIELDS
+            if unknown_fields:
+                return {
+                    "success": False,
+                    "error": (
+                        f"Unknown projection fields: {sorted(unknown_fields)}. "
+                        f"Allowed fields: {sorted(VOUCHER_ALLOWED_FIELDS)}"
+                    ),
+                }
+            requested_fields = set(field_items)
+
+    formatted_vouchers = []
+    for v in vouchers:
+        shaped = voucher_from_controller(v)
+        formatted = shaped.model_dump(exclude_none=True)
+        raw = _raw(v)
+        if raw.get("quota") is not None:
+            formatted["quota"] = raw.get("quota", 1)
+        if raw.get("used") is not None:
+            formatted["used"] = raw.get("used", 0)
+        if raw.get("note"):
+            formatted["note"] = raw.get("note")
+        if raw.get("qos_rate_max_up"):
+            formatted["up_limit_kbps"] = raw.get("qos_rate_max_up")
+        if raw.get("qos_rate_max_down"):
+            formatted["down_limit_kbps"] = raw.get("qos_rate_max_down")
+        if raw.get("qos_usage_quota"):
+            formatted["data_limit_mb"] = raw.get("qos_usage_quota")
+        formatted_vouchers.append(formatted)
+
+    shaping_requested = (
+        limit is not None
+        or (isinstance(offset, int) and offset > 0)
+        or bool(search and search.strip())
+        or bool(requested_fields)
+    )
+
+    if search and search.strip():
+        search_lower = search.strip().lower()
+        formatted_vouchers = [v for v in formatted_vouchers if _matches_voucher_search(v, search_lower)]
+
+    if shaping_requested:
+        formatted_vouchers.sort(
+            key=lambda v: (v.get("created_at") or 0, v.get("id") or ""),
+            reverse=True,
+        )
+
+    total_count = len(formatted_vouchers)
+
+    if offset >= total_count:
+        paged_vouchers = []
+    elif limit is not None:
+        paged_vouchers = formatted_vouchers[offset : offset + limit]
+    else:
+        paged_vouchers = formatted_vouchers[offset:]
+
+    if requested_fields is not None:
+        paged_vouchers = [{k: v for k, v in voucher.items() if k in requested_fields} for voucher in paged_vouchers]
+
+    if shaping_requested:
+        return {
+            "success": True,
+            "site": site,
+            "count": len(paged_vouchers),
+            "total_count": total_count,
+            "limit": limit,
+            "offset": offset,
+            "vouchers": paged_vouchers,
+        }
+    return {
+        "success": True,
+        "site": site,
+        "count": len(paged_vouchers),
+        "vouchers": paged_vouchers,
     }

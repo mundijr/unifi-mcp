@@ -1,13 +1,14 @@
 import asyncio
 import logging
 import re
-import time
 import time as _time
+from collections.abc import Iterable, Mapping
 from typing import Any, Dict, Optional
 
 import aiohttp
 from aiounifi.controller import Controller
 from aiounifi.errors import (
+    AiounifiException,
     AuthenticationRateLimitError,
     Forbidden,
     LoginRequired,
@@ -17,10 +18,82 @@ from aiounifi.errors import (
     TwoFaTokenRequired,
     Unauthorized,
 )
+from aiounifi.interfaces.api_handlers import APIHandler, ItemEvent
 from aiounifi.models.api import ApiRequest, ApiRequestV2
 from aiounifi.models.configuration import Configuration
 
+from unifi_core.auth import AuthenticationStatus, UniFiAuth, api_key_variables, session_credentials_remediation
+from unifi_core.connect_attempt import ConnectAttempt
+from unifi_core.connection_failure import ControllerAuthFailed, ControllerConnectionFailed, connection_failure
+from unifi_core.exceptions import UniFiAuthError
+from unifi_core.mac import mask_exception_macs, mask_macs
+from unifi_core.operation_gate import WriteRequestTimeout, write_request_bound
+from unifi_core.redaction import (
+    collect_secret_values,
+    sanitize_exception,
+    scrub_secret_values,
+    strip_exception_url_origins,
+    strip_url_origins,
+)
+from unifi_core.request_budget import (
+    RequestBudgetSpent,
+    charge_request,
+    charged_session_middleware,
+    prepaid_attempt,
+)
+from unifi_core.request_paths import check_request_path, is_safe_request_path
+from unifi_core.support_bundle import (
+    ConnectivityProbe,
+    ErrorCategory,
+    SafeConnectionAttempt,
+    connection_attempt_failed,
+    connection_attempt_started,
+    connection_attempt_succeeded,
+    connectivity_http_outcome,
+    connectivity_probe_result,
+    safe_controller_version,
+)
+from unifi_core.support_transport import no_retry_support_request
+from unifi_core.tls import (
+    CertificateVerificationError,
+    SslSetting,
+    certificate_error_hint,
+    certificate_safe_middleware,
+    is_certificate_error,
+    safe_error_text,
+    ssl_setting,
+    tls_mode,
+)
+
+# Cache ages use a monotonic clock so a wall-clock step (NTP, a restored VM)
+# can neither stall eviction nor make an entry look fresh.
+_cache_clock = _time.monotonic
+
 logger = logging.getLogger("unifi-network-mcp")
+
+
+def _silence_aiounifi_logs() -> None:
+    """Prevent dependency records from exposing controller data.
+
+    aiounifi logs raw event/message payloads and connection URLs.  Project-owned
+    log records preserve safe operation context, so dependency records are
+    discarded at their namespace boundary instead of being rendered.
+    """
+    dependency_logger = logging.getLogger("aiounifi")
+    dependency_logger.handlers.clear()
+    dependency_logger.addHandler(logging.NullHandler())
+    dependency_logger.propagate = False
+
+    # These current aiounifi loggers emit the known sensitive records. Disabling
+    # them also prevents an application-supplied child handler from rendering
+    # those records before they reach the namespace boundary above.
+    for logger_name in (
+        "aiounifi.interfaces.connectivity",
+        "aiounifi.models.event",
+        "aiounifi.models.message",
+    ):
+        logging.getLogger(logger_name).disabled = True
+
 
 # Auth-circuit cool-down: first terminal failure blocks reconnects for the base
 # interval, doubling per consecutive failure up to the cap. Rate-limit lockouts
@@ -28,18 +101,131 @@ logger = logging.getLogger("unifi-network-mcp")
 # requiring a process restart.
 _RECONNECT_BLOCK_BASE_SECONDS = 60.0
 _RECONNECT_BLOCK_MAX_SECONDS = 900.0
+_REAUTHENTICATION_MIN_INTERVAL_SECONDS = 60.0
 
-# aiounifi v92 logs the complete login JSON (including password) at DEBUG.
-# Keep that dependency logger at INFO even when application diagnostics use DEBUG.
-_aiounifi_connectivity_logger = logging.getLogger("aiounifi.interfaces.connectivity")
-if _aiounifi_connectivity_logger.level == logging.NOTSET or _aiounifi_connectivity_logger.level < logging.INFO:
-    _aiounifi_connectivity_logger.setLevel(logging.INFO)
+# Automatic reconnect after a failed connection attempt waits at least this
+# long, so a controller that stays down costs one attempt per interval rather
+# than one per call. The explicit start-up initialize() ignores it.
+_RECONNECT_MIN_INTERVAL_SECONDS = 30.0
+
+# aiounifi reports a transport failure as a RequestError with this prefix and
+# drops the original exception.
+_UNREACHABLE_REQUEST_PREFIX = "Error requesting data from "
+
+# aiounifi's ResponseError carries no status attribute. Its message is built as
+# ``Call <url> received <status>[ <reason>|: <body>]`` (interfaces/connectivity.py),
+# and the URL contains no whitespace, so the status is the first three-digit
+# token after the first whitespace-free run following "Call ". The URL and the
+# body may contain any digits and are never consulted.
+_RESPONSE_STATUS_RE = re.compile(r"^Call \S+ received (\d{3})(?!\d)")
+
+# aiounifi raises ``Forbidden`` for every 403 and its text names only the path,
+# so a caller cannot tell a missing role from an outage. Fixed text: it never
+# quotes the controller.
+_FORBIDDEN_HINT = (
+    "The Network account lacks permission for this operation; "
+    "some operations, such as backups, need the Full Admin role."
+)
+_SETTINGS_PATH_PREFIXES = ("/get/setting/", "/set/setting/")
+
+# Legacy site paths a Network API key reads with GET, each verified with the
+# key alone against a live controller. Reads the controller serves through
+# POST (stat/report, stat/session, stat/anomalies, ...) are not here, and every
+# write needs the session: the key transport refuses any method but GET.
+_KEY_READ_SITE_PATHS = frozenset(
+    {
+        "rest/networkconf",
+        "rest/wlanconf",
+        "rest/user",
+        "rest/setting",
+        "rest/routing",
+        "rest/usergroup",
+        "stat/device",
+        "stat/sta",
+        "stat/voucher",
+        "stat/sysinfo",
+        "get/setting",
+        "get/setting/",
+    }
+)
+# One settings section: get/setting/<section>.
+_KEY_READ_SETTING_SECTION_RE = re.compile(r"get/setting/[^/]+")
+
+
+class SettingsControllerRejection(RequestError):
+    """Safe settings failure carrying only a validated controller error code."""
+
+    def __init__(self, code: str):
+        if not isinstance(code, str) or not code.startswith("api.err.") or not code.replace(".", "").isalnum():
+            raise ValueError("Invalid controller error code")
+        self.code = code
+        super().__init__("Controller settings request rejected.")
+
+
+def response_status(exc: BaseException) -> Optional[int]:
+    """Return the HTTP status a :class:`ResponseError` reports, else ``None``.
+
+    aiounifi raises the same class for 404 and 429 and does not expose the
+    status, so this reads the status-bearing segment of its message and only
+    that segment: a 429 from a host named ``controller404.example`` is 429.
+    """
+    if not isinstance(exc, ResponseError):
+        return None
+    match = _RESPONSE_STATUS_RE.match(str(exc))
+    return int(match.group(1)) if match else None
+
+
+def _reported_status(exc: BaseException) -> Optional[int]:
+    """The HTTP status an aiounifi error reports in its own message, else ``None``.
+
+    Wider than :func:`response_status`, which keeps its ``ResponseError``-only
+    contract for callers: ``Forbidden`` is always 403, and the 502/503 classes
+    (``RequestError`` subclasses) carry the same ``Call <url> received <status>``
+    message.
+    """
+    if isinstance(exc, Forbidden):
+        return 403
+    if not isinstance(exc, AiounifiException):
+        return None
+    match = _RESPONSE_STATUS_RE.match(str(exc))
+    return int(match.group(1)) if match else None
+
+
+def _add_forbidden_hint(error: BaseException) -> None:
+    """Append the fixed permission hint to a 403's message, in place and once."""
+    message = error.args[0] if error.args else ""
+    if not isinstance(message, str) or _FORBIDDEN_HINT in message:
+        return
+    head = message.rstrip().rstrip(".") or "HTTP 403"
+    error.args = (f"{head}. {_FORBIDDEN_HINT}", *error.args[1:])
+
+
+def controller_error_code(exc: BaseException) -> Optional[str]:
+    """Return the ``api.err.*`` code of a controller-reported error, else ``None``.
+
+    aiounifi raises a bare :class:`AiounifiException` carrying the decoded body
+    for any ``meta.rc == "error"`` it has no specific class for, e.g.
+    ``{"meta": {"rc": "error", "mac": <input>, "msg": "api.err.UnknownUser"}, "data": []}``.
+    Only a bare instance qualifies (the mapped auth errors are subclasses and
+    keep their ERROR logging) and only a value shaped like a code is returned:
+    the body can echo request values such as a MAC, so callers log the code,
+    never ``str(exc)``.
+    """
+    if type(exc) is not AiounifiException or not exc.args:
+        return None
+    body = exc.args[0]
+    meta = body.get("meta") if isinstance(body, dict) else None
+    msg = meta.get("msg") if isinstance(meta, dict) else None
+    if not isinstance(msg, str) or not msg.startswith("api.err.") or not msg.replace(".", "").isalnum():
+        return None
+    return msg
 
 
 async def detect_unifi_os_pre_login(
     session: aiohttp.ClientSession,
     base_url: str,
     timeout: int = 5,
+    ssl: SslSetting = True,
 ) -> Optional[bool]:
     """
     Detect UniFi OS BEFORE authentication using unauthenticated probes.
@@ -56,6 +242,9 @@ async def detect_unifi_os_pre_login(
         session: Active aiohttp.ClientSession
         base_url: Base URL of controller (e.g., 'https://192.168.1.1:443')
         timeout: Detection timeout in seconds (default: 5)
+        ssl: The connection's TLS setting from :func:`unifi_core.tls.ssl_setting`.
+             The probe runs before credentials are sent, but a probe answered by an
+             impostor picks the login endpoint the credentials then go to.
 
     Returns:
         True: UniFi OS detected (use /api/auth/login)
@@ -68,7 +257,7 @@ async def detect_unifi_os_pre_login(
         # Probe 1: GET base URL without following redirects
         # UniFi OS typically returns 200 OK with the web UI
         # Standalone controllers often redirect to /manage or return different status
-        async with session.get(base_url, timeout=client_timeout, ssl=False, allow_redirects=False) as response:
+        async with session.get(base_url, timeout=client_timeout, ssl=ssl, allow_redirects=False) as response:
             logger.debug("Pre-login probe %s: status=%s", base_url, response.status)
 
             if response.status == 200:
@@ -85,9 +274,11 @@ async def detect_unifi_os_pre_login(
     except asyncio.TimeoutError:
         logger.debug("Pre-login detection: timeout")
     except aiohttp.ClientError as e:
-        logger.debug("Pre-login detection failed: %s", e)
+        logger.debug("Pre-login detection failed: %s", safe_error_text(e))
+    except RequestBudgetSpent:
+        raise
     except Exception as e:
-        logger.debug("Pre-login detection unexpected error: %s", e)
+        logger.debug("Pre-login detection unexpected error: %s", safe_error_text(e))
 
     return None
 
@@ -98,6 +289,7 @@ async def detect_with_retry(
     max_retries: int = 3,
     timeout: int = 5,
     pre_login: bool = False,
+    ssl: SslSetting = True,
 ) -> Optional[bool]:
     """
     Detect UniFi OS with exponential backoff retry.
@@ -109,6 +301,7 @@ async def detect_with_retry(
         timeout: Detection timeout per attempt in seconds (default: 5)
         pre_login: If True, use unauthenticated detection for auth endpoint selection.
                    If False, use authenticated detection for API path verification.
+        ssl: TLS setting passed to every probe (see :mod:`unifi_core.tls`).
 
     Returns:
         True: UniFi OS detected
@@ -125,9 +318,11 @@ async def detect_with_retry(
 
     for attempt in range(max_retries):
         try:
-            result = await detect_func(session, base_url, timeout)
+            result = await detect_func(session, base_url, timeout, ssl=ssl)
             if result is not None:
                 return result
+        except RequestBudgetSpent:
+            raise
         except Exception as e:
             if attempt < max_retries - 1:
                 delay = 2**attempt  # Exponential backoff: 1s, 2s, 4s
@@ -136,7 +331,7 @@ async def detect_with_retry(
                 )
                 await asyncio.sleep(delay)
             else:
-                logger.warning("Detection failed after %s attempts: %s", max_retries, e)
+                logger.warning("Detection failed after %s attempts: %s", max_retries, safe_error_text(e))
 
     return None
 
@@ -146,6 +341,7 @@ async def _probe_endpoint(
     url: str,
     timeout: aiohttp.ClientTimeout,
     endpoint_name: str,
+    ssl: SslSetting = True,
 ) -> bool:
     """
     Probe a single UniFi endpoint to check if it responds successfully.
@@ -155,6 +351,7 @@ async def _probe_endpoint(
         url: Full URL to probe
         timeout: Request timeout configuration
         endpoint_name: Human-readable name for logging (e.g., "UniFi OS", "standard")
+        ssl: TLS setting for the request (see :mod:`unifi_core.tls`)
 
     Returns:
         True if endpoint responds with 200 and valid JSON containing "data" key
@@ -163,7 +360,7 @@ async def _probe_endpoint(
     try:
         logger.debug("Probing %s endpoint: %s", endpoint_name, url)
 
-        async with session.get(url, timeout=timeout, ssl=False) as response:
+        async with session.get(url, timeout=timeout, ssl=ssl) as response:
             if response.status == 200:
                 try:
                     data = await response.json()
@@ -175,15 +372,17 @@ async def _probe_endpoint(
     except asyncio.TimeoutError:
         logger.debug("%s endpoint probe timed out", endpoint_name)
     except aiohttp.ClientError as e:
-        logger.debug("%s endpoint probe failed: %s", endpoint_name, e)
+        logger.debug("%s endpoint probe failed: %s", endpoint_name, safe_error_text(e))
+    except RequestBudgetSpent:
+        raise
     except Exception as e:
-        logger.debug("Unexpected error probing %s endpoint: %s", endpoint_name, e)
+        logger.debug("Unexpected error probing %s endpoint: %s", endpoint_name, safe_error_text(e))
 
     return False
 
 
 async def detect_unifi_os_proactively(
-    session: aiohttp.ClientSession, base_url: str, timeout: int = 5
+    session: aiohttp.ClientSession, base_url: str, timeout: int = 5, ssl: SslSetting = True
 ) -> Optional[bool]:
     """
     Detect if controller is UniFi OS by testing endpoint variants.
@@ -195,6 +394,7 @@ async def detect_unifi_os_proactively(
         session: Active aiohttp.ClientSession for making requests
         base_url: Base URL of controller (e.g., 'https://192.168.1.1:443')
         timeout: Detection timeout in seconds (default: 5)
+        ssl: TLS setting for both probes (see :mod:`unifi_core.tls`)
 
     Returns:
         True: UniFi OS detected (requires /proxy/network prefix)
@@ -213,8 +413,8 @@ async def detect_unifi_os_proactively(
     unifi_os_url = f"{base_url}/proxy/network/api/self/sites"
     standard_url = f"{base_url}/api/self/sites"
 
-    unifi_os_result = await _probe_endpoint(session, unifi_os_url, client_timeout, "UniFi OS")
-    standard_result = await _probe_endpoint(session, standard_url, client_timeout, "standard")
+    unifi_os_result = await _probe_endpoint(session, unifi_os_url, client_timeout, "UniFi OS", ssl=ssl)
+    standard_result = await _probe_endpoint(session, standard_url, client_timeout, "standard", ssl=ssl)
 
     # Determine result based on probe outcomes
     if unifi_os_result and standard_result:
@@ -232,6 +432,102 @@ async def detect_unifi_os_proactively(
         return None
 
 
+# Free-text marker for a credential masked inside a message. Shorter than
+# ``redaction.REDACTED`` because it reads inside a sentence; the payload marker
+# stays on structured values, where the write-back guards look for it.
+_CREDENTIAL_MASK = "<redacted>"
+
+# The controller caps GET /rest/user at this many rows; a client past the
+# window is absent from the list scan although the controller has its record,
+# so get_client_details falls back to the per-MAC GET /stat/user/<mac>.
+REST_USER_ROW_CAP = 3000
+
+# Reading the controller's versions never holds up a connection for longer than this.
+_CONTROLLER_VERSION_READ_TIMEOUT_SECONDS = 5
+
+
+async def _replace_handler_items(handler: Any) -> bool:
+    """Refresh an aiounifi handler so it holds what the controller listed, nothing more.
+
+    Returns whether the reply was a list the collection can be trusted to reflect.
+    After ``False`` the collection still holds whatever it held before.
+
+    ``APIHandler.update()`` requests the full list and feeds it to
+    ``process_raw()``, which only adds and replaces items. aiounifi drops an
+    item only when a websocket remove message names it, and most handlers have
+    none: ``ClientsAll`` and ``Devices`` declare no ``remove_messages``, and
+    ``Clients`` removes only on a deleted user, never on a disconnect. So a
+    long-running server kept forgotten client records, disconnected "online"
+    clients, removed devices and deleted DPI entries until it restarted.
+
+    This does what ``update()`` does (the handler's own request, then
+    ``process_raw()``) and then removes, through ``remove_item()``, every item
+    present before the refresh that the reply did not list. ``remove_item()``
+    signals ``DELETED`` to subscribers.
+
+    - Only a reply that carries a ``data`` list is a snapshot. aiounifi decodes
+      a non-JSON reply (an HTML login or proxy page) to ``{}``, which ``update()``
+      treated as an empty list; it changes nothing here. A JSON reply whose
+      ``data`` is empty is the controller's answer and does empty the collection.
+    - Rows of which none carries the handler's id key are a shape this code does
+      not recognize, not an empty list, so they remove nothing.
+    - A ``/rest/user`` reply of ``REST_USER_ROW_CAP`` rows or more may be a window
+      of a longer list. Absence from it does not show a record is gone, so it
+      removes nothing, and a list that large merges as ``update()`` does.
+    - An item a websocket message adds or changes while the request is in
+      flight is kept even if the reply predates it. The caller runs one refresh
+      of a collection at a time, so only websocket messages signal during the
+      request, not the reply of an overlapping refresh.
+
+    Handlers that are not aiounifi ``APIHandler`` instances are refreshed with
+    plain ``update()``.
+    """
+    if not isinstance(handler, APIHandler):
+        await handler.update()
+        return True
+
+    before = dict(handler.items())
+    websocket_refreshed: set[str] = set()
+
+    def _seen(_event: ItemEvent, obj_id: str) -> None:
+        websocket_refreshed.add(obj_id)
+
+    unsubscribe = handler.subscribe(_seen, (ItemEvent.ADDED, ItemEvent.CHANGED))
+    try:
+        raw = await handler.controller.request(handler.api_request)
+    finally:
+        unsubscribe()
+
+    rows = raw.get("data") if isinstance(raw, Mapping) else None
+    if not isinstance(rows, list):
+        return False
+
+    handler.process_raw(rows)
+    listed = {obj_id for row in rows if (obj_id := _handler_obj_id(handler, row)) is not None}
+    if rows and not listed:
+        return False
+    if handler.api_request.path == "/rest/user" and len(rows) >= REST_USER_ROW_CAP:
+        return True
+    for obj_id, item in before.items():
+        if obj_id in listed or obj_id in websocket_refreshed:
+            continue
+        if handler.get(obj_id) is item:
+            handler.remove_item(item.raw)
+    return True
+
+
+def _handler_obj_id(handler: APIHandler, row: Any) -> Optional[str]:
+    """The id ``process_item()`` files a raw row under: the first ``obj_id_key`` it carries."""
+    if not isinstance(row, Mapping):
+        return None
+    keys = (handler.obj_id_key,) if isinstance(handler.obj_id_key, str) else handler.obj_id_key
+    key = next((key for key in keys if key in row), None)
+    return None if key is None else row[key]
+
+
+_NO_CREDENTIALS = "no Network controller credentials are configured; set a username and password, or an API key."
+
+
 class ConnectionManager:
     """Manages the connection and session with the Unifi Network Controller."""
 
@@ -246,28 +542,73 @@ class ConnectionManager:
         cache_timeout: int = 30,
         max_retries: int = 3,
         retry_delay: int = 5,
+        auth: UniFiAuth | None = None,
+        ssl_fingerprint: str | None = None,
+        tls_env_prefix: str | None = None,
+        auth_failure_hint: str | None = None,
     ):
-        """Initialize the Connection Manager."""
+        """Initialize the Connection Manager.
+
+        ``ssl_fingerprint`` pins the controller certificate by SHA-256 and takes
+        precedence over ``verify_ssl``; see :mod:`unifi_core.tls`. ``tls_env_prefix``
+        names the settings a certificate error points at, e.g. ``"NETWORK"``; leave
+        it unset for a consumer that does not read those variables.
+        ``auth_failure_hint`` is fixed text appended to the stored failure when the
+        controller rejects the credentials, and to no other failure; it is shown
+        to callers verbatim, so it must not carry a secret.
+
+        Raises:
+            ValueError: ``ssl_fingerprint`` is set but malformed.
+        """
+        _silence_aiounifi_logs()
         self.host = host
         self.username = username
         self.password = password
         self.port = port
         self.site = site
         self.verify_ssl = verify_ssl
+        self.ssl_fingerprint = ssl_fingerprint
+        self.tls_env_prefix = tls_env_prefix
+        self.auth_failure_hint = auth_failure_hint
+        ssl_setting(verify_ssl, ssl_fingerprint)  # A malformed pin fails here, not on the first request.
         self.cache_timeout = cache_timeout
         self._max_retries = max_retries
         self._retry_delay = retry_delay
+        self.unifi_auth = auth or UniFiAuth()
+        # Older callers attach unifi_auth for operation-specific Integration API
+        # access. Only constructor injection opts inventory into key negotiation;
+        # those callers also understand the public inventory response contract.
+        self._key_inventory_enabled = auth is not None
+        self._key_mode = False
+        self._key_retry_until = 0.0
+        self._integration_prefix: str | None = None
+        self._initialize_lock = asyncio.Lock()
+        self._connected_event = asyncio.Event()
+        self._attempt = ConnectAttempt()
+        self._last_failed_connect_at: float | None = None
         self.controller: Optional[Controller] = None
         self._aiohttp_session: Optional[aiohttp.ClientSession] = None
         self._initialized = False
         self._connect_lock = asyncio.Lock()
+        self._collection_refresh_locks: Dict[str, asyncio.Lock] = {}
         self._cache: Dict[str, Any] = {}
         self._last_cache_update: Dict[str, float] = {}
+        # Seconds each entry stays useful: the longest TTL its writer or any reader used.
+        self._cache_retention: Dict[str, float] = {}
+        self._last_cache_sweep = _cache_clock()
+        self._cache_generations: Dict[str, int] = {}
         self._last_connection_error: Optional[str] = None
+        # The category of the failure behind _last_connection_error, with fixed text only.
+        self._last_connection_failure: Optional[tuple[str, ControllerConnectionFailed]] = None
         self._reconnect_block_error: Optional[str] = None
+        self._last_reauthentication_attempt_at: float | None = None
+        self._reauthentication_clock = _time.monotonic
         self._reconnect_block_until: float = 0.0
         self._reconnect_block_count: int = 0
         self._auth_generation = 0
+        self._support_attempt = SafeConnectionAttempt().model_dump(mode="json")
+        self._application_version: Optional[str] = None
+        self._unifi_os_version: Optional[str] = None
 
         # Path detection state
         self._unifi_os_override: Optional[bool] = None
@@ -279,34 +620,211 @@ class ConnectionManager:
         """
 
     @property
+    def ssl(self) -> SslSetting:
+        """The aiohttp ``ssl=`` value for every controller request (see :mod:`unifi_core.tls`)."""
+        return ssl_setting(self.verify_ssl, self.ssl_fingerprint)
+
+    def _new_session(self) -> aiohttp.ClientSession:
+        """The shared controller session, carrying this manager's TLS setting.
+
+        The charge middleware bills every non-login request this session sends
+        from a bounded read's own task; a no-op elsewhere, including the shared
+        connect attempt. The certificate middleware replaces a failed check
+        before aiounifi wraps it as ``RequestError("Error requesting data from
+        <url>: <error>")``, whose text names the controller and both pinned
+        fingerprints.
+        """
+        return aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(ssl=self.ssl),
+            cookie_jar=aiohttp.CookieJar(unsafe=True),
+            middlewares=(charged_session_middleware, certificate_safe_middleware(env_prefix=self.tls_env_prefix)),
+        )
+
+    @property
     def url_base(self) -> str:
         proto = "https"
         return f"{proto}://{self.host}:{self.port}"
 
     def _sanitize_connection_error(self, error: BaseException) -> str:
-        """Return a user-facing connection error without configured secrets."""
-        message = str(error) or type(error).__name__
-        for secret in (self.password, self.username):
-            if secret:
-                pattern = rf"(?<![A-Za-z0-9_-]){re.escape(secret)}(?![A-Za-z0-9_-])"
-                message = re.sub(pattern, "<redacted>", message)
-        return message
+        """Return safe failure context for later callers, which may log it verbatim."""
+        name = type(error).__name__
+        if self._is_terminal_auth_error(error):
+            return f"{name}: check credentials and MFA/TOTP configuration."
+        if is_certificate_error(error):
+            return f"{name}: {certificate_error_hint(env_prefix=self.tls_env_prefix)}"
+        if self._is_unreachable_error(error):
+            return (
+                f"{name}: cannot reach the controller; "
+                "check the configured host and port and that the controller is reachable."
+            )
+        return f"{name}: check controller connectivity, credentials, and MFA/TOTP configuration."
+
+    @staticmethod
+    def _is_unreachable_error(error: BaseException) -> bool:
+        """True when the error, or anything it was raised from, is a transport failure."""
+        seen: set[int] = set()
+        current: BaseException | None = error
+        while current is not None and id(current) not in seen:
+            seen.add(id(current))
+            if isinstance(current, (aiohttp.ClientConnectionError, asyncio.TimeoutError, OSError)):
+                return True
+            # aiounifi wraps a transport failure in a RequestError raised ``from None``.
+            if isinstance(current, RequestError) and str(current).startswith(_UNREACHABLE_REQUEST_PREFIX):
+                return True
+            current = current.__cause__ or current.__context__
+        return False
+
+    def _sanitize_text(self, text: str, extra_secrets: Mapping[str, bool] | Iterable[str] = ()) -> str:
+        """Mask MAC addresses, the configured credentials and *extra_secrets* in *text*.
+
+        The login is matched on token boundaries (see :meth:`_secret_rules`);
+        a credential written directly against ``-`` or ``_`` is not covered by
+        that rule. ``extra_secrets`` — the values the request itself submitted
+        — are matched literally. Both cover the escaped forms a message can
+        quote a value with. This only covers known secrets; authentication
+        summaries and settings failure logs omit controller text entirely.
+        """
+        rules = self._secret_rules()
+        if isinstance(extra_secrets, Mapping):
+            rules.update(extra_secrets)
+        else:
+            rules.update(dict.fromkeys(extra_secrets, False))
+        return strip_url_origins(
+            scrub_secret_values(mask_macs(text), rules, marker=_CREDENTIAL_MASK),
+            self._controller_hosts(),
+        )
+
+    def _controller_hosts(self) -> tuple[str, ...]:
+        """The configured controller address, as error text may quote it bare."""
+        return (self.host,) if isinstance(self.host, str) and self.host else ()
+
+    def _scrub_error(self, error: BaseException, api_request: Any = None) -> set[str]:
+        """Strip credential values out of ``error`` in place before it is logged or re-raised.
+
+        A controller error can quote the request it rejected, and a transport
+        error can quote the login. Both would otherwise reach the manager log,
+        any caller that formats ``str(e)`` and the API audit sink.
+        Scrubs the configured login plus every value held under a sensitive
+        key in the request payload, following the exception's cause chain, and
+        marks them the way this manager's own credential masking does.
+
+        MAC addresses are masked as well, and the controller's address is
+        removed: aiounifi quotes the full request URL, so ``scheme://host:port``
+        is dropped and the path kept. A 403 gains a fixed permission hint.
+        Returns the secret set so the log sink can scrub the text it is about
+        to write: an exception whose ``__str__`` ignores ``args`` (pydantic's
+        ValidationError) passes through the rewrite untouched.
+        """
+        # Classified before the rewrite, like every other status read here.
+        forbidden = _reported_status(error) == 403
+        secrets = self._secret_rules(api_request)
+        sanitize_exception(error, secrets, marker=_CREDENTIAL_MASK)
+        # A MAC is not a secret-keyed value, so credential scrubbing leaves it in
+        # place, and the record a controller quotes back carries one for every
+        # client-targeting policy, ACL rule, block and rename. The log sink already
+        # masks the text it writes; this brings the re-raised exception in line.
+        mask_exception_macs(error)
+        # After the credential pass, never before: a submitted value can itself
+        # be a URL, and stripping its origin first would leave the rest of it
+        # unrecognisable to the secret match.
+        strip_exception_url_origins(error, self._controller_hosts())
+        if forbidden:
+            _add_forbidden_hint(error)
+        return secrets
+
+    def _secret_rules(self, api_request: Any = None) -> dict[str, bool]:
+        """Every value to mask, mapped to whether it is matched on token boundaries.
+
+        The login is word-like, so it is boundary-matched: masking "admin" as a
+        substring would shred "administrator". A submitted value is opaque and
+        matched wherever it appears — including when it equals the login, since
+        a reused password is still the caller's value. One mapping rather than
+        two passes: masking the login first would chop a longer submitted value
+        that starts with it and leave the tail beside a mask the reader can
+        identify.
+        """
+        rules = {secret: True for secret in (self.password, self.username) if secret}
+        payload = None
+        if api_request is not None:
+            payload = getattr(api_request, "json", None) or getattr(api_request, "data", None)
+        if payload is not None:
+            rules.update(dict.fromkeys(collect_secret_values(payload), False))
+        return rules
 
     def _record_connection_error(self, error: BaseException) -> str:
-        self._last_connection_error = self._sanitize_connection_error(error)
-        return self._last_connection_error
+        category = ErrorCategory.AUTHENTICATION if self._is_mfa_required_error(error) else None
+        self._support_attempt = connection_attempt_failed(error, category=category)
+        failure = connection_failure("Connecting to the Network controller failed.", error, category=category)
+        message = self._sanitize_connection_error(error)
+        if isinstance(failure, ControllerAuthFailed):
+            message = self._with_auth_failure_hint(message)
+        self._last_connection_error = message
+        if is_certificate_error(error):
+            logger.warning("%s", certificate_error_hint(env_prefix=self.tls_env_prefix))
+        self._last_connection_failure = (message, failure)
+        return message
+
+    def _fail_without_credentials(self) -> None:
+        """Fail as a rejected login would, without sending one.
+
+        A blank login tells the controller nothing, and UniFi OS answers it with
+        403, which reads as a permission failure rather than missing credentials.
+        """
+        error = UniFiAuthError(_NO_CREDENTIALS)
+        self._support_attempt = connection_attempt_failed(error)
+        message = self._with_auth_failure_hint(_NO_CREDENTIALS)
+        self._last_connection_error = message
+        self._last_connection_failure = (
+            message,
+            connection_failure("Connecting to the Network controller failed.", error),
+        )
+        logger.error("Not connecting to the Unifi controller: %s", _NO_CREDENTIALS)
+
+    def _with_auth_failure_hint(self, message: str) -> str:
+        """``message`` followed by the configured hint for a rejected login, if any."""
+        return f"{message} {self.auth_failure_hint}" if self.auth_failure_hint else message
 
     @property
     def last_connection_error(self) -> Optional[str]:
-        """Return the latest sanitized connection failure, if any."""
+        """Return the latest connection failure class and fixed guidance, if any."""
         return self._last_connection_error
 
+    @property
+    def initialization_failure(self) -> Optional[ConnectionError]:
+        """Why the last connection attempt failed, as a fixed-text error keeping its category."""
+        return self._not_connected_error() if self._last_connection_error else None
+
     def _not_connected_error(self) -> ConnectionError:
-        if self._last_connection_error:
-            return ConnectionError(
-                f"Not connected to controller: last connection attempt failed: {self._last_connection_error}"
+        """Fixed text, keeping the last failure's category (auth, permission, timeout) and status."""
+        message = self.not_connected_message()
+        recorded = self._last_connection_failure
+        if self._attempt.in_progress or recorded is None or recorded[0] != self._last_connection_error:
+            return ConnectionError(message)
+        error = type(recorded[1])(message)
+        error.status = recorded[1].status
+        return error
+
+    def not_connected_message(self) -> str:
+        """Why no controller connection is available: fixed text and exception class only."""
+        if self._attempt.in_progress:
+            return (
+                "Not connected to controller: still connecting, and the controller has not answered yet. "
+                "Check the configured host and port and that the controller is reachable; the attempt "
+                "continues in the background and a later call uses the connection once it succeeds."
             )
-        return ConnectionError("Not connected to controller")
+        if self._last_connection_error:
+            message = f"Not connected to controller: last connection attempt failed: {self._last_connection_error}"
+            blocked = self._reconnect_block_active() is not None
+            remaining = self._reconnect_interval_remaining()
+            if not blocked and remaining > 0:
+                message += f" The next connection attempt is allowed in {remaining:.0f}s."
+            return message
+        return "Not connected to controller"
+
+    def _reconnect_interval_remaining(self) -> float:
+        if self._last_failed_connect_at is None:
+            return 0.0
+        return max(0.0, self._last_failed_connect_at + _RECONNECT_MIN_INTERVAL_SECONDS - _time.monotonic())
 
     @staticmethod
     def _is_terminal_auth_error(error: BaseException) -> bool:
@@ -322,12 +840,19 @@ class ConnectionManager:
             ),
         ):
             return True
-        message = str(error).lower()
-        if isinstance(error, RequestError):
-            return "mfa" in message or "totp" in message
+        if ConnectionManager._is_mfa_required_error(error):
+            return True
         if isinstance(error, ResponseError):
-            return "received 429" in message
+            return response_status(error) == 429
         return False
+
+    @staticmethod
+    def _is_mfa_required_error(error: BaseException) -> bool:
+        """aiounifi reports an MFA challenge it cannot answer as a plain ``RequestError``."""
+        if not isinstance(error, RequestError):
+            return False
+        message = str(error).lower()
+        return "mfa" in message or "totp" in message
 
     def _block_automatic_reconnect(self, error: BaseException) -> str:
         """Open the auth circuit with an escalating cool-down (half-open after expiry).
@@ -352,7 +877,7 @@ class ConnectionManager:
             "Automatic reconnect blocked after terminal authentication failure: %s. "
             "Correct the credentials or wait for the controller lockout to clear; "
             "the next reconnect attempt is allowed in %.0f seconds.",
-            connection_error,
+            type(error).__name__,
             cooldown,
         )
         return connection_error
@@ -369,25 +894,456 @@ class ConnectionManager:
         self._reconnect_block_count = 0
 
     @property
+    def reconnect_cooldown_active(self) -> bool:
+        """True while the auth circuit's cool-down is running.
+
+        Unlike :attr:`reconnect_blocked`, which stays latched until a login
+        succeeds, this half-opens on the timer: a caller that retries on its
+        own (the event websocket) consults this and gets one attempt after
+        expiry instead of waiting for a process restart.
+        """
+        return self._reconnect_block_active() is not None
+
+    @property
     def reconnect_blocked(self) -> bool:
         """Whether the last authentication attempt failed terminally with no success since."""
         return self._reconnect_block_error is not None
 
+    def support_status(self) -> dict[str, Any]:
+        """Return local connection facts safe for a community support bundle."""
+        session_available = bool(self._aiohttp_session and not self._aiohttp_session.closed)
+        controller_type = "unknown"
+        if self._unifi_os_override is True:
+            controller_type = "proxy"
+        elif self._unifi_os_override is False:
+            controller_type = "direct"
+        return {
+            "initialized": self._initialized,
+            "connected": bool(self._initialized and self.controller and session_available),
+            "tls_verification_enabled": tls_mode(self.ssl) != "disabled",
+            "last_attempt": dict(self._support_attempt),
+            "session_available": session_available,
+            "controller_type": controller_type,
+            "reconnect_circuit": "open" if self.reconnect_blocked else "closed",
+            "application_version": self._application_version,
+            "unifi_os_version": self._unifi_os_version,
+        }
+
+    def remember_controller_versions(self, sysinfo: Mapping[str, Any]) -> None:
+        """Keep the versions from a ``/stat/sysinfo`` record for the support bundle."""
+        self._application_version = safe_controller_version(sysinfo.get("version"))
+        self._unifi_os_version = safe_controller_version(sysinfo.get("console_display_version"))
+
+    async def _read_controller_versions(self) -> None:
+        """Read the controller's versions once on connecting, without ever failing the connection.
+
+        The support bundle reports them from memory: its summary probe never
+        contacts the controller, and its connectivity probe returns only a fixed
+        outcome. The old versions are cleared first, because the controller may have
+        been upgraded while the connection was down.
+        """
+        self._application_version = None
+        self._unifi_os_version = None
+        try:
+            # Post-login detection may have corrected the controller type; this
+            # request does not go through request(), which applies it per call.
+            if self._unifi_os_override is not None:
+                self.controller.connectivity.is_unifi_os = self._unifi_os_override
+            reply = await asyncio.wait_for(
+                self.controller.request(ApiRequest(method="get", path="/stat/sysinfo")),
+                timeout=_CONTROLLER_VERSION_READ_TIMEOUT_SECONDS,
+            )
+            data = reply.get("data")
+            row = data[0] if isinstance(data, list) and data else data
+            if isinstance(row, Mapping):
+                self.remember_controller_versions(row)
+        except Exception as error:
+            logger.debug("Could not read controller versions: %s", type(error).__name__)
+
+    async def support_connectivity_probe(self) -> ConnectivityProbe:
+        """Perform one bounded request through the existing authenticated session."""
+        session = self._aiohttp_session
+        controller = self.controller
+        if not self._initialized or controller is None or session is None or session.closed:
+            result = connectivity_probe_result("connection", None)
+            logger.info(
+                "Support connectivity audit product=network outcome=%s duration=%s",
+                result.outcome,
+                result.duration_bucket,
+            )
+            return result
+
+        is_unifi_os = self._unifi_os_override
+        if is_unifi_os is None:
+            is_unifi_os = bool(getattr(controller.connectivity, "is_unifi_os", False))
+        path = "/proxy/network/api/self/sites" if is_unifi_os else "/api/self/sites"
+        started = _time.perf_counter()
+        try:
+            async with session.request(
+                "GET",
+                f"{self.url_base}{path}",
+                timeout=aiohttp.ClientTimeout(total=10),
+                ssl=self.ssl,
+                allow_redirects=False,
+                middlewares=(no_retry_support_request,),
+            ) as response:
+                outcome = connectivity_http_outcome(response.status)
+        except TimeoutError:
+            outcome = "timeout"
+        except (aiohttp.ClientError, OSError):
+            outcome = "connection"
+        except Exception:
+            outcome = "unknown"
+        result = connectivity_probe_result(outcome, (_time.perf_counter() - started) * 1000)
+        logger.info(
+            "Support connectivity audit product=network outcome=%s duration=%s",
+            result.outcome,
+            result.duration_bucket,
+        )
+        return result
+
+    def _route_available(self) -> bool:
+        return self.integration_inventory_only or bool(
+            self._initialized and self.controller and self._aiohttp_session and not self._aiohttp_session.closed
+        )
+
     async def _discard_connection(self) -> None:
+        self._connected_event.clear()
         if self._aiohttp_session and not self._aiohttp_session.closed:
             await self._aiohttp_session.close()
         self._aiohttp_session = None
         self.controller = None
         self._initialized = False
+        self._application_version = None
+        self._unifi_os_version = None
 
     async def initialize(self) -> bool:
+        """Initialize an independent session or API-key route.
+
+        Preserve session behavior when it works. Only negotiate a key route at
+        initialization, never as a retry of an operation that may have mutated.
+
+        This is the explicit start, so it ignores the reconnect interval. It
+        runs as the manager's one connection attempt, so a server can call it
+        in the background while tool calls wait on it within a bound.
+        """
+        if self._route_available():
+            self._connected_event.set()
+            return True
+        if self._attempt.in_progress:
+            # Let an automatic reconnect finish rather than run a second attempt.
+            if await self._attempt.join():
+                return True
+        self._attempt.start(self._connect_attempt, name="network-connect")
+        return await self._attempt.join()
+
+    async def _connect_attempt(self) -> bool:
+        connected = await self._initialize_routes()
+        self._last_failed_connect_at = None if connected else _time.monotonic()
+        return connected
+
+    async def _initialize_routes(self) -> bool:
+        if not self._key_inventory_enabled or not self.unifi_auth.has_api_key:
+            connected = await self._initialize_session()
+            if connected:
+                self._connected_event.set()
+            return connected
+        async with self._initialize_lock:
+            if self.integration_inventory_only or (
+                self._initialized and self._aiohttp_session and not self._aiohttp_session.closed
+            ):
+                self._connected_event.set()
+                return True
+            if self.username and self.password and await self._initialize_session():
+                self._key_mode = False
+                self._connected_event.set()
+                return True
+            if _time.monotonic() < self._key_retry_until:
+                return False
+            async with self._connect_lock:
+                succeeded = await self._initialize_key()
+                self._key_retry_until = 0.0 if succeeded else _time.monotonic() + _RECONNECT_BLOCK_BASE_SECONDS
+                if succeeded:
+                    self._connected_event.set()
+                return succeeded
+
+    @property
+    def has_api_key(self) -> bool:
+        return self.unifi_auth.has_api_key
+
+    @property
+    def authentication_status(self) -> AuthenticationStatus:
+        available = self.integration_inventory_only or bool(
+            self._initialized and self.controller and self._aiohttp_session and not self._aiohttp_session.closed
+        )
+        return AuthenticationStatus(
+            session_configured=bool(self.username and self.password),
+            api_key_configured=self.unifi_auth.has_api_key,
+            session_available=available and not self._key_mode,
+            api_key_available=available if self._key_mode else None,
+        )
+
+    @property
+    def integration_inventory_only(self) -> bool:
+        return self._initialized and self._key_mode and self.controller is None
+
+    def _key_read_allowed(self, path: str) -> bool:
+        """Whether a Network API key may GET this controller path."""
+        for prefix in ("", "/proxy/network"):
+            if path == f"{prefix}/api/self/sites":
+                return True
+            site_path = f"{prefix}/api/s/{self.site}/"
+            if path.startswith(site_path):
+                suffix = path[len(site_path) :]
+                return suffix in _KEY_READ_SITE_PATHS or bool(_KEY_READ_SETTING_SECTION_RE.fullmatch(suffix))
+            # Every v2 site read the managers make was verified with the key
+            # alone, so the whole site-scoped v2 GET surface is admitted.
+            v2_site_path = f"{prefix}/v2/api/site/{self.site}/"
+            if path.startswith(v2_site_path) and len(path) > len(v2_site_path):
+                return True
+        return False
+
+    async def _key_read_transport(self, request, handler):
+        """Bound even direct SDK calls to verified GET reads and this host."""
+        from yarl import URL
+
+        target = URL(self.url_base)
+        if (request.url.scheme, request.url.host, request.url.port) != (target.scheme, target.host, target.port):
+            raise UniFiAuthError("API-key inventory requests cannot leave the configured controller.")
+        if request.method != "GET" or not self._key_read_allowed(request.url.path):
+            raise UniFiAuthError(
+                "This operation requires Network session authentication; "
+                "API-key legacy access supports verified GET reads only. "
+                f"{session_credentials_remediation(self.tls_env_prefix)}"
+            )
+        return await handler(request)
+
+    async def _initialize_key(self) -> bool:
+        from unifi_core.network.controller_type import resolve_controller_type
+
+        await self._discard_connection()
+        mode = resolve_controller_type()
+        prefixes = ["/proxy/network"] if mode == "proxy" else [""] if mode == "direct" else ["/proxy/network", ""]
+        session = await self._new_api_key_session(self._key_read_transport)
+        try:
+            for prefix in prefixes:
+                async with session.get(
+                    f"{self.url_base}{prefix}/api/self/sites", ssl=self.ssl, allow_redirects=False
+                ) as response:
+                    if response.status == 429:
+                        raise AuthenticationRateLimitError("API-key capability probe rate limited; retry later.")
+                    if response.status != 200:
+                        continue
+                    try:
+                        body = await response.json()
+                    except (aiohttp.ContentTypeError, ValueError):
+                        # Login HTML is not authenticated inventory. The public
+                        # API may still be available on the same controller.
+                        continue
+                    if (
+                        not isinstance(body, dict)
+                        or not isinstance(body.get("meta"), dict)
+                        or body["meta"].get("rc") != "ok"
+                        or not isinstance(body.get("data"), list)
+                    ):
+                        continue
+                config = Configuration(
+                    session=session,
+                    host=self.host,
+                    username="",
+                    password="",
+                    port=self.port,
+                    site=self.site,
+                    ssl_context=self.ssl,
+                )
+                self.controller = Controller(config=config)
+                self.controller.connectivity.is_unifi_os = bool(prefix)
+                self.controller.connectivity.can_retry_login = False
+                self._unifi_os_override = bool(prefix)
+                self._integration_prefix = prefix
+                self._aiohttp_session = session
+                self._key_mode = True
+                self._initialized = True
+                self._auth_generation += 1
+                self._last_connection_error = None
+                self._support_attempt = connection_attempt_succeeded()
+                self._connected_event.set()
+                return True
+        except AuthenticationRateLimitError:
+            self._last_connection_error = "API-key capability probe rate limited; retry later."
+            return False
+        except Exception as error:
+            logger.warning("API-key legacy capability probe failed: %s", type(error).__name__)
+            if is_certificate_error(error):
+                # The Integration API is on the same TLS endpoint; it would fail the same check.
+                self._record_key_certificate_failure(error)
+            else:
+                self._last_connection_error = (
+                    "API-key capability probe failed; verify controller connectivity and API key."
+                )
+            return False
+        finally:
+            if self._aiohttp_session is not session:
+                await session.close()
+        # A controller can support public Integration API keys without supporting
+        # them on legacy paths. Keep that route independent from the login circuit.
+        for prefix in prefixes:
+            try:
+                self._integration_prefix = prefix
+                body = await self.request_integration("/v1/sites", params={"limit": 1, "offset": 0})
+                if not isinstance(body.get("data"), list) or type(body.get("totalCount")) is not int:
+                    continue
+                if body["totalCount"] < len(body["data"]):
+                    continue
+                self._key_mode = True
+                self._initialized = True
+                self._last_connection_error = None
+                self._connected_event.set()
+                return True
+            except AuthenticationRateLimitError:
+                self._last_connection_error = "API-key capability probe rate limited; retry later."
+                return False
+            except CertificateVerificationError as error:
+                self._record_key_certificate_failure(error)
+                return False
+            except UniFiAuthError:
+                continue
+        self._integration_prefix = None
+        self._last_connection_error = self._with_auth_failure_hint(
+            "No usable Network authentication path. Verify the API key or session credentials."
+        )
+        return False
+
+    async def _new_api_key_session(self, *middlewares) -> aiohttp.ClientSession:
+        """An API-key controller session with the certificate middleware outermost.
+
+        aiounifi keeps the legacy key session as its own and wraps a transport
+        failure as ``RequestError("Error requesting data from <url>: <error>")``;
+        the middleware replaces a failed certificate check before that happens.
+        """
+        return await self.unifi_auth.get_api_key_session(
+            self.url_base,
+            cookie_jar=aiohttp.DummyCookieJar(),
+            timeout=aiohttp.ClientTimeout(total=10),
+            middlewares=(certificate_safe_middleware(env_prefix=self.tls_env_prefix), *middlewares),
+        )
+
+    def _record_key_certificate_failure(self, error: BaseException) -> None:
+        self._last_connection_error = (
+            f"{type(error).__name__}: {certificate_error_hint(env_prefix=self.tls_env_prefix)}"
+        )
+        logger.warning("%s", certificate_error_hint(env_prefix=self.tls_env_prefix))
+
+    async def request_integration(self, path: str, params: dict | None = None) -> dict:
+        """Bounded public inventory GET; never reuse cookies or forward redirects."""
+        if not self.unifi_auth.has_api_key:
+            variables = api_key_variables(self.tls_env_prefix)
+            where = f"Set {variables}." if variables else "Add one to this controller's configuration."
+            raise UniFiAuthError(f"Network Integration API requires an API key. {where}")
+        if not path.startswith("/v1/") or "?" in path or not is_safe_request_path(path):
+            raise ValueError("Invalid Network Integration API path")
+        prefix = self._integration_prefix if self._integration_prefix is not None else "/proxy/network"
+        try:
+            async with await self._new_api_key_session() as session:
+                async with session.get(
+                    f"{self.url_base}{prefix}/integration{path}",
+                    params=params,
+                    ssl=self.ssl,
+                    allow_redirects=False,
+                ) as response:
+                    if response.status == 429:
+                        raise AuthenticationRateLimitError("Network Integration API rate limited; retry later.")
+                    if response.status != 200:
+                        raise UniFiAuthError(
+                            f"Network Integration API read failed (HTTP {response.status}); "
+                            "verify API-key permissions and controller support."
+                        )
+                    body = await response.json()
+                    if not isinstance(body, dict):
+                        raise UniFiAuthError("Network Integration API returned an invalid response.")
+                    return body
+        except (UniFiAuthError, AuthenticationRateLimitError, CertificateVerificationError):
+            raise
+        except Exception as error:
+            raise UniFiAuthError(
+                f"Network Integration API read failed ({type(error).__name__}); verify controller connectivity."
+            ) from None
+
+    async def integration_pages(self, path: str) -> list[dict]:
+        """Retrieve complete bounded pages, rejecting duplicate/truncated results."""
+        rows: list[dict] = []
+        seen: set[str] = set()
+        expected_total: int | None = None
+        for _ in range(100):
+            body = await self.request_integration(path, {"limit": 200, "offset": len(rows)})
+            page, total = body.get("data"), body.get("totalCount")
+            if not isinstance(page, list) or type(total) is not int or total < 0:
+                raise UniFiAuthError("Network Integration API returned invalid inventory pagination.")
+            if expected_total is not None and total != expected_total:
+                raise UniFiAuthError("Network inventory changed during pagination; retry the read.")
+            expected_total = total
+            for row in page:
+                if not isinstance(row, dict) or not isinstance(row.get("id"), str) or row["id"] in seen:
+                    raise UniFiAuthError("Network Integration API returned invalid or duplicate inventory IDs.")
+                seen.add(row["id"])
+                rows.append(row)
+            if len(rows) == total:
+                return rows
+            if not page or len(rows) > total:
+                break
+        raise UniFiAuthError("Network Integration API inventory is incomplete; narrow the controller/site scope.")
+
+    async def public_inventory(self, domain: str) -> list[dict]:
+        """Public-only inventory fallback with explicit source and ID provenance."""
+        from unifi_core.network.models.integration import PublicInventory, PublicInventoryItem, PublicSite
+
+        suffixes = {"devices": "devices", "clients": "clients", "networks": "networks", "wlans": "wifi/broadcasts"}
+        if domain not in suffixes:
+            raise ValueError("Unsupported public inventory resource")
+        try:
+            sites = [PublicSite.model_validate(row) for row in await self.integration_pages("/v1/sites")]
+            matches = [site for site in sites if self.site in {site.internalReference, str(site.id)}]
+            if len(matches) != 1:
+                raise UniFiAuthError(
+                    "Cannot resolve Network site: use its internal site key or Integration UUID, not a display name."
+                )
+            rows = await self.integration_pages(f"/v1/sites/{matches[0].id}/{suffixes[domain]}")
+            return PublicInventory(PublicInventoryItem.model_validate(row).inventory_record(domain) for row in rows)
+        except (UniFiAuthError, CertificateVerificationError):
+            raise
+        except Exception as error:
+            raise UniFiAuthError(f"Invalid Network public inventory ({type(error).__name__}).") from None
+
+    def _reauthentication_deferred(self) -> bool:
+        """Whether a listener-triggered login must wait for its safety floor."""
+        if self._last_reauthentication_attempt_at is None:
+            return False
+        return (
+            self._reauthentication_clock() - self._last_reauthentication_attempt_at
+            < _REAUTHENTICATION_MIN_INTERVAL_SECONDS
+        )
+
+    def _claim_reauthentication_attempt(self) -> bool:
+        """Reserve one controller login in the current reauthentication window."""
+        now = self._reauthentication_clock()
+        if (
+            self._last_reauthentication_attempt_at is not None
+            and now - self._last_reauthentication_attempt_at < _REAUTHENTICATION_MIN_INTERVAL_SECONDS
+        ):
+            return False
+        self._last_reauthentication_attempt_at = now
+        return True
+
+    async def _initialize_session(self, *, rate_limit_login: bool = False) -> bool:
         """Initialize the controller connection (correct for attached aiounifi version)."""
+        if not (self.username and self.password) and not self.unifi_auth.has_api_key:
+            self._fail_without_credentials()
+            return False
         blocked = self._reconnect_block_active()
         if blocked:
-            logger.error(
-                "Automatic reconnect remains blocked after authentication failure: %s",
-                blocked,
-            )
+            logger.error("Automatic reconnect remains blocked after authentication failure; waiting for cooldown.")
+            return False
+        if rate_limit_login and self._reauthentication_deferred():
             return False
         if self._initialized and self.controller and self._aiohttp_session and not self._aiohttp_session.closed:
             return True
@@ -395,11 +1351,14 @@ class ConnectionManager:
         async with self._connect_lock:
             if self._reconnect_block_active():
                 return False
+            if rate_limit_login and self._reauthentication_deferred():
+                return False
             if self._initialized and self.controller and self._aiohttp_session and not self._aiohttp_session.closed:
                 return True
 
             logger.info("Attempting to connect to Unifi controller at %s...", self.host)
             for attempt in range(self._max_retries):
+                self._support_attempt = connection_attempt_started()
                 try:
                     if self.controller:
                         self.controller = None
@@ -407,10 +1366,7 @@ class ConnectionManager:
                         await self._aiohttp_session.close()
                         self._aiohttp_session = None
 
-                    connector = aiohttp.TCPConnector(ssl=False if not self.verify_ssl else None)
-                    self._aiohttp_session = aiohttp.ClientSession(
-                        connector=connector, cookie_jar=aiohttp.CookieJar(unsafe=True)
-                    )
+                    self._aiohttp_session = self._new_session()
 
                     # Controller type detection/override configuration
                     # Two-phase detection:
@@ -437,6 +1393,7 @@ class ConnectionManager:
                                 max_retries=3,
                                 timeout=5,
                                 pre_login=True,  # Use unauthenticated detection
+                                ssl=self.ssl,
                             )
                             if detected is not None:
                                 self._unifi_os_override = detected
@@ -459,7 +1416,7 @@ class ConnectionManager:
                         password=self.password,
                         port=self.port,
                         site=self.site,
-                        ssl_context=False if not self.verify_ssl else None,
+                        ssl_context=self.ssl,
                     )
 
                     self.controller = Controller(config=config)
@@ -470,6 +1427,9 @@ class ConnectionManager:
                         self.controller.connectivity.is_unifi_os = self._unifi_os_override
                         logger.debug("Pre-login is_unifi_os set to: %s", self._unifi_os_override)
 
+                    if rate_limit_login and not self._claim_reauthentication_attempt():
+                        await self._discard_connection()
+                        return False
                     await self.controller.login()
                     # Core owns session-expiry retries so concurrent requests share
                     # the generation-locked _reauthenticate() path below.
@@ -484,6 +1444,7 @@ class ConnectionManager:
                             max_retries=2,
                             timeout=5,
                             pre_login=False,  # Use authenticated detection
+                            ssl=self.ssl,
                         )
                         if post_login_detected is not None and post_login_detected != self._unifi_os_override:
                             # Post-login detection differs - update override
@@ -500,11 +1461,18 @@ class ConnectionManager:
                     self._initialized = True
                     self._auth_generation += 1
                     self._last_connection_error = None
+                    self._support_attempt = connection_attempt_succeeded()
                     self._clear_reconnect_block()
                     logger.info("Successfully connected to Unifi controller at %s for site '%s'", self.host, self.site)
                     self._invalidate_cache()
+                    await self._read_controller_versions()
+                    self._connected_event.set()
                     return True
 
+                except RequestBudgetSpent:
+                    # A bounded read could not pay for the next request: not a controller fault.
+                    await self._discard_connection()
+                    raise
                 except (
                     LoginRequired,
                     RequestError,
@@ -516,8 +1484,8 @@ class ConnectionManager:
                         self._block_automatic_reconnect(e)
                         await self._discard_connection()
                         return False
-                    connection_error = self._record_connection_error(e)
-                    logger.warning("Connection attempt %s failed: %s", attempt + 1, connection_error)
+                    self._record_connection_error(e)
+                    logger.warning("Connection attempt %s failed: %s", attempt + 1, type(e).__name__)
                     await self._discard_connection()
                     if attempt < self._max_retries - 1:
                         await asyncio.sleep(self._retry_delay)
@@ -525,7 +1493,7 @@ class ConnectionManager:
                         logger.error(
                             "Failed to initialize Unifi controller after %s attempts: %s",
                             self._max_retries,
-                            connection_error,
+                            type(e).__name__,
                         )
                         self._initialized = False
                         return False
@@ -533,10 +1501,10 @@ class ConnectionManager:
                     if self._is_terminal_auth_error(e):
                         self._block_automatic_reconnect(e)
                     else:
-                        connection_error = self._record_connection_error(e)
+                        self._record_connection_error(e)
                         logger.error(
                             "Unexpected error during controller initialization: %s",
-                            connection_error,
+                            type(e).__name__,
                         )
                     await self._discard_connection()
                     return False
@@ -545,9 +1513,18 @@ class ConnectionManager:
     async def ensure_connected(self) -> bool:
         """Ensure the controller is connected, attempting to reconnect if necessary."""
 
+        if self.integration_inventory_only:
+            raise UniFiAuthError(
+                "This operation requires Network session authentication on this controller. "
+                "API-key-only access is limited to public inventory. "
+                f"{session_credentials_remediation(self.tls_env_prefix)}"
+            )
+
         if not self._initialized or not self.controller or not self._aiohttp_session or self._aiohttp_session.closed:
-            logger.warning("Controller not initialized or session lost/closed, attempting to reconnect...")
-            return await self.initialize()
+            connected = await self._reconnect()
+            if self.integration_inventory_only:
+                return await self.ensure_connected()
+            return connected
 
         try:
             internal_session = self.controller.connectivity.config.session
@@ -555,14 +1532,72 @@ class ConnectionManager:
                 logger.warning(
                     "Controller session found closed (via connectivity.config.session), attempting to reconnect..."
                 )
-                return await self.initialize()
+                return await self._reconnect()
         except AttributeError:
             logger.debug("connectivity.config.session attribute not found – skipping additional session check.")
 
         return True
 
-    async def _reauthenticate(self, expected_generation: int) -> bool:
+    async def _reconnect(self) -> bool:
+        """Join or start the one connection attempt and wait for it within its bound.
+
+        A new attempt starts only once the reconnect interval after a failed
+        attempt has passed; the auth circuit is enforced inside the attempt.
+        """
+        if not self._attempt.in_progress:
+            if self._reconnect_interval_remaining() > 0:
+                return False
+            logger.warning("Controller not initialized or session lost/closed, attempting to reconnect...")
+            self._attempt.start(self._connect_attempt, name="network-reconnect")
+        await self._attempt.wait()
+        return self._route_available()
+
+    async def wait_until_connected(self) -> None:
+        """Wait until a controller authentication route initializes successfully."""
+        await self._connected_event.wait()
+
+    async def ensure_session_connected(self) -> bool:
+        """Ensure a session-authenticated controller is available.
+
+        Event websockets are session-only. Retry the configured username and
+        password route after a failed boot connection, but leave an active
+        API-key inventory fallback intact.
+        """
+        auth_status = self.authentication_status
+        if not auth_status.session_configured or auth_status.api_key_available:
+            return False
+        if auth_status.session_available:
+            return await self.ensure_connected()
+        if self._last_reauthentication_attempt_at is not None and self._reauthentication_deferred():
+            return False
+
+        async with self._initialize_lock:
+            auth_status = self.authentication_status
+            if auth_status.api_key_available:
+                return False
+            if auth_status.session_available:
+                return True
+            rate_limit_login = self._last_reauthentication_attempt_at is not None
+            if rate_limit_login and self._reauthentication_deferred():
+                return False
+            return await self._initialize_session(rate_limit_login=rate_limit_login)
+
+    async def reauthenticate(self) -> bool:
+        """Refresh the controller login for the current session generation.
+
+        For callers outside ``request()`` that learn the session is stale on
+        their own, such as the event websocket after a rejected handshake.
+        Honours the reconnect circuit like every other login path.
+        """
+        return await self._reauthenticate(self._auth_generation, rate_limit_login=True)
+
+    async def _reauthenticate(self, expected_generation: int, *, rate_limit_login: bool = False) -> bool:
         """Refresh an expired controller login once, deduplicating concurrent attempts."""
+        if self._key_mode:
+            variables = api_key_variables(self.tls_env_prefix)
+            where = variables or "the API key in this controller's configuration"
+            self._last_connection_error = f"API-key request rejected; verify {where} and controller permissions."
+            return False
         if self._reconnect_block_active():
             return False
 
@@ -579,15 +1614,17 @@ class ConnectionManager:
                 return True
             if not self.controller or not self._aiohttp_session or self._aiohttp_session.closed:
                 return False
+            if rate_limit_login and not self._claim_reauthentication_attempt():
+                return False
 
             try:
                 await self.controller.login()
             except Exception as error:
                 if self._is_terminal_auth_error(error):
-                    connection_error = self._block_automatic_reconnect(error)
+                    self._block_automatic_reconnect(error)
                 else:
-                    connection_error = self._record_connection_error(error)
-                    logger.error("Controller re-authentication failed: %s", connection_error)
+                    self._record_connection_error(error)
+                    logger.error("Controller re-authentication failed: %s", type(error).__name__)
                 await self._discard_connection()
                 return False
 
@@ -595,32 +1632,157 @@ class ConnectionManager:
             self._initialized = True
             self._auth_generation += 1
             self._last_connection_error = None
+            self._support_attempt = connection_attempt_succeeded()
             self._clear_reconnect_block()
+            self._connected_event.set()
             logger.info("Controller session re-authenticated successfully")
             return True
 
     async def cleanup(self):
         """Clean up resources without racing initialization or reauthentication."""
-        async with self._connect_lock:
+        await self._attempt.cancel()
+        self._last_failed_connect_at = None
+        async with self._initialize_lock, self._connect_lock:
             had_open_session = bool(self._aiohttp_session and not self._aiohttp_session.closed)
             await self._discard_connection()
             if had_open_session:
                 logger.info("aiohttp session closed.")
-            self._cache = {}
-            self._last_cache_update = {}
+            self._invalidate_cache()
             self._last_connection_error = None
             self._clear_reconnect_block()
             self._auth_generation = 0
+            self._last_reauthentication_attempt_at = None
+            self._key_mode = False
+            self._key_retry_until = 0.0
+            self._integration_prefix = None
             logger.info("Unifi connection manager resources cleared.")
 
     async def close(self) -> None:
         """Close the connection using the common manager lifecycle contract."""
         await self.cleanup()
 
-    async def request(self, api_request: ApiRequest | ApiRequestV2, return_raw: bool = False) -> Any:
-        """Make a request to the controller API, handling raw responses."""
+    async def refresh_handler(self, name: str) -> bool:
+        """Refresh a collection while exposing only safe failure context to callers.
+
+        Returns ``False`` when the reply was not a list, such as a login page, and
+        the collection keeps what it held before.
+        """
+        try:
+            return await self._refresh_handler_with_reauthentication(name)
+        except CertificateVerificationError:
+            raise
+        except Exception as error:
+            logger.error("Controller collection refresh failed: %s", type(error).__name__)
+            raise RequestError(f"Controller collection refresh failed ({type(error).__name__}).") from None
+
+    async def _replace_collection(self, name: str) -> bool:
+        """Refresh one collection at a time, so overlapping replies cannot undo each other's pruning.
+
+        Without this, an older reply can shield a record from a newer reply that
+        omits it, or bring it back after that reply removed it. Each collection
+        has its own lock, so a slow refresh does not hold up the others.
+        """
+        async with self._collection_refresh_locks.setdefault(name, asyncio.Lock()):
+            return await _replace_handler_items(getattr(self.controller, name))
+
+    async def _refresh_handler_with_reauthentication(self, name: str) -> bool:
+        """Refresh an aiounifi handler collection, recovering an expired session.
+
+        ``request()`` is not the only way this project reaches the controller:
+        the device, client and DPI collections are refreshed through their
+        aiounifi handler's own ``update()``, which builds and issues its request
+        internally. ``LoginRequired`` therefore propagates past ``request()``'s
+        recovery entirely, and an expired session surfaced to the caller as a
+        bare 401 with no login ever attempted.
+
+        The handler is resolved by *name* rather than passed in, so the retry
+        reads it off ``self.controller`` again — the same reason ``request()``
+        re-derives its request method after re-authenticating.
+
+        A refresh replaces the collection rather than merging into it; see
+        ``_replace_handler_items``.
+        """
         if not await self.ensure_connected() or not self.controller:
             raise self._not_connected_error()
+
+        auth_generation = self._auth_generation
+        try:
+            return await self._replace_collection(name)
+        except LoginRequired:
+            logger.warning("Login required detected during %s refresh, attempting explicit re-authentication...", name)
+            if not await self._reauthenticate(auth_generation):
+                raise
+            if not self.controller:
+                raise ConnectionError("Re-authentication failed, controller not available.")
+            logger.info("Re-authentication successful, retrying %s refresh...", name)
+            try:
+                return await self._replace_collection(name)
+            except LoginRequired as retry_error:
+                # Same terminal treatment ``request()`` applies: a second
+                # LoginRequired means the refreshed session was rejected, so
+                # stop here rather than let every later tool call start another
+                # controller login.
+                self._scrub_error(retry_error)
+                logger.error(
+                    "%s refresh failed even after re-authentication: %s",
+                    name,
+                    type(retry_error).__name__,
+                )
+                self._block_automatic_reconnect(retry_error)
+                await self._discard_connection()
+                raise
+
+    def _log_request_failure(
+        self,
+        level: int,
+        what: str,
+        api_request: ApiRequest | ApiRequestV2,
+        error: BaseException,
+    ) -> None:
+        """Log operation context and exception class without controller data."""
+        if not logger.isEnabledFor(level):
+            return
+        logger.log(level, "%s: %s request failed: %s", what, api_request.method.upper(), type(error).__name__)
+
+    @staticmethod
+    def _rejection_level(api_request: ApiRequest | ApiRequestV2) -> int:
+        """A controller's negative answer is routine on a read, worth a warning on a write."""
+        return logging.INFO if api_request.method.lower() == "get" else logging.WARNING
+
+    async def request(self, api_request: ApiRequest | ApiRequestV2) -> Any:
+        """Request controller data, keeping settings failures safe for every caller."""
+        # Every Network manager reaches the controller through here, so this is
+        # the one place a re-targeting path can be refused for all of them.
+        check_request_path(api_request.path)
+        try:
+            return await self._request_with_reauthentication(api_request)
+        except Exception as error:
+            # A write-budget timeout carries fixed text only, and its guidance
+            # (read back before retrying) must reach the caller intact.
+            if isinstance(error, (SettingsControllerRejection, CertificateVerificationError, WriteRequestTimeout)):
+                raise
+            if api_request.path.startswith(_SETTINGS_PATH_PREFIXES):
+                # Domain managers and tools may log the returned error and its
+                # traceback. An opaque exception cannot reliably be rewritten,
+                # so expose a new safe error without its original cause/context.
+                # Only the class, the status and fixed text survive.
+                raise RequestError(self._settings_failure_message(error)) from None
+            raise
+
+    @staticmethod
+    def _settings_failure_message(error: BaseException) -> str:
+        """Fixed settings-failure text: exception class, HTTP status when known, 403 hint."""
+        status = _reported_status(error)
+        detail = type(error).__name__ if status is None else f"{type(error).__name__}, HTTP {status}"
+        message = f"Controller settings request failed ({detail})."
+        return f"{message} {_FORBIDDEN_HINT}" if status == 403 else message
+
+    async def _request_with_reauthentication(self, api_request: ApiRequest | ApiRequestV2) -> Any:
+        """Make a request to the controller API, re-authenticating once on LoginRequired."""
+        if not await self.ensure_connected() or not self.controller:
+            raise self._not_connected_error()
+        # A bounded read charges (or refuses) each attempt before it is sent.
+        charge_request()
 
         # Apply override if we have better detection (FR-003: use cached detection)
         original_controller = self.controller
@@ -636,12 +1798,16 @@ class ConnectionManager:
                 original_controller.connectivity.is_unifi_os = self._unifi_os_override
 
         auth_generation = self._auth_generation
-        request_method = self.controller.connectivity._request if return_raw else self.controller.request
+        request_method = self.controller.request
+        safe_rejection: SettingsControllerRejection | None = None
 
         try:
             # Diagnostics: capture timing and payloads without leaking secrets
             start_ts = _time.perf_counter()
-            response = await request_method(api_request)
+            # Inside a held write, bounded by what is left of its hold budget.
+            with prepaid_attempt():
+                async with write_request_bound():
+                    response = await request_method(api_request)
             duration_ms = (_time.perf_counter() - start_ts) * 1000.0
             try:
                 from unifi_core.diagnostics import diagnostics_enabled, log_api_request
@@ -658,18 +1824,27 @@ class ConnectionManager:
                     )
             except Exception:
                 pass
-            return response if return_raw else response.get("data")
+            return response.get("data")
 
-        except LoginRequired:
+        except LoginRequired as e:
+            # Bound and scrubbed even though this branch does not re-raise it:
+            # both exits below leave it as ``__context__`` of the error the
+            # caller receives, and every ``exc_info=True`` caller renders that
+            # chain in full. ``args[0]`` is the decoded response, which echoes
+            # the submitted record on a rejected write.
+            self._scrub_error(e, api_request)
             logger.warning("Login required detected during request, attempting explicit re-authentication...")
             if await self._reauthenticate(auth_generation):
                 if not self.controller:
                     raise ConnectionError("Re-authentication failed, controller not available.")
                 logger.info("Re-authentication successful, retrying original request...")
-                request_method = self.controller.connectivity._request if return_raw else self.controller.request
+                request_method = self.controller.request
+                charge_request()
                 try:
                     start_ts = _time.perf_counter()
-                    retry_response = await request_method(api_request)
+                    with prepaid_attempt():
+                        async with write_request_bound():
+                            retry_response = await request_method(api_request)
                     duration_ms = (_time.perf_counter() - start_ts) * 1000.0
                     try:
                         from unifi_core.diagnostics import diagnostics_enabled, log_api_request
@@ -686,14 +1861,15 @@ class ConnectionManager:
                             )
                     except Exception:
                         pass
-                    return retry_response if return_raw else retry_response.get("data")
+                    return retry_response.get("data")
                 except Exception as retry_e:
-                    retry_error = self._sanitize_connection_error(retry_e)
-                    logger.error(
-                        "API request failed even after re-authentication: %s %s - %s",
-                        api_request.method.upper(),
-                        api_request.path,
-                        retry_error,
+                    retry_code = controller_error_code(retry_e)
+                    self._scrub_error(retry_e, api_request)
+                    self._log_request_failure(
+                        logging.ERROR,
+                        "API request failed even after re-authentication",
+                        api_request,
+                        retry_e,
                     )
                     # A second LoginRequired means the refreshed session was not
                     # accepted. Treat it as terminal so later tool calls cannot
@@ -702,11 +1878,26 @@ class ConnectionManager:
                     if isinstance(retry_e, LoginRequired):
                         self._block_automatic_reconnect(retry_e)
                         await self._discard_connection()
-                    raise retry_e from None
+                    if retry_code is not None and api_request.path.startswith(_SETTINGS_PATH_PREFIXES):
+                        safe_rejection = SettingsControllerRejection(retry_code)
+                    else:
+                        raise retry_e from None
             else:
-                raise self._not_connected_error()
+                # The original LoginRequired may quote controller-only secrets.
+                # Callers that log tracebacks must see only the safe auth summary.
+                raise self._not_connected_error() from None
         except (RequestError, ResponseError, aiohttp.ClientError) as e:
-            logger.error("API request error: %s %s - %s", api_request.method.upper(), api_request.path, e)
+            # Classify before scrubbing: the scrub rewrites the message in
+            # place, and a submitted value that collides with the status text
+            # would otherwise change how the reply is read.
+            status = response_status(e)
+            self._scrub_error(e, api_request)
+            if status == 404:
+                # The controller answered: it does not serve this path. That is
+                # a negative reply the caller interprets, not a transport fault.
+                self._log_request_failure(self._rejection_level(api_request), "Controller answered 404", api_request, e)
+            else:
+                self._log_request_failure(logging.ERROR, "API request error", api_request, e)
             try:
                 from unifi_core.diagnostics import diagnostics_enabled, log_api_request
 
@@ -724,13 +1915,28 @@ class ConnectionManager:
                 pass
             raise
         except Exception as e:
-            logger.error(
-                "Unexpected error during API request: %s %s - %s",
-                api_request.method.upper(),
-                api_request.path,
-                e,
-                exc_info=True,
-            )
+            # Classified before the scrub, for the same reason as above.
+            code = controller_error_code(e)
+            self._scrub_error(e, api_request)
+            if code is not None:
+                # A controller-reported api.err.* is a negative reply, not an
+                # operator event: routine on a read (an unknown MAC on a
+                # per-MAC lookup), worth a warning on a write. The body can
+                # echo request values, so the log keeps only operation context
+                # and the exception class.
+                self._log_request_failure(
+                    self._rejection_level(api_request),
+                    "Controller rejected request",
+                    api_request,
+                    e,
+                )
+            else:
+                self._log_request_failure(
+                    logging.ERROR,
+                    "Unexpected error during API request",
+                    api_request,
+                    e,
+                )
             try:
                 from unifi_core.diagnostics import diagnostics_enabled, log_api_request
 
@@ -746,7 +1952,10 @@ class ConnectionManager:
                     )
             except Exception:
                 pass
-            raise
+            if code is not None and api_request.path.startswith(_SETTINGS_PATH_PREFIXES):
+                safe_rejection = SettingsControllerRejection(code)
+            else:
+                raise
         finally:
             # Always restore original value (FR-003: maintain session state)
             if (
@@ -755,14 +1964,62 @@ class ConnectionManager:
                 and self.controller is not None
             ):
                 original_controller.connectivity.is_unifi_os = original_is_unifi_os
+        if safe_rejection is not None:
+            # This runs outside the exception handler, leaving no controller
+            # exception as the new error's cause or context.
+            raise safe_rejection
 
     # --- Cache Management ---
 
     def _update_cache(self, key: str, data: Any, timeout: Optional[int] = None):
-        """Update the cache with new data."""
+        """Update the cache with new data, then drop entries no reader can still use.
+
+        Keys that embed a query (a time window, a page) are rarely read again, so an
+        entry is kept only for the longest TTL its writer asked for or a reader has
+        already read it with, and never less than cache_timeout.
+        """
+        now = _cache_clock()
+        ttl = timeout if timeout is not None else self.cache_timeout
         self._cache[key] = data
-        self._last_cache_update[key] = time.time()
-        logger.debug("Cache updated for key '%s' with timeout %ss", key, timeout or self.cache_timeout)
+        self._last_cache_update[key] = now
+        self._cache_retention[key] = max(ttl, self.cache_timeout, self._cache_retention.get(key, 0))
+        logger.debug("Cache entry updated with timeout %ss", ttl)
+        self._sweep_expired_cache(now)
+
+    def _sweep_expired_cache(self, now: float) -> None:
+        """Drop expired entries, at most once per cache_timeout so writes stay cheap."""
+        if now - self._last_cache_sweep < self.cache_timeout:
+            return
+        self._last_cache_sweep = now
+        expired = [
+            key
+            for key, written in self._last_cache_update.items()
+            if now - written >= self._cache_retention.get(key, self.cache_timeout)
+        ]
+        for key in expired:
+            self._cache.pop(key, None)
+            self._last_cache_update.pop(key, None)
+            self._cache_retention.pop(key, None)
+        if expired:
+            logger.debug("Evicted %s expired cache entries", len(expired))
+
+    def _get_cache_generation(self, key: str) -> int:
+        """Return the generation that identifies the current contents of a cache key."""
+        return self._cache_generations.setdefault(key, 0)
+
+    def _update_cache_if_current(
+        self,
+        key: str,
+        data: Any,
+        generation: int,
+        timeout: Optional[int] = None,
+    ) -> bool:
+        """Store data only when no invalidation occurred since its fetch began."""
+        if self._get_cache_generation(key) != generation:
+            logger.debug("Discarded stale cache update")
+            return False
+        self._update_cache(key, data, timeout)
+        return True
 
     def _is_cache_valid(self, key: str, timeout: Optional[int] = None) -> bool:
         """Check if the cache for a given key is still valid."""
@@ -770,36 +2027,40 @@ class ConnectionManager:
             return False
 
         effective_timeout = timeout if timeout is not None else self.cache_timeout
-        current_time = time.time()
+        if effective_timeout > self._cache_retention.get(key, 0):
+            self._cache_retention[key] = effective_timeout
+        current_time = _cache_clock()
         last_update = self._last_cache_update[key]
 
         is_valid = (current_time - last_update) < effective_timeout
-        logger.debug(
-            "Cache check for key '%s': %s (Timeout: %ss)", key, "Valid" if is_valid else "Expired", effective_timeout
-        )
+        logger.debug("Cache check: %s (Timeout: %ss)", "Valid" if is_valid else "Expired", effective_timeout)
         return is_valid
 
     def get_cached(self, key: str, timeout: Optional[int] = None) -> Optional[Any]:
         """Get data from cache if valid."""
         if self._is_cache_valid(key, timeout):
-            logger.debug("Cache hit for key '%s'", key)
+            logger.debug("Cache hit")
             return self._cache[key]
-        logger.debug("Cache miss for key '%s'", key)
+        logger.debug("Cache miss")
         return None
 
     def _invalidate_cache(self, prefix: Optional[str] = None):
         """Invalidate cache entries, optionally by prefix."""
         if prefix:
-            keys_to_remove = [k for k in self._cache if k.startswith(prefix)]
-            for key in keys_to_remove:
-                del self._cache[key]
-                if key in self._last_cache_update:
-                    del self._last_cache_update[key]
-            logger.debug("Invalidated cache for keys starting with '%s'", prefix)
+            keys_to_remove = {key for key in self._cache | self._last_cache_update if key.startswith(prefix)}
+            generation_keys = {key for key in self._cache_generations if key.startswith(prefix)}
+            logger.debug("Invalidated matching cache entries")
         else:
-            self._cache = {}
-            self._last_cache_update = {}
+            keys_to_remove = self._cache.keys() | self._last_cache_update.keys()
+            generation_keys = self._cache_generations.keys()
             logger.debug("Invalidated entire cache")
+
+        for key in keys_to_remove:
+            self._cache.pop(key, None)
+            self._last_cache_update.pop(key, None)
+            self._cache_retention.pop(key, None)
+        for key in generation_keys:
+            self._cache_generations[key] = self._cache_generations[key] + 1
 
     async def set_site(self, site: str):
         """Update the target site and invalidate relevant cache.

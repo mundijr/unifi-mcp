@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -39,6 +40,16 @@ class TestProtectListEvents:
         assert result["success"] is True
         assert result["data"]["count"] == 2
         assert len(result["data"]["events"]) == 2
+
+    @pytest.mark.asyncio
+    async def test_negative_limit_is_rejected_before_controller_io(self, mock_event_manager):
+        from unifi_protect_mcp.tools.events import protect_list_events
+
+        mock_event_manager.list_events = AsyncMock()
+        result = await protect_list_events(limit=-1)
+
+        assert result == {"success": False, "error": "Failed to list events: limit must be zero or greater"}
+        mock_event_manager.list_events.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_with_filters(self, mock_event_manager):
@@ -80,15 +91,14 @@ class TestProtectListEvents:
         assert "connection lost" in result["error"]
 
     @pytest.mark.asyncio
-    async def test_invalid_datetime_passes_none(self, mock_event_manager):
+    async def test_invalid_datetime_falls_back_to_the_default_start(self, mock_event_manager):
         from unifi_protect_mcp.tools.events import protect_list_events
 
         mock_event_manager.list_events = AsyncMock(return_value=[])
         result = await protect_list_events(start="not-a-date")
         assert result["success"] is True
-        # Invalid date should be passed as None
         call_kwargs = mock_event_manager.list_events.call_args.kwargs
-        assert call_kwargs["start"] is None
+        assert call_kwargs["end"] - call_kwargs["start"] == timedelta(hours=24)
 
 
 # ---------------------------------------------------------------------------
@@ -362,6 +372,25 @@ class TestProtectAcknowledgeEvent:
         assert result["data"]["acknowledged"] is True
 
     @pytest.mark.asyncio
+    async def test_confirm_reports_persistence_failure(self, mock_event_manager):
+        from unifi_protect_mcp.tools.events import protect_acknowledge_event
+
+        mock_event_manager.acknowledge_event = AsyncMock(
+            return_value={
+                "event_id": "evt-1",
+                "type": "motion",
+                "camera_id": "cam-001",
+                "current_is_favorite": False,
+                "proposed_is_favorite": True,
+            }
+        )
+        mock_event_manager.apply_acknowledge_event = AsyncMock(side_effect=RuntimeError("save rejected"))
+
+        result = await protect_acknowledge_event("evt-1", confirm=True)
+
+        assert result == {"success": False, "error": "Failed to acknowledge event: save rejected"}
+
+    @pytest.mark.asyncio
     async def test_not_found(self, mock_event_manager):
         from unifi_protect_mcp.tools.events import protect_acknowledge_event
 
@@ -386,19 +415,14 @@ class TestProtectAcknowledgeEvent:
 
 
 class TestParseDatetime:
-    def test_valid_iso(self):
+    @pytest.mark.parametrize("value", ["2026-03-16T12:00:00Z", "2026-03-16T12:00:00+05:00"])
+    def test_valid_iso(self, value):
         from unifi_protect_mcp.tools.events import _parse_datetime
 
-        dt = _parse_datetime("2026-03-16T12:00:00Z")
+        dt = _parse_datetime(value)
         assert dt is not None
         assert dt.year == 2026
         assert dt.tzinfo is not None
-
-    def test_valid_iso_with_offset(self):
-        from unifi_protect_mcp.tools.events import _parse_datetime
-
-        dt = _parse_datetime("2026-03-16T12:00:00+05:00")
-        assert dt is not None
 
     def test_naive_datetime_gets_utc(self):
         from unifi_protect_mcp.tools.events import _parse_datetime
@@ -407,17 +431,48 @@ class TestParseDatetime:
         assert dt is not None
         assert dt.tzinfo is not None  # UTC added
 
-    def test_none_returns_none(self):
+    @pytest.mark.parametrize("value", [None, "", "not-a-date"])
+    def test_invalid_returns_none(self, value):
         from unifi_protect_mcp.tools.events import _parse_datetime
 
-        assert _parse_datetime(None) is None
+        assert _parse_datetime(value) is None
 
-    def test_empty_string_returns_none(self):
-        from unifi_protect_mcp.tools.events import _parse_datetime
 
-        assert _parse_datetime("") is None
+# ---------------------------------------------------------------------------
+# Documented range defaults (issue #930)
+# ---------------------------------------------------------------------------
 
-    def test_invalid_returns_none(self):
-        from unifi_protect_mcp.tools.events import _parse_datetime
 
-        assert _parse_datetime("not-a-date") is None
+@pytest.mark.parametrize(
+    ("tool_name", "manager_method"),
+    [("protect_list_events", "list_events"), ("protect_list_smart_detections", "list_smart_detections")],
+)
+class TestDocumentedRangeDefaults:
+    async def _call(self, mock_event_manager, tool_name, manager_method, **kwargs):
+        from unifi_protect_mcp.tools import events
+
+        setattr(mock_event_manager, manager_method, AsyncMock(return_value=[]))
+        result = await getattr(events, tool_name)(**kwargs)
+        assert result["success"] is True
+        return getattr(mock_event_manager, manager_method).call_args.kwargs
+
+    @pytest.mark.asyncio
+    async def test_omitted_range_is_the_last_24_hours(self, mock_event_manager, tool_name, manager_method):
+        before = datetime.now(timezone.utc)
+        sent = await self._call(mock_event_manager, tool_name, manager_method)
+        assert before <= sent["end"] <= datetime.now(timezone.utc)
+        assert sent["end"] - sent["start"] == timedelta(hours=24)
+
+    @pytest.mark.asyncio
+    async def test_start_without_end_ends_now(self, mock_event_manager, tool_name, manager_method):
+        before = datetime.now(timezone.utc)
+        sent = await self._call(mock_event_manager, tool_name, manager_method, start="2026-03-16T00:00:00Z", limit=500)
+        assert sent["start"] == datetime(2026, 3, 16, tzinfo=timezone.utc)
+        assert before <= sent["end"] <= datetime.now(timezone.utc)
+        assert sent["limit"] == 500
+
+    @pytest.mark.asyncio
+    async def test_end_without_start_starts_24_hours_earlier(self, mock_event_manager, tool_name, manager_method):
+        sent = await self._call(mock_event_manager, tool_name, manager_method, end="2026-03-17T00:00:00Z")
+        assert sent["start"] == datetime(2026, 3, 16, tzinfo=timezone.utc)
+        assert sent["end"] == datetime(2026, 3, 17, tzinfo=timezone.utc)

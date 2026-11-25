@@ -1,6 +1,19 @@
 # Quick Start
 
-UniFi MCP ships independent MCP servers for Network, Protect, and Access, plus optional cloud relay components for cloud-hosted agents.
+UniFi MCP ships independent MCP servers for Network, Protect, and Access, a
+read-only Site Manager server for a whole UniFi cloud account, a read-only
+InnerSpace server for a console's floor plans, an HTTP API for custom
+applications, and optional Cloud Relay components for remote MCP clients.
+
+This guide starts with the MCP servers. If you are building software that
+integrates over HTTP, including an automation service or MCP adapter, start
+with the [`unifi-api-server` quickstart](apps/api/README.md#quickstart). If an
+MCP client needs remote access to local servers, use the Cloud Relay section
+below.
+
+For agent-guided setup, native plugin marketplaces, product-scoped
+`npx skills add` commands, OpenCode, Antigravity, Cursor, and Devin Desktop, see
+[Install UniFi MCP with an agent](docs/agent-install.md).
 
 ## Install A Server
 
@@ -26,6 +39,52 @@ export UNIFI_PASSWORD=password
 ```
 
 Lazy tool registration is the default. You normally do not need to set `UNIFI_TOOL_REGISTRATION_MODE`.
+
+## Site Manager (cloud account)
+
+The Site Manager server is separate from the three console servers. It needs
+no console host or login: it reads every host, site and device on a UI account
+through Ubiquiti's cloud API at `https://api.ui.com`, using one Site Manager API
+key. Every request goes to that fixed cloud address, even when your client runs
+the server locally over stdio.
+
+Create an API key at [unifi.ui.com](https://unifi.ui.com) under Settings > API
+Keys, save it in a file only you can read, and run the server:
+
+```bash
+export UNIFI_SITEMANAGER_API_KEY_FILE="$HOME/.config/unifi-mcp/sitemanager-api-key"
+uvx unifi-sitemanager-mcp@latest
+```
+
+In Claude Code, `/plugin install unifi-sitemanager@unifi-plugins` installs it
+with a setup skill. The container image is
+`ghcr.io/sirkirby/unifi-sitemanager-mcp:latest`.
+
+Set exactly one of `UNIFI_SITEMANAGER_API_KEY`, `UNIFI_SITEMANAGER_API_KEY_FILE`
+or `UNIFI_SITEMANAGER_API_KEY_COMMAND`. The server never uses `UNIFI_API_KEY`
+or the other `UNIFI_*` variables above. Stdio is the default; HTTP is opt-in
+and listens on port 3003. See the [Site Manager README](apps/sitemanager/README.md).
+
+## InnerSpace (floor plans)
+
+The InnerSpace server reads the floor plans, walls and device placements of the
+InnerSpace application on a UniFi OS console. It logs in to the console with a
+username and password and never uses `UNIFI_API_KEY`. Save the password in a
+file only you can read, and run the server:
+
+```bash
+export UNIFI_INNERSPACE_HOST=192.168.1.1
+export UNIFI_INNERSPACE_USERNAME=innerspace-reader
+export UNIFI_INNERSPACE_PASSWORD_FILE="$HOME/.config/unifi-mcp/innerspace-password"
+uvx unifi-innerspace-mcp@latest
+```
+
+There is no plugin for it yet; add it to your MCP client's config with the same
+command and variables. The container image is
+`ghcr.io/sirkirby/unifi-innerspace-mcp:latest`.
+
+It has nine read-only domain tools. Stdio is the default; HTTP is opt-in and
+listens on port 3005. See the [InnerSpace README](apps/innerspace/README.md).
 
 ## Claude Desktop
 
@@ -68,9 +127,20 @@ Run the Network server from the checkout:
 uv run --package unifi-network-mcp unifi-network-mcp
 ```
 
+The other servers run the same way with their own package names, for example
+`uv run --package unifi-sitemanager-mcp unifi-sitemanager-mcp`. InnerSpace runs
+only this way until its first release:
+
+```bash
+export UNIFI_INNERSPACE_HOST=192.168.1.1
+export UNIFI_INNERSPACE_USERNAME=innerspace-mcp
+export UNIFI_INNERSPACE_PASSWORD_FILE="$HOME/.config/unifi-mcp/innerspace-password"
+uv run --package unifi-innerspace-mcp unifi-innerspace-mcp
+```
+
 ## Optional Cloud Relay
 
-Use the relay when a cloud-hosted agent needs to reach MCP servers running on your local network without opening inbound ports.
+Use the relay when a cloud-hosted agent needs to reach MCP servers running on your local network without opening inbound ports. The relay does not include the Site Manager server unless you add it to `UNIFI_RELAY_SERVERS` yourself; a relay token for that location would then read the whole cloud account. It does not include the InnerSpace server by default either.
 
 Deploy the Cloudflare Worker gateway:
 

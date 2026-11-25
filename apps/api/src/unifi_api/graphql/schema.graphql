@@ -5,6 +5,8 @@ type AccessDevice {
   type: String
   isOnline: Boolean
   firmwareVersion: String
+  mac: String
+  ip: String
   location: AccessLocation
 }
 
@@ -40,6 +42,7 @@ type AccessEvent {
   doorId: String
   userId: String
   credentialId: String
+  message: String
   result: String
 
   """The door this event references."""
@@ -128,8 +131,10 @@ type AccessQuery {
   """
   visitor(controller: ID!, id: ID!): Visitor
 
-  """List Access events (paginated, most recent first)."""
-  events(controller: ID!, limit: Int! = 50, cursor: String = null): AccessEventPage!
+  """
+  List Access events by system-log topic, paginated most recent first. Use unlocks for door grants and open/close history, access_denial for refused attempts, ring for doorbells, or updates, critical, admin, and admin_activity.
+  """
+  events(controller: ID!, limit: Int! = 50, cursor: String = null, topic: String! = "admin"): AccessEventPage!
 
   """Look up a single Access event by id."""
   event(controller: ID!, id: ID!): AccessEvent
@@ -182,6 +187,8 @@ type ActiveRoute {
   gateway: String
   interface: String
   distance: Int
+  origin: String
+  routeType: String
 }
 
 """Paginated page of active kernel routes."""
@@ -210,6 +217,13 @@ type Alarm {
   time: Int
 }
 
+"""Triggers, actions and scope schema the Alarm Manager accepts in rules."""
+type AlarmCatalog {
+  triggers: JSON
+  actions: JSON
+  scope: JSON
+}
+
 """Paginated page of controller alarms."""
 type AlarmPage {
   items: [Alarm!]!
@@ -220,6 +234,12 @@ type AlarmPage {
 type AlarmProfileList {
   profiles: JSON
   count: Int
+
+  """Whether the result has complete Alarm Manager v2 coverage."""
+  complete: Boolean
+
+  """Explains missing v2-only profile fields when complete is false."""
+  coverageNotice: String
 }
 
 """A UniFi Protect alarm rule (normalized; includes AI-powered alarms)."""
@@ -304,6 +324,9 @@ type BackupPage {
   nextCursor: String
 }
 
+"""A signed integer that can exceed GraphQL Int's 32-bit range."""
+scalar BigInt
+
 """A client currently blocked on the UniFi Network controller."""
 type BlockedClient {
   mac: ID
@@ -327,10 +350,13 @@ type Camera {
   model: String
   type: String
   state: String
+  firmwareVersion: String
   isRecording: Boolean
   isMotionDetected: Boolean
   isSmartDetected: Boolean
   host: String
+  smartDetectTypes: [String!]
+  isPtz: Boolean
   channels: JSON
   irLedMode: String
   hdrMode: String
@@ -358,6 +384,16 @@ type CameraAnalytics {
   motionZoneCount: Int!
   smartDetectZoneCount: Int!
   stats: JSON
+}
+
+"""
+Crossing lines, smart-detect zones and loiter zones of a Protect camera.
+"""
+type CameraDetectionAreas {
+  cameraId: ID
+  cameraName: String
+  areas: [DetectionArea!]!
+  count: Int!
 }
 
 """Paginated page of UniFi Protect cameras."""
@@ -403,13 +439,19 @@ type Client {
   ip: String
   hostname: String
   name: String
-  isWired: Boolean!
-  isGuest: Boolean!
+  isWired: Boolean
+  isGuest: Boolean
   status: String!
   lastSeen: String
   firstSeen: String
   note: String
   usergroupId: String
+  sourceApi: String
+
+  """
+  Public Integration inventory UUID, not a legacy resource ID. These IDs are scoped to the Integration inventory tool family — do not pass them to legacy resource tools.
+  """
+  integrationId: ID
 
   """The AP or switch this client connects through."""
   device: Device
@@ -472,6 +514,33 @@ type ClientWifiDetails {
   txRate: Int
   rxRate: Int
   channel: Int
+
+  """Noise floor in dBm."""
+  noise: Int
+
+  """Controller-computed satisfaction score (0-100)."""
+  satisfaction: Int
+
+  """Transmit retry count since association."""
+  txRetries: BigInt
+
+  """Transmit attempt count since association."""
+  wifiTxAttempts: BigInt
+
+  """Number of roams since association."""
+  roamCount: Int
+
+  """Radio band identifier (e.g. na, ng)."""
+  radio: String
+
+  """BSSID of the AP radio the client is associated to."""
+  bssid: String
+
+  """Number of spatial streams."""
+  nss: Int
+
+  """Whether the client uses 802.11r fast roaming."""
+  is11r: Boolean
 }
 
 """A content-filtering profile (V2 /content-filtering entry)."""
@@ -486,6 +555,12 @@ type ContentFilter {
   clientMacs: [String!]!
   networkIds: [String!]!
   scheduleMode: String
+  scheduleDays: [String!]
+  scheduleTimeAllDay: Boolean
+  scheduleTimeStart: String
+  scheduleTimeEnd: String
+  scheduleDateStart: String
+  scheduleDateEnd: String
 }
 
 """Paginated page of content filters."""
@@ -512,6 +587,20 @@ type CredentialPage {
   nextCursor: String
 }
 
+type CustomService {
+  name: String
+  address: String
+}
+
+"""A crossing line, smart-detect zone or loiter zone on a Protect camera."""
+type DetectionArea {
+  id: ID!
+  name: String
+  kind: String!
+  objectTypes: [String!]!
+  direction: String
+}
+
 """Detection-search filter vocabulary (the 'Find Anything' label groups)."""
 type DetectionSearchLabels {
   colors: JSON
@@ -534,6 +623,16 @@ type Device {
   state: String
   ip: String
   ports: JSON
+  systemStats: JSON
+  generalTemperature: Float
+  temperatures: JSON
+  uptimeStats: JSON
+  sourceApi: String
+
+  """
+  Public Integration inventory UUID, not a legacy resource ID. These IDs are scoped to the Integration inventory tool family — do not pass them to legacy resource tools.
+  """
+  integrationId: ID
 
   """Clients currently connected through this AP/switch."""
   portClients: [Client!]!
@@ -559,6 +658,7 @@ type DeviceRadio {
   minRssi: Int
   assistedRoamingEnabled: Boolean
   antennaGain: Int
+  antennaId: Int
   vwireEnabled: Boolean
   sensLevelEnabled: Boolean
   sensLevel: Int
@@ -656,7 +756,9 @@ type DpiCategoryPage {
   nextCursor: String
 }
 
-"""DPI stats wrapper: applications + categories arrays."""
+"""
+DPI restriction rules (applications) and groups (categories); not traffic.
+"""
 type DpiStats {
   applications: JSON!
   categories: JSON!
@@ -710,6 +812,12 @@ type EventLog {
   mac: String
   ip: String
   severity: String
+  category: String
+  subcategory: String
+  event: String
+  srcIp: String
+  dstIp: String
+  initiatorId: String
 }
 
 """Paginated page of event-log entries."""
@@ -736,7 +844,7 @@ type EventThumbnail {
   sizeBytes: Int
 }
 
-"""Wrapper for event-type prefix descriptors."""
+"""Wrapper for exact event-key descriptors."""
 type EventTypes {
   eventTypes: JSON!
 }
@@ -756,6 +864,14 @@ type FirewallGroupPage {
 }
 
 """
+Order of the user-defined firewall policies for a source/destination zone pair, read through the V2 API. These IDs are scoped to the V2 firewall policy tool family — do not pass them to the Integration API ordering queries or actions.
+"""
+type FirewallPolicyOrder {
+  beforePredefinedIds: [String!]!
+  afterPredefinedIds: [String!]!
+}
+
+"""
 User-defined firewall policy ordering for a source/destination zone pair. Policy IDs in this object are UniFi integration-API UUIDs scoped to the ordering tool family — use them only with the matching reorder mutation. They do NOT correspond to the policy IDs returned by other controller-API firewall queries.
 """
 type FirewallPolicyOrdering {
@@ -766,6 +882,7 @@ type FirewallPolicyOrdering {
 type FirewallRule {
   id: ID
   name: String
+  description: String
   action: String
   enabled: Boolean!
   predefined: Boolean!
@@ -791,7 +908,9 @@ type FirewallRulePage {
   nextCursor: String
 }
 
-"""A firewall zone (V2 /firewall/zone-matrix entry)."""
+"""
+A firewall zone from the V2 controller API. Its ID is a V2 ObjectID, not an Integration API UUID.
+"""
 type FirewallZone {
   id: ID
   name: String
@@ -847,7 +966,34 @@ type GatewaySettings {
   tcpSynSentTimeout: Int
   tcpTimeWaitTimeout: Int
   timeoutSettingPreference: String
+  echoServer: String
   unbindWanMonitors: Boolean
+}
+
+"""Signature status from a legacy Network gateway device."""
+type GatewaySignature {
+  """
+  Legacy Network device ID, not an Integration API UUID; null if unknown.
+  """
+  deviceId: ID
+
+  """Gateway MAC address; null if unknown."""
+  macAddress: String
+
+  """Gateway display name; null if unknown."""
+  name: String
+
+  """Signature rule count; null if unknown."""
+  ruleCount: BigInt
+
+  """Signature update time in Unix milliseconds; null if unknown."""
+  updateTime: BigInt
+
+  """Controller signature type; null if unknown."""
+  signatureType: String
+
+  """Activation state; null if unknown."""
+  isActivating: Boolean
 }
 
 """Service health snapshot — smoke field for the GraphQL endpoint."""
@@ -855,6 +1001,486 @@ type HealthSnapshot {
   ok: Boolean!
   version: String!
   pythonVersion: String!
+}
+
+"""
+Bounded, read-only incident evidence: a unifi-incident-evidence-view (every source's coverage, failures and budget usage plus bounded record citations) or, with detail full, the whole unifi-incident-evidence document.
+"""
+type IncidentEvidence {
+  """
+  The unifi-incident-evidence-view, or the unifi-incident-evidence document with detail full. Check coverage_complete before treating an empty result as an all-clear.
+  """
+  document: JSON!
+}
+
+"""
+UniFi InnerSpace read, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+"""
+type InnerSpaceAccessPoint {
+  """InnerSpace device id"""
+  id: String
+
+  """Device name"""
+  name: String
+
+  """Device model"""
+  model: String
+
+  """Device MAC address"""
+  mac: String
+
+  """Device serial number"""
+  serial: String
+
+  """InnerSpace floor plan id"""
+  floorPlanId: String
+
+  """Distance from the plan's left edge, in the unit"""
+  x: Float
+
+  """Distance from the plan's top edge, in the unit"""
+  y: Float
+
+  """True when the plan has no usable scale, so x and y are null"""
+  scaleMissing: Boolean!
+
+  """Mounting height, in the unit"""
+  height: Float
+
+  """Azimuth in degrees"""
+  azimuth: Float
+
+  """Mount: ceiling, wall, rack or floor"""
+  mount: String
+
+  """online or offline"""
+  status: String
+
+  """Length unit of the result: metric or imperial"""
+  unit: String!
+}
+
+"""
+UniFi InnerSpace read, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+"""
+type InnerSpaceFloorPlan {
+  """InnerSpace floor plan id"""
+  id: String
+
+  """Plan name"""
+  name: String
+
+  """Floor number"""
+  floorNumber: Float
+
+  """Plan units per metre, or per foot when imperial"""
+  scalePerUnit: Float
+
+  """Plan image width in pixels"""
+  widthPx: Float
+
+  """Plan image height in pixels"""
+  heightPx: Float
+
+  """Plan origin x as the console sent it"""
+  originX: Float
+
+  """Plan origin y as the console sent it"""
+  originY: Float
+
+  """InnerSpace site id"""
+  siteId: String
+
+  """Asset file name taken from the image URL"""
+  imageFilename: String
+
+  """The plan map's horizontal image scale, if sent"""
+  imageScale: Float
+
+  """The plan map's image offset (x, y)"""
+  imageOffset: [Float!]
+
+  """Length unit of the result: metric or imperial"""
+  unit: String!
+}
+
+"""
+UniFi InnerSpace read, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+"""
+type InnerSpaceInventoryDevice {
+  """InnerSpace device id"""
+  id: String
+
+  """Device name"""
+  name: String
+
+  """Device model"""
+  model: String
+
+  """Device MAC address"""
+  mac: String
+
+  """Device serial number"""
+  serial: String
+}
+
+"""
+UniFi InnerSpace read, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+"""
+type InnerSpacePlacedDevice {
+  """Placed device id"""
+  id: String
+
+  """InnerSpace floor plan id"""
+  planId: String
+
+  """Device title"""
+  title: String
+
+  """Product id"""
+  productId: String
+
+  """Device MAC address"""
+  mac: String
+
+  """Distance from the plan's left edge, in the unit"""
+  x: Float
+
+  """Distance from the plan's top edge, in the unit"""
+  y: Float
+
+  """Mounting height, in the unit"""
+  height: Float
+
+  """Mount: ceiling, wall, floor or rack"""
+  mount: String
+
+  """Base and point-of-view rotation quaternions"""
+  rotation: JSON
+}
+
+"""
+UniFi InnerSpace read, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+"""
+type InnerSpacePlacedDevicePage {
+  """Length unit of the result: metric or imperial"""
+  unit: String!
+
+  """InnerSpace floor plan id"""
+  planId: String!
+
+  """Placed devices, at most limit"""
+  devices: [InnerSpacePlacedDevice!]!
+
+  """The limit the list was cut at"""
+  limit: Int!
+
+  """Devices on the plan"""
+  total: Int!
+
+  """Whether the list was cut at limit"""
+  truncated: Boolean!
+
+  """True when the plan has no usable scale"""
+  scaleMissing: Boolean!
+}
+
+"""
+Image metadata of one floor plan. The API never returns the image; read it through the InnerSpace MCP server's plan image resource. UniFi InnerSpace read, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+"""
+type InnerSpacePlanAsset {
+  """Asset file name"""
+  filename: String!
+
+  """Image media type"""
+  contentType: String!
+
+  """Image width in pixels"""
+  widthPx: Float
+
+  """Image height in pixels"""
+  heightPx: Float
+
+  """Plan units per metre, or per foot when imperial"""
+  scalePerUnit: Float
+
+  """The plan map's horizontal image scale, if sent"""
+  imageScale: Float
+
+  """The plan map's image offset (x, y)"""
+  imageOffset: [Float!]
+
+  """Length unit of the result: metric or imperial"""
+  unit: String!
+}
+
+"""
+UniFi InnerSpace read, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+"""
+type InnerSpacePlanSummary {
+  """InnerSpace floor plan id"""
+  id: String
+
+  """Plan title"""
+  title: String
+
+  """Plan order in the project"""
+  ordering: Float
+
+  """InnerSpace site id"""
+  siteId: String
+
+  """Plan units per metre, or per foot when imperial"""
+  scalePerUnit: Float
+
+  """True when the plan has no usable scale"""
+  scaleMissing: Boolean!
+
+  """The plan map's horizontal image scale, if sent"""
+  imageScale: Float
+
+  """The plan map's image offset (x, y)"""
+  imageOffset: [Float!]
+
+  """Number of shapes on the plan, by shape type"""
+  shapeCounts: JSON!
+}
+
+"""
+UniFi InnerSpace read, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+"""
+type InnerSpaceProject {
+  """Project identity"""
+  project: InnerSpaceProjectInfo!
+
+  """Length unit of the result: metric or imperial"""
+  unit: String!
+
+  """The project's plans, in order"""
+  plans: [InnerSpacePlanSummary!]!
+
+  """Wall types that are not deleted"""
+  wallTypes: [InnerSpaceWallType!]!
+
+  """Attenuation object types as the console sent them"""
+  attenuationObjectTypes: JSON!
+
+  """
+  Every shape with converted geometry, when requested; device addresses are not carried
+  """
+  shapes: JSON
+}
+
+"""
+UniFi InnerSpace read, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+"""
+type InnerSpaceProjectInfo {
+  """InnerSpace project id"""
+  id: String
+
+  """Project title"""
+  title: String
+
+  """Length unit of the result: metric or imperial"""
+  unit: String!
+
+  """When the project was created"""
+  createdAt: String
+
+  """When the project was last updated"""
+  updatedAt: String
+}
+
+"""
+Read-only access to UniFi InnerSpace resources. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+"""
+type InnerSpaceQuery {
+  """
+  Whether InnerSpace is installed and running on the console. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+  """
+  status(controller: ID!): InnerSpaceStatus!
+
+  """
+  The InnerSpace project. UniFi InnerSpace read, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+  """
+  project(controller: ID!, includeShapes: Boolean! = false, unit: String = null): InnerSpaceProject!
+
+  """
+  InnerSpace floor plans. UniFi InnerSpace read, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+  """
+  floorPlans(controller: ID!, innerspaceSiteId: String = null): [InnerSpaceFloorPlan!]!
+
+  """
+  Walls of one InnerSpace floor plan. UniFi InnerSpace read, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+  """
+  walls(controller: ID!, planId: String!, limit: Int! = 500, unit: String = null): InnerSpaceWallPage!
+
+  """
+  Devices placed on one InnerSpace floor plan. UniFi InnerSpace read, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+  """
+  placedDevices(controller: ID!, planId: String!, limit: Int! = 500, unit: String = null): InnerSpacePlacedDevicePage!
+
+  """
+  InnerSpace access points. UniFi InnerSpace read, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+  """
+  accessPoints(controller: ID!, innerspaceSiteId: String = null, unit: String = null): [InnerSpaceAccessPoint!]!
+
+  """
+  InnerSpace switches. UniFi InnerSpace read, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+  """
+  switches(controller: ID!, innerspaceSiteId: String = null, unit: String = null): [InnerSpaceSwitch!]!
+
+  """
+  Adopted devices not yet placed on a plan. UniFi InnerSpace read, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+  """
+  inventory(controller: ID!, innerspaceSiteId: String = null): [InnerSpaceInventoryDevice!]!
+
+  """
+  Image metadata of one InnerSpace floor plan. The image itself is read through the InnerSpace MCP server, never through this API. UniFi InnerSpace read, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+  """
+  planAsset(controller: ID!, planId: String!): InnerSpacePlanAsset!
+}
+
+"""
+Whether the InnerSpace application is installed and running on the UniFi OS console.
+"""
+type InnerSpaceStatus {
+  """Whether the InnerSpace application is installed"""
+  installed: Boolean!
+
+  """Whether the InnerSpace application is running"""
+  running: Boolean!
+
+  """Installed version"""
+  version: String
+
+  """Version available as an update, if any"""
+  updateAvailable: String
+}
+
+"""
+UniFi InnerSpace read, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+"""
+type InnerSpaceSwitch {
+  """InnerSpace device id"""
+  id: String
+
+  """Device name"""
+  name: String
+
+  """Device model"""
+  model: String
+
+  """Switch type"""
+  type: String
+
+  """Device MAC address"""
+  mac: String
+
+  """Device serial number"""
+  serial: String
+
+  """InnerSpace floor plan id"""
+  floorPlanId: String
+
+  """Distance from the plan's left edge, in the unit"""
+  x: Float
+
+  """Distance from the plan's top edge, in the unit"""
+  y: Float
+
+  """True when the plan has no usable scale, so x and y are null"""
+  scaleMissing: Boolean!
+
+  """online or offline"""
+  status: String
+
+  """Length unit of the result: metric or imperial"""
+  unit: String!
+}
+
+"""
+UniFi InnerSpace read, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+"""
+type InnerSpaceWall {
+  """Wall id"""
+  id: String
+
+  """InnerSpace floor plan id"""
+  planId: String
+
+  """Start x from the plan's left edge, in the unit"""
+  x1: Float
+
+  """Start y from the plan's top edge, in the unit"""
+  y1: Float
+
+  """End x from the plan's left edge, in the unit"""
+  x2: Float
+
+  """End y from the plan's top edge, in the unit"""
+  y2: Float
+
+  """Wall length, in the unit"""
+  length: Float
+
+  """Wall material variant"""
+  variant: String
+
+  """Wall type id"""
+  wallTypeId: String
+}
+
+"""
+UniFi InnerSpace read, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+"""
+type InnerSpaceWallPage {
+  """Length unit of the result: metric or imperial"""
+  unit: String!
+
+  """InnerSpace floor plan id"""
+  planId: String!
+
+  """Walls, at most limit"""
+  walls: [InnerSpaceWall!]!
+
+  """The limit the list was cut at"""
+  limit: Int!
+
+  """Walls on the plan"""
+  total: Int!
+
+  """Whether the list was cut at limit"""
+  truncated: Boolean!
+
+  """True when the plan has no usable scale"""
+  scaleMissing: Boolean!
+
+  """Walls without two readable end points; coordinates are null"""
+  unreadable: Int!
+}
+
+"""
+UniFi InnerSpace read, through the console session. These IDs are scoped to the InnerSpace tool family — do not pass them to other products' tools.
+"""
+type InnerSpaceWallType {
+  """Wall type id"""
+  id: String
+
+  """Wall type name"""
+  name: String
+
+  """Attenuation in dB"""
+  attenuationDb: Float
+
+  """Display colour"""
+  color: String
+
+  """Whether the wall type is drawn transparent"""
+  transparent: Boolean
+
+  """Wall variant this type overrides"""
+  overridesVariant: String
 }
 
 """
@@ -1011,12 +1637,75 @@ type LldpRow {
   capabilities: [String!]!
 }
 
+"""Site-wide mDNS services; network scope is read-only."""
+type MdnsSettings {
+  id: ID
+  siteId: String
+  mode: String
+  predefinedServices: [PredefinedService!]!
+  customServices: [CustomService!]!
+  enabledFor: String
+  enabledForNetworkIds: [String!]!
+}
+
+"""
+Read-only device management (mgmt) posture: device SSH state, key and credential presence. No credential, hash or key material is ever returned.
+"""
+type MgmtSettings {
+  xSshEnabled: Boolean
+  xSshUsername: String
+  xSshAuthPasswordEnabled: Boolean
+  xSshBindWildcard: Boolean
+  sshKeysPresent: Boolean
+  sshKeysCount: Int
+  sshPasswordSet: Boolean
+  sshPasswordHashSet: Boolean
+  mgmtKeySet: Boolean
+  apiTokenSet: Boolean
+  debugToolsEnabled: Boolean
+  autoUpgrade: Boolean
+  autoUpgradeHour: Int
+  advancedFeatureEnabled: Boolean
+  unifiIdpEnabled: Boolean
+  wifimanEnabled: Boolean
+}
+
+"""
+A V2 controller NAT rule. Its ID is scoped to the NAT tool family; do not pass it to port-forward or Integration API tools.
+"""
+type NatRule {
+  id: ID
+  isPredefined: Boolean
+  settingPreference: String
+  type: String
+  description: String
+  enabled: Boolean
+  ruleIndex: Int
+  protocol: String
+  ipVersion: String
+  inInterface: String
+  outInterface: String
+  ipAddress: String
+  port: String
+  logging: Boolean
+  exclude: Boolean
+  pppoeUseBaseInterface: Boolean
+  sourceFilter: JSON
+  destinationFilter: JSON
+}
+
+"""Paginated page of V2 NAT rules."""
+type NatRulePage {
+  items: [NatRule!]!
+  nextCursor: String
+}
+
 """A UniFi LAN/VLAN network configuration."""
 type Network {
   id: ID
   name: String
   purpose: String
-  enabled: Boolean!
+  enabled: Boolean
   vlanEnabled: Boolean
   vlan: String
   ipSubnet: String
@@ -1030,6 +1719,8 @@ type Network {
   dhcpdGatewayEnabled: Boolean
   dhcpdDns1: String
   dhcpdDns2: String
+  dhcpdDns3: String
+  dhcpdDns4: String
   dhcpdDnsEnabled: Boolean
   dhcpdNtp1: String
   dhcpdNtp2: String
@@ -1058,12 +1749,23 @@ type Network {
   networkIsolationEnabled: Boolean
   internetAccessEnabled: Boolean
   upnpLanEnabled: Boolean
+
+  """
+  V2 firewall-zone ID. These IDs are scoped to the V2 firewall/network tool family; do not pass Integration API firewall-zone UUIDs.
+  """
+  firewallZoneId: String
   wanType: String
   wanNetworkgroup: String
   wanDnsPreference: String
+  wanDns1: String
+  wanDns2: String
   wanLoadBalanceType: String
   wanLoadBalanceWeight: Int
   wanFailoverPriority: Int
+
+  """Controller WAN-SLA configuration ID for this uplink."""
+  wanSla: String
+  reportWanEvent: Boolean
   wanSmartqEnabled: Boolean
   wanVlanEnabled: Boolean
   igmpProxyUpstream: Boolean
@@ -1080,6 +1782,7 @@ type Network {
   wanIpv6Dns1: String
   wanIpv6Dns2: String
   ipv6InterfaceType: String
+  ipv6Subnet: String
   ipv6Aliases: [String!]
   ipv6RaEnabled: Boolean
   ipv6RaPriority: String
@@ -1093,9 +1796,19 @@ type Network {
   dhcpdv6Enabled: Boolean
   dhcpdv6AllowSlaac: Boolean
   dhcpdv6DnsAuto: Boolean
+  dhcpdv6Dns1: String
+  dhcpdv6Dns2: String
+  dhcpdv6Dns3: String
+  dhcpdv6Dns4: String
   dhcpdv6Leasetime: Int
   dhcpdv6Start: String
   dhcpdv6Stop: String
+  sourceApi: String
+
+  """
+  Public Integration inventory UUID, not a legacy resource ID. These IDs are scoped to the Integration inventory tool family — do not pass them to legacy resource tools.
+  """
+  integrationId: ID
 
   """Clients on this network."""
   clients: [Client!]!
@@ -1108,8 +1821,26 @@ type NetworkHealth {
   numUser: Int
   numGuest: Int
   numIot: Int
-  rxBytes: Int
-  txBytes: Int
+
+  """
+  Cumulative bytes received on this subsystem, when the controller sends a counter.
+  """
+  rxBytes: BigInt
+
+  """
+  Cumulative bytes transmitted on this subsystem, when the controller sends a counter.
+  """
+  txBytes: BigInt
+
+  """
+  Current receive rate on this subsystem in bytes per second (not a total).
+  """
+  rxBytesPerSec: Float
+
+  """
+  Current transmit rate on this subsystem in bytes per second (not a total).
+  """
+  txBytesPerSec: Float
 }
 
 """Paginated page of network configurations."""
@@ -1246,6 +1977,11 @@ type NetworkQuery {
   """
   firewallPolicyOrdering(controller: ID!, sourceFirewallZoneId: String!, destinationFirewallZoneId: String!, site: String! = "default"): FirewallPolicyOrdering!
 
+  """
+  Get the order of the user-defined firewall policies for a source/destination zone pair through the V2 API. Requires Network session credentials. These IDs are scoped to the V2 firewall policy tool family — do not pass them to the Integration API ordering queries or actions.
+  """
+  firewallPolicyOrder(controller: ID!, sourceZoneId: String!, destinationZoneId: String!, site: String! = "default"): FirewallPolicyOrder!
+
   """List QoS rules on the given controller/site (paginated)."""
   qosRules(controller: ID!, site: String! = "default", limit: Int! = 50, cursor: String = null): QosRulePage!
 
@@ -1276,6 +2012,16 @@ type NetworkQuery {
   """Look up a single OON policy by id."""
   oonPolicy(controller: ID!, id: ID!, site: String! = "default"): OonPolicy
 
+  """
+  List V2 NAT rules in descending controller ID order. These IDs are scoped to the V2 NAT tool family — do not pass them to port-forward or Integration API tools.
+  """
+  natRules(controller: ID!, site: String! = "default", limit: Int! = 50, cursor: String = null): NatRulePage!
+
+  """
+  Get a V2 NAT rule by its NAT-family ID; do not use port-forward or Integration API IDs.
+  """
+  natRule(controller: ID!, id: ID!, site: String! = "default"): NatRule
+
   """List port forwards on the given controller/site (paginated)."""
   portForwards(controller: ID!, site: String! = "default", limit: Int! = 50, cursor: String = null): PortForwardPage!
 
@@ -1303,7 +2049,9 @@ type NetworkQuery {
   """Site-wide DPI traffic breakdown."""
   siteDpiTraffic(controller: ID!, site: String! = "default"): [StatPoint!]!
 
-  """DPI stats catalog (applications + categories)."""
+  """
+  DPI restriction rules (applications) and groups (categories); not traffic.
+  """
   dpiStats(controller: ID!, site: String! = "default"): DpiStats
 
   """List recent controller events (paginated)."""
@@ -1330,10 +2078,40 @@ type NetworkQuery {
   """Get SNMP settings."""
   snmpSettings(controller: ID!, site: String! = "default"): SnmpSettings
 
+  """Get site-wide mDNS service settings and read-only network scope."""
+  mdnsSettings(controller: ID!, site: String! = "default"): MdnsSettings
+
+  """
+  Get Teleport VPN settings: enabled state and client address range (subnet_cidr).
+  """
+  teleportSettings(controller: ID!, site: String! = "default"): TeleportSettings
+
+  """
+  Get site-wide threat management (IDS/IPS) and traffic identification settings.
+  """
+  threatManagementSettings(controller: ID!, site: String! = "default"): ThreatManagementSettings
+
+  """
+  Get CyberSecure threat posture for HOUR, DAY, WEEK, or MONTH using a Network session.
+  """
+  threatPosture(controller: ID!, site: String! = "default", period: String! = "DAY"): ThreatPosture
+
+  """
+  Collect bounded, read-only Network event evidence for one incident window as a unifi-incident-evidence-view (coverage plus bounded record citations), or with detail full the whole unifi-incident-evidence document. Stops at the first spent budget and says so; check coverage_complete before treating an empty result as an all-clear. Not cached.
+  """
+  incidentEvidence(controller: ID!, start: String!, end: String!, site: String! = "default", deviceMacs: [String!] = null, locationId: String = null, maxWindowSeconds: Int! = 86400, maxEvents: Int! = 1000, maxCalls: Int! = 20, maxElapsedMs: Int! = 30000, mappings: JSON = null, detail: String! = "view", maxRecordsReturned: Int = null, resumeAfter: String = null): IncidentEvidence!
+
+  """
+  Get device management (mgmt) settings: device SSH, debug tools, automatic upgrades.
+  """
+  mgmtSettings(controller: ID!, site: String! = "default"): MgmtSettings
+
   """Get gateway (USG) security / NAT / connection-tracking settings."""
   gatewaySettings(controller: ID!, site: String! = "default"): GatewaySettings
 
-  """Get the controller's event-type prefix catalog."""
+  """
+  Get exact event keys sampled from the controller's 1,000 most recent events within the last 7 days.
+  """
   eventTypes(controller: ID!, site: String! = "default"): EventTypes
 
   """Get auto-backup schedule + retention settings."""
@@ -1474,6 +2252,7 @@ type PortForward {
   enabled: Boolean!
   fwdProtocol: String
   dstPort: String
+  destinationIp: String
   fwdPort: String
   fwdIp: String
   src: String
@@ -1512,6 +2291,12 @@ type PortProfile {
   stpBpduGuardEnabled: Boolean
   stpUplink: Boolean
   dot1xCtrl: String
+  stormctrlBcastEnabled: Boolean
+  stormctrlBcastRate: Int
+  stormctrlMcastEnabled: Boolean
+  stormctrlMcastRate: Int
+  stormctrlUcastEnabled: Boolean
+  stormctrlUcastRate: Int
 }
 
 """Paginated page of switch port profiles."""
@@ -1545,6 +2330,10 @@ type PortStats {
   portTable: [PortStatRow!]!
 }
 
+type PredefinedService {
+  code: String
+}
+
 """UniFi Protect NVR health snapshot (pass-through)."""
 type ProtectHealth {
   cpu: JSON
@@ -1556,6 +2345,11 @@ type ProtectHealth {
 
 """Read-only access to UniFi Protect resources."""
 type ProtectQuery {
+  """
+  Collect bounded, read-only Protect event evidence for one incident window as a unifi-incident-evidence-view (coverage plus bounded record citations), or with detail full the whole unifi-incident-evidence document. Each camera ID is its own source. Stops at the first spent budget and says so; check coverage_complete before treating an empty result as an all-clear. Not cached.
+  """
+  incidentEvidence(controller: ID!, start: String!, end: String!, cameraIds: [String!] = null, locationId: String = null, maxWindowSeconds: Int! = 86400, maxEvents: Int! = 1000, maxCalls: Int! = 20, maxElapsedMs: Int! = 30000, mappings: JSON = null, detail: String! = "view", maxRecordsReturned: Int = null, resumeAfter: String = null): IncidentEvidence!
+
   """List cameras on the Protect controller (paginated)."""
   cameras(controller: ID!, limit: Int! = 50, cursor: String = null): CameraPage!
 
@@ -1564,6 +2358,11 @@ type ProtectQuery {
 
   """Get analytics summary for a Protect camera."""
   cameraAnalytics(controller: ID!, id: ID!): CameraAnalytics
+
+  """
+  List a camera's crossing lines, smart-detect zones and loiter zones (id, name, kind, objectTypes, and direction for lines), read fresh from the NVR.
+  """
+  cameraDetectionAreas(controller: ID!, id: ID!): CameraDetectionAreas
 
   """Get the stream catalog (channels + RTSPS URLs) for a camera."""
   cameraStreams(controller: ID!, id: ID!): CameraStreams
@@ -1593,7 +2392,9 @@ type ProtectQuery {
   """Get the alarm system arm-state snapshot."""
   alarmStatus(controller: ID!): AlarmStatus
 
-  """List configured alarm profiles ({profiles, count})."""
+  """
+  List configured alarm profiles ({profiles, count, complete, coverageNotice}), including each profile's state and state_set_at timestamp. Use arm_compatible to determine whether a profile id can be passed to the arm and disarm actions.
+  """
   alarmProfiles(controller: ID!): AlarmProfileList
 
   """
@@ -1603,6 +2404,11 @@ type ProtectQuery {
 
   """Fetch a single alarm rule (automation) by id."""
   alarmRule(controller: ID!, id: ID!): AlarmRule
+
+  """
+  Triggers and actions the Alarm Manager accepts in rules ({triggers, actions, scope}); their ids are the trigger_id/action_id values a rule takes. search filters by id, title or category; includeSchemas adds each entry's options_schema and the scope schema.
+  """
+  alarmCatalog(controller: ID!, search: String = null, includeSchemas: Boolean! = false): AlarmCatalog
 
   """List Protect events (paginated, most recent first)."""
   events(controller: ID!, limit: Int! = 50, cursor: String = null, eventType: String = null, cameraId: String = null): EventPage!
@@ -1700,6 +2506,14 @@ type Query {
 
   """Read-only access to UniFi Access resources."""
   access: AccessQuery!
+
+  """
+  A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+  """
+  sitemanager: SiteManagerQuery!
+
+  """Read-only access to UniFi InnerSpace resources."""
+  innerspace: InnerSpaceQuery!
 }
 
 """Radio configuration entry on a UniFi device with radios."""
@@ -1713,6 +2527,9 @@ type RadioEntry {
   currentChannel: Int
   currentTxPower: Int
   numSta: Int
+
+  """Selected antenna id from the device's antenna_table, when it has one."""
+  antennaId: Int
 }
 
 """A UniFi Protect recording window for a camera."""
@@ -1813,6 +2630,497 @@ type SensorPage {
   nextCursor: String
 }
 
+"""
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+"""
+type SiteManagerHost {
+  """Site Manager host id"""
+  id: String
+
+  """Hardware id"""
+  hardwareId: String
+
+  """Host type, such as console or network-server"""
+  type: String
+
+  """Public IP address"""
+  ipAddress: String
+
+  """Whether the API key's account owns this host"""
+  owner: Boolean
+
+  """Whether the host is blocked"""
+  isBlocked: Boolean
+
+  """When the host was registered"""
+  registrationTime: JSON
+
+  """When the host last connected or disconnected"""
+  lastConnectionStateChange: JSON
+
+  """When the latest cloud backup was taken"""
+  latestBackupTime: JSON
+
+  """Console name"""
+  name: String
+
+  """Console hostname"""
+  hostname: String
+
+  """Connection state, such as connected"""
+  state: String
+
+  """UniFi OS or server version"""
+  osVersion: String
+
+  """Hardware model name"""
+  model: String
+
+  """Hardware short name, such as UDMPROSE"""
+  shortname: String
+
+  """Hardware firmware version"""
+  firmwareVersion: String
+
+  """Console MAC address"""
+  mac: String
+
+  """Console timezone"""
+  timezone: String
+
+  """Update release channel"""
+  releaseChannel: String
+
+  """Applications on the host"""
+  applications: [SiteManagerHostApplication!]!
+
+  """Full state reported by the host; present only when requested"""
+  reportedState: JSON
+}
+
+"""
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+"""
+type SiteManagerHostApplication {
+  """Application name, such as network or protect"""
+  name: String
+
+  """Application type"""
+  type: String
+
+  """Installed version"""
+  version: String
+
+  """Lifecycle state reported by the console"""
+  state: String
+
+  """Status reported by the application"""
+  status: String
+
+  """Whether the application is installed"""
+  isInstalled: Boolean
+
+  """Whether the application is running"""
+  isRunning: Boolean
+
+  """Whether initial setup is complete"""
+  isConfigured: Boolean
+
+  """Version available as an update, if any"""
+  updateAvailable: String
+}
+
+"""
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+"""
+type SiteManagerHostDevices {
+  """Site Manager host id"""
+  hostId: String
+
+  """Host name"""
+  hostName: String
+
+  """When the host last reported its devices"""
+  updatedAt: JSON
+
+  """Devices managed by the host"""
+  devices: [SiteManagerManagedDevice!]!
+}
+
+"""
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+"""
+type SiteManagerHostDevicesPage {
+  items: [SiteManagerHostDevices!]!
+  nextCursor: String
+}
+
+"""
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+"""
+type SiteManagerHostPage {
+  items: [SiteManagerHost!]!
+  nextCursor: String
+}
+
+"""
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+"""
+type SiteManagerIspMetricPeriod {
+  """Start of the interval"""
+  time: JSON
+
+  """Average latency in milliseconds"""
+  avgLatencyMs: Float
+
+  """Maximum latency in milliseconds"""
+  maxLatencyMs: Float
+
+  """Packet loss as reported by the API"""
+  packetLoss: Float
+
+  """Download throughput in kbps"""
+  downloadKbps: Float
+
+  """Upload throughput in kbps"""
+  uploadKbps: Float
+
+  """Uptime within the interval as reported"""
+  uptime: Float
+
+  """Downtime within the interval as reported"""
+  downtime: Float
+
+  """ISP name"""
+  ispName: String
+
+  """ISP autonomous system number"""
+  ispAsn: String
+}
+
+"""
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+"""
+type SiteManagerIspMetricSeries {
+  """Site Manager host id"""
+  hostId: String
+
+  """Site Manager site id"""
+  siteId: String
+
+  """Interval of the series: 5m or 1h"""
+  metricType: String
+
+  """Aggregates over the window"""
+  summary: SiteManagerIspMetricSummary!
+
+  """Most recent periods, oldest first"""
+  periods: [SiteManagerIspMetricPeriod!]!
+
+  """Whether older periods were left out of periods"""
+  periodsTruncated: Boolean!
+}
+
+"""
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+"""
+type SiteManagerIspMetricSummary {
+  """Number of periods in the window"""
+  periodCount: Int!
+
+  """Time of the earliest period"""
+  firstTime: JSON
+
+  """Time of the latest period"""
+  lastTime: JSON
+
+  """Mean of the periods' average latency"""
+  avgLatencyMs: Float
+
+  """Highest latency in the window"""
+  maxLatencyMs: Float
+
+  """Mean packet loss"""
+  avgPacketLoss: Float
+
+  """Mean download throughput in kbps"""
+  avgDownloadKbps: Float
+
+  """Mean upload throughput in kbps"""
+  avgUploadKbps: Float
+
+  """Sum of reported downtime"""
+  totalDowntime: Float
+
+  """Number of periods reporting any downtime"""
+  periodsWithDowntime: Int!
+}
+
+"""
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+"""
+type SiteManagerIspMetrics {
+  items: [SiteManagerIspMetricSeries!]!
+  nextCursor: String
+  count: Int!
+}
+
+"""
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+"""
+type SiteManagerIspMetricsQueryResult {
+  items: [SiteManagerIspMetricSeries!]!
+  nextCursor: String
+  count: Int!
+  partial: Boolean!
+  message: String
+}
+
+"""
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+"""
+type SiteManagerManagedDevice {
+  """Site Manager device id"""
+  id: String
+
+  """Device MAC address"""
+  mac: String
+
+  """Device name"""
+  name: String
+
+  """Device model"""
+  model: String
+
+  """Device short name"""
+  shortname: String
+
+  """Device IP address"""
+  ip: String
+
+  """Product line, such as network or protect"""
+  productLine: String
+
+  """Connection status"""
+  status: String
+
+  """Firmware version"""
+  version: String
+
+  """Firmware status, such as upToDate"""
+  firmwareStatus: String
+
+  """Firmware version available as an update"""
+  updateAvailable: String
+
+  """Whether the device is the host console itself"""
+  isConsole: Boolean
+
+  """Whether the device is managed by the host"""
+  isManaged: Boolean
+
+  """When the device last started"""
+  startupTime: JSON
+
+  """When the device was adopted"""
+  adoptionTime: JSON
+
+  """Operator note on the device"""
+  note: String
+}
+
+"""
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+"""
+input SiteManagerMetricsSiteInput {
+  hostId: String!
+  siteId: String!
+  beginTimestamp: String = null
+  endTimestamp: String = null
+}
+
+"""
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+"""
+type SiteManagerQuery {
+  """
+  A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+  """
+  hosts(pageSize: Int = null, cursor: String = null): SiteManagerHostPage!
+
+  """
+  A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+  """
+  host(hostId: String!, includeReportedState: Boolean! = false): SiteManagerHost!
+
+  """
+  A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+  """
+  sites(pageSize: Int = null, cursor: String = null): SiteManagerSitePage!
+
+  """
+  A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+  """
+  devices(hostIds: [String!] = null, updatedSince: String = null, pageSize: Int = null, cursor: String = null): SiteManagerHostDevicesPage!
+
+  """
+  A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+  """
+  ispMetrics(metricType: String! = "1h", duration: String = null, beginTimestamp: String = null, endTimestamp: String = null, periodLimit: Int! = 12): SiteManagerIspMetrics!
+
+  """
+  A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+  """
+  queryIspMetrics(sites: [SiteManagerMetricsSiteInput!]!, metricType: String! = "1h", periodLimit: Int! = 12): SiteManagerIspMetricsQueryResult!
+
+  """
+  A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+  """
+  sdwanConfigs: SiteManagerSdwanConfigList!
+
+  """
+  A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+  """
+  sdwanConfig(configId: String!): SiteManagerSdwanConfig!
+
+  """
+  A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+  """
+  sdwanConfigStatus(configId: String!): SiteManagerSdwanConfigStatus!
+}
+
+"""
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+"""
+type SiteManagerSdwanConfig {
+  """SD-WAN configuration id"""
+  id: String
+
+  """Configuration name"""
+  name: String
+
+  """Topology type"""
+  type: String
+
+  """Topology variant"""
+  variant: String
+
+  """Configuration settings"""
+  settings: JSON!
+
+  """Hub members"""
+  hubs: [JSON!]!
+
+  """Spoke members"""
+  spokes: [JSON!]!
+}
+
+"""
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+"""
+type SiteManagerSdwanConfigList {
+  items: [SiteManagerSdwanConfigSummary!]!
+  nextCursor: String
+}
+
+"""
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+"""
+type SiteManagerSdwanConfigStatus {
+  """SD-WAN configuration id"""
+  id: String
+
+  """Fingerprint of the generated configuration"""
+  fingerprint: String
+
+  """Status of configuration generation"""
+  generateStatus: String
+
+  """When the status was last updated"""
+  updatedAt: JSON
+
+  """When the configuration was generated"""
+  lastGeneratedAt: JSON
+
+  """Configuration-level errors"""
+  errors: [JSON!]!
+
+  """Configuration-level warnings"""
+  warnings: [JSON!]!
+
+  """Per-hub status"""
+  hubs: [JSON!]!
+
+  """Per-spoke status"""
+  spokes: [JSON!]!
+}
+
+"""
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+"""
+type SiteManagerSdwanConfigSummary {
+  """SD-WAN configuration id"""
+  id: String
+
+  """Configuration name"""
+  name: String
+
+  """Topology type"""
+  type: String
+}
+
+"""
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+"""
+type SiteManagerSite {
+  """Site Manager site id"""
+  siteId: String
+
+  """Site Manager id of the host running the site"""
+  hostId: String
+
+  """Site name key"""
+  name: String
+
+  """Site display name"""
+  description: String
+
+  """Site timezone"""
+  timezone: String
+
+  """MAC address of the site's gateway"""
+  gatewayMac: String
+
+  """The account's permission on the site"""
+  permission: String
+
+  """Whether the API key's account owns the site"""
+  isOwner: Boolean
+
+  """Device, client and configuration counts"""
+  counts: JSON!
+
+  """Gateway model and threat-inspection state"""
+  gateway: JSON!
+
+  """ISP name and organization"""
+  isp: JSON!
+
+  """WAN uptime percentage"""
+  wanUptimePercent: Float
+
+  """Recent internet issue intervals, most recent API order"""
+  internetIssues: [JSON!]!
+}
+
+"""
+A READ key sees every resource the cloud account can see. These IDs are scoped to the Site Manager tool family — do not pass them to other resource tools.
+"""
+type SiteManagerSitePage {
+  items: [SiteManagerSite!]!
+  nextCursor: String
+}
+
 """Controller site settings."""
 type SiteSettings {
   siteId: String
@@ -1860,16 +3168,28 @@ type Snapshot {
 type SnmpSettings {
   enabled: Boolean!
   community: String
+  enabledV3: Boolean
+  username: String
+  xPassword: String
   port: Int
   version: String
 }
 
 """A speedtest result entry."""
 type SpeedtestResult {
-  timestamp: Int
+  """When the test ran, in epoch milliseconds."""
+  timestamp: BigInt
   downloadMbps: Float
   uploadMbps: Float
   latencyMs: Float
+
+  """
+  WAN the test ran on (e.g. WAN, WAN2); null when the controller does not say.
+  """
+  wanNetworkgroup: String
+
+  """Gateway interface the test ran on (e.g. eth8)."""
+  interfaceName: String
 }
 
 """Paginated page of speedtest result entries."""
@@ -1918,15 +3238,113 @@ type SystemInfo {
   uptime: Int
   numDevices: Int
   numClients: Int
+  updateAvailable: Boolean
+  cpuPercent: Float
+  memoryPercent: Float
+}
+
+"""Teleport VPN settings; only subnet_cidr is writable."""
+type TeleportSettings {
+  enabled: Boolean
+  subnetCidr: String
+  id: ID
+  siteId: String
+}
+
+"""
+Site-wide threat management (IDS/IPS) and traffic identification settings.
+"""
+type ThreatManagementSettings {
+  """
+  Raw IPS operation mode string from controller (e.g. 'disabled', 'ids', 'ips', 'ipsInline').
+  """
+  ipsMode: String
+
+  """
+  Normalized enabled state: true for known active modes, false for disabled, null for unknown/missing.
+  """
+  enabled: Boolean
+
+  """Enabled threat category codes (null when absent from controller)."""
+  enabledCategories: [String!]
+
+  """Protected network IDs (null when absent from controller)."""
+  enabledNetworks: [String!]
+
+  """
+  Traffic identification (DPI) enabled state (strict boolean, null if missing/malformed).
+  """
+  trafficIdentificationEnabled: Boolean
+
+  """
+  Device fingerprinting enabled state (strict boolean, null if missing/malformed).
+  """
+  deviceFingerprintingEnabled: Boolean
+
+  """Advanced filtering preference; null when missing or malformed."""
+  advancedFilteringPreference: String
+}
+
+"""
+CyberSecure summary and gateway signature status for a selected period.
+"""
+type ThreatPosture {
+  """HOUR, DAY, WEEK, or MONTH."""
+  period: String!
+
+  """Enterprise status; null if unknown."""
+  enterprise: Boolean
+
+  """Subscription status; null if unknown."""
+  hasSubscription: Boolean
+
+  """IPS enabled state; null if unknown."""
+  ipsEnabled: Boolean
+
+  """Activation state; null if unknown."""
+  isActivating: Boolean
+
+  """Scanned bytes during the period; null if unknown."""
+  scannedBytes: BigInt
+
+  """Signature capacity; null if unknown."""
+  signatureCapacity: BigInt
+
+  """Signature count; null if unknown."""
+  signatures: BigInt
+
+  """Threat count during the period; null if unknown."""
+  threats: BigInt
+
+  """Summary update time in Unix milliseconds; null if unknown."""
+  updatedTimestamp: BigInt
+
+  """Allowlisted per-gateway signature status."""
+  gatewaySignatures: [GatewaySignature!]!
 }
 
 """A top-traffic client entry."""
 type TopClient {
   mac: String
   hostname: String
-  txBytes: Int
-  rxBytes: Int
-  totalBytes: Int
+
+  """Bytes the network transmitted to this client (the client's download)."""
+  txBytes: BigInt
+
+  """Bytes the network received from this client (the client's upload)."""
+  rxBytes: BigInt
+
+  """Bytes uploaded by this client (same value as rx_bytes)."""
+  uploadBytes: BigInt
+
+  """Bytes downloaded by this client (same value as tx_bytes)."""
+  downloadBytes: BigInt
+  totalBytes: BigInt
+
+  """
+  'report' when summed over the requested window; 'live_counters' when cumulative since association and not scoped to the window.
+  """
+  source: String
 }
 
 """A single UniFi traffic-flow record."""
@@ -1954,6 +3372,7 @@ type TrafficFlowEndpoint {
   name: String
   mac: String
   ip: String
+  port: Int
   networkName: String
   zoneName: String
   domains: [String!]!
@@ -1981,7 +3400,14 @@ type TrafficFlowStatistics {
 
 """An application in a traffic-flow Top-Talkers ranking (by bytes)."""
 type TrafficFlowTopApplication {
+  """
+  Low V2 traffic-flow application ID. Scoped to the V2 traffic-flow tool family; do not pass it to Integration API DPI tools.
+  """
   applicationId: Int
+
+  """
+  V2 traffic-flow category ID used for one-way name annotation. Scoped to the V2 traffic-flow tool family; do not pass it to Integration API DPI tools.
+  """
   categoryId: Int
   bytes: Int
   applicationName: String
@@ -2136,6 +3562,8 @@ type VpnServer {
   enabled: Boolean!
   listenPort: Int
   allowedSubnets: [String!]
+  alternateAddressEnabled: Boolean
+  alternateAddress: String
 }
 
 """Paginated page of VPN servers."""
@@ -2149,7 +3577,7 @@ type Wlan {
   id: ID
   name: String
   settingPreference: String
-  enabled: Boolean!
+  enabled: Boolean
   security: String
   networkId: String
   hideSsid: Boolean
@@ -2170,6 +3598,9 @@ type Wlan {
   macFilterPolicy: String
   macFilterList: [String!]
   scheduleEnabled: Boolean
+  scheduleReversed: Boolean
+  schedule: [String!]
+  scheduleWithDuration: [WlanScheduleWindow!]
   l2Isolation: Boolean
   wlanBand: String
   multicastEnhanceEnabled: Boolean
@@ -2187,10 +3618,25 @@ type Wlan {
   iappEnabled: Boolean
   apGroupIds: [String!]
   apGroupMode: String
+  sourceApi: String
+
+  """
+  Public Integration inventory UUID, not a legacy resource ID. These IDs are scoped to the Integration inventory tool family — do not pass them to legacy resource tools.
+  """
+  integrationId: ID
 }
 
 """Paginated page of WLAN/SSID configurations."""
 type WlanPage {
   items: [Wlan!]!
   nextCursor: String
+}
+
+"""A recurring WLAN schedule window."""
+type WlanScheduleWindow {
+  durationMinutes: Int!
+  name: String
+  startDaysOfWeek: [String!]!
+  startHour: Int!
+  startMinute: Int!
 }

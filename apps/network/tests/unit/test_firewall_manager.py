@@ -6,9 +6,11 @@ endpoint with deep_merge.
 """
 
 import copy
+import logging
 import os
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
+import aiohttp
 import pytest
 
 os.environ.setdefault("UNIFI_HOST", "127.0.0.1")
@@ -52,6 +54,18 @@ def _make_mock_connection(routes: list | None = None):
     return conn
 
 
+def _seed_both_traffic_route_caches(mock_connection):
+    """Populate the distinct guarded and legacy route cache representations."""
+    cache = {
+        "traffic_routes_default": [{"_id": "guarded-route"}],
+        "legacy_traffic_routes_default": ["legacy-route-wrapper"],
+    }
+    mock_connection._invalidate_cache.side_effect = lambda prefix: [
+        cache.pop(key) for key in list(cache) if key.startswith(prefix)
+    ]
+    return cache
+
+
 @pytest.fixture
 def mock_connection():
     return _make_mock_connection()
@@ -64,61 +78,184 @@ def firewall_manager(mock_connection):
     return FirewallManager(mock_connection)
 
 
-class TestUpdateTrafficRouteMutationSafety:
-    """Ensure update_traffic_route does not mutate the cached TrafficRoute.raw."""
+@pytest.mark.asyncio
+@pytest.mark.parametrize("direction", ["source", "destination"])
+@pytest.mark.parametrize(
+    "endpoint",
+    [{"ports": ["445"]}, {"port_matching_type": "SPECIFIC"}, {"port_matching_type": "SPECIFIC", "port": 445}],
+)
+async def test_create_policy_rejects_invalid_ports_before_connection(
+    firewall_manager, mock_connection, direction, endpoint
+):
+    with pytest.raises(ValueError, match=rf"{direction}\.port"):
+        await firewall_manager.create_firewall_policy({direction: endpoint})
+    mock_connection.ensure_connected.assert_not_awaited()
+    mock_connection.request.assert_not_awaited()
+
+
+class TestLegacyTrafficRouteSafety:
+    """Legacy FirewallManager route mutations must use the guarded Core path."""
 
     @pytest.mark.asyncio
-    async def test_does_not_mutate_cached_route(self, firewall_manager, mock_connection):
-        """The cached TrafficRoute.raw must be unchanged after update_traffic_route."""
-        route = _make_traffic_route()
-        original_raw = copy.deepcopy(route.raw)
+    async def test_rejects_enabling_unsafe_internet_route(self, firewall_manager, mock_connection):
+        unsafe_route = {
+            "_id": "route-unsafe",
+            "matching_target": "INTERNET",
+            "enabled": False,
+            "network_id": "vpn-target",
+            "target_devices": [{"type": "ALL_CLIENTS"}],
+        }
+        mock_connection.request = AsyncMock(return_value={"data": [unsafe_route]})
 
-        with patch.object(firewall_manager, "get_traffic_routes", new_callable=AsyncMock, return_value=[route]):
-            await firewall_manager.update_traffic_route("route001", {"description": "Changed", "enabled": False})
+        with pytest.raises(ValueError, match="one or more explicit CLIENT targets"):
+            await firewall_manager.update_traffic_route("route-unsafe", {"enabled": True})
 
-        assert route.raw == original_raw
-
-    @pytest.mark.asyncio
-    async def test_happy_path_sends_merged_payload(self, firewall_manager, mock_connection):
-        """The API request should contain original fields merged with updates."""
-        route = _make_traffic_route()
-        updates = {"description": "Updated route", "kill_switch_enabled": True}
-
-        with patch.object(firewall_manager, "get_traffic_routes", new_callable=AsyncMock, return_value=[route]):
-            result = await firewall_manager.update_traffic_route("route001", updates)
-
-        assert result is True
-        mock_connection.request.assert_called_once()
-
-        call_args = mock_connection.request.call_args
-        api_request = call_args[0][0]
-        payload = api_request.data
-
-        # Original fields preserved
-        assert payload["_id"] == "route001"
-        assert payload["network_id"] == "net001"
-        assert payload["interface"] == "WAN"
-        # Updates applied
-        assert payload["description"] == "Updated route"
-        assert payload["kill_switch_enabled"] is True
+        assert mock_connection.request.await_count == 1
+        assert mock_connection.request.await_args_list[0].args[0].method == "get"
 
     @pytest.mark.asyncio
-    async def test_does_not_mutate_cached_route_on_api_failure(self, firewall_manager, mock_connection):
-        """Even when the API call fails, the cached TrafficRoute.raw must be untouched."""
-        route = _make_traffic_route()
-        original_raw = copy.deepcopy(route.raw)
+    @pytest.mark.parametrize("operation", ["list", "delete"])
+    async def test_failure_logs_no_identifiers_or_exception_text(
+        self, firewall_manager, mock_connection, caplog, operation
+    ):
+        route_id = "private-route-id"
+        private = f"{route_id} mac-address-placeholder controller-secret-value"
+        mock_connection.request = AsyncMock(side_effect=RuntimeError(private))
 
-        mock_connection.request = AsyncMock(side_effect=Exception("API error"))
+        invoke = (
+            firewall_manager.get_traffic_routes()
+            if operation == "list"
+            else firewall_manager.delete_traffic_route(route_id)
+        )
+        with caplog.at_level(logging.DEBUG, logger="unifi-network-mcp"):
+            with pytest.raises(RuntimeError):
+                await invoke
 
-        with patch.object(firewall_manager, "get_traffic_routes", new_callable=AsyncMock, return_value=[route]):
-            with pytest.raises(Exception, match="API error"):
-                await firewall_manager.update_traffic_route("route001", {"description": "Should not persist"})
+        for value in (route_id, "mac-address-placeholder", "controller-secret-value"):
+            assert value not in caplog.text
+            assert all(value not in repr(record.args) for record in caplog.records)
+        assert all(record.exc_info is None for record in caplog.records)
+        assert "RuntimeError" in caplog.text
 
-        assert route.raw == original_raw
+    @pytest.mark.asyncio
+    async def test_successful_delete_logs_no_route_identifier(self, firewall_manager, mock_connection, caplog):
+        route_id = "private-route-id"
+
+        with caplog.at_level(logging.DEBUG, logger="unifi-network-mcp"):
+            assert await firewall_manager.delete_traffic_route(route_id) is True
+
+        assert route_id not in caplog.text
+        assert all(route_id not in repr(record.args) for record in caplog.records)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("response_lost", [False, True])
+    async def test_delete_invalidates_both_route_cache_representations(
+        self, firewall_manager, mock_connection, response_lost
+    ):
+        cache = _seed_both_traffic_route_caches(mock_connection)
+        if response_lost:
+            mock_connection.request = AsyncMock(side_effect=RuntimeError("response lost"))
+            with pytest.raises(RuntimeError, match="response lost"):
+                await firewall_manager.delete_traffic_route("route-delete")
+        else:
+            assert await firewall_manager.delete_traffic_route("route-delete") is True
+
+        assert cache == {}
+
+    @pytest.mark.asyncio
+    async def test_create_uses_injected_manager_and_preserves_failure_envelope(self, mock_connection):
+        from unifi_core.network.managers.firewall_manager import FirewallManager
+
+        traffic_route_manager = MagicMock()
+        traffic_route_manager.create_traffic_route = AsyncMock(return_value={"_id": "route-injected"})
+        firewall_manager = FirewallManager(mock_connection, traffic_route_manager=traffic_route_manager)
+
+        assert await firewall_manager.create_traffic_route({"matching_target": "DOMAIN"}) == {
+            "success": True,
+            "route_id": "route-injected",
+        }
+        traffic_route_manager.create_traffic_route.assert_awaited_once_with({"matching_target": "DOMAIN"})
+
+        traffic_route_manager.create_traffic_route = AsyncMock(side_effect=RuntimeError("controller failed"))
+        assert await firewall_manager.create_traffic_route({"matching_target": "DOMAIN"}) == {
+            "success": False,
+            "error": "Failed to create traffic route; it may have been created. List routes before retrying.",
+        }
+
+    @pytest.mark.asyncio
+    async def test_create_preflight_rejection_does_not_claim_an_uncertain_write(
+        self, firewall_manager, mock_connection
+    ):
+        result = await firewall_manager.create_traffic_route(
+            {
+                "description": "Internet route",
+                "matching_target": "INTERNET",
+                "network_id": "wan-target",
+                "target_devices": [{"type": "ALL_CLIENTS"}],
+            }
+        )
+
+        assert result["success"] is False
+        assert "one or more explicit CLIENT targets" in result["error"]
+        assert "may have been created" not in result["error"]
+        mock_connection.request.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_create_wan_lookup_failure_does_not_claim_an_uncertain_write(self, firewall_manager, mock_connection):
+        firewall_manager._traffic_route_manager._network_manager.get_network_details = AsyncMock(
+            side_effect=RuntimeError("controller response with sensitive text")
+        )
+
+        result = await firewall_manager.create_traffic_route(
+            {
+                "description": "Internet route",
+                "matching_target": "INTERNET",
+                "network_id": "wan-target",
+                "target_devices": [{"type": "CLIENT", "client_mac": "02:11:22:33:44:55"}],
+            }
+        )
+
+        assert result["success"] is False
+        assert "Could not verify the target network" in result["error"]
+        assert "may have been created" not in result["error"]
+        assert "sensitive text" not in result["error"]
+        mock_connection.request.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_toggle_invalidates_both_route_cache_representations(self, firewall_manager, mock_connection):
+        cache = _seed_both_traffic_route_caches(mock_connection)
+        route = {"_id": "route-toggle", "matching_target": "DOMAIN", "enabled": True}
+        mock_connection.request = AsyncMock(side_effect=[{"data": [route]}, {"data": [route]}, {}])
+
+        assert await firewall_manager.toggle_traffic_route("route-toggle") is True
+
+        assert cache == {}
+
+    @pytest.mark.asyncio
+    async def test_legacy_listing_does_not_poison_guarded_route_lookup(self, firewall_manager, mock_connection):
+        """Legacy wrappers and guarded dictionaries must never share a cache entry."""
+        cache = {}
+        route = copy.deepcopy(SAMPLE_ROUTE_RAW)
+        mock_connection.get_cached.side_effect = lambda key: cache.get(key)
+        mock_connection._update_cache.side_effect = lambda key, value: cache.__setitem__(key, value)
+        mock_connection.request = AsyncMock(side_effect=[{"data": [route]}, {"data": [route]}])
+
+        legacy_routes = await firewall_manager.get_traffic_routes()
+        guarded_route = await firewall_manager._traffic_route_manager.get_traffic_route_details("route001")
+
+        assert legacy_routes[0].raw == route
+        assert guarded_route == route
+        assert mock_connection.request.await_count == 2
+
+
+def test_runtime_reuses_cached_traffic_route_manager_for_firewall_compatibility() -> None:
+    from unifi_network_mcp import runtime
+
+    assert runtime.firewall_manager._traffic_route_manager is runtime.traffic_route_manager
 
 
 # ---------------------------------------------------------------------------
-# update_firewall_policy — endpoint and merge tests (issue #124)
+# update_firewall_policy — endpoint and merge tests
 # ---------------------------------------------------------------------------
 
 SAMPLE_POLICY_RAW = {
@@ -159,7 +296,7 @@ class TestUpdateFirewallPolicyEndpoint:
         """PUT should target /firewall-policies/{id}, not /firewall-policies/batch."""
         policy = _make_firewall_policy()
 
-        with patch.object(firewall_manager, "get_firewall_policies", new_callable=AsyncMock, return_value=[policy]):
+        with patch.object(firewall_manager, "get_firewall_policy_by_id", new_callable=AsyncMock, return_value=policy):
             result = await firewall_manager.update_firewall_policy("pol001", {"logging": True})
 
         assert result is True
@@ -169,42 +306,12 @@ class TestUpdateFirewallPolicyEndpoint:
         assert api_request.method == "put"
 
     @pytest.mark.asyncio
-    async def test_sends_merged_payload_not_wrapped_in_list(self, firewall_manager, mock_connection):
-        """Payload should be a single dict, not a list."""
-        policy = _make_firewall_policy()
-
-        with patch.object(firewall_manager, "get_firewall_policies", new_callable=AsyncMock, return_value=[policy]):
-            await firewall_manager.update_firewall_policy("pol001", {"logging": True})
-
-        api_request = mock_connection.request.call_args[0][0]
-        payload = api_request.data
-        assert isinstance(payload, dict)
-        assert payload["logging"] is True
-        assert payload["_id"] == "pol001"
-
-    @pytest.mark.asyncio
-    async def test_deep_merges_nested_objects(self, firewall_manager, mock_connection):
-        """Nested source/destination dicts should be deep-merged, not replaced."""
-        policy = _make_firewall_policy()
-
-        with patch.object(firewall_manager, "get_firewall_policies", new_callable=AsyncMock, return_value=[policy]):
-            await firewall_manager.update_firewall_policy("pol001", {"source": {"zone_id": "zone-wan"}})
-
-        api_request = mock_connection.request.call_args[0][0]
-        payload = api_request.data
-        # Updated key
-        assert payload["source"]["zone_id"] == "zone-wan"
-        # Sibling keys preserved by deep_merge
-        assert payload["source"]["matching_target"] == "NETWORK"
-        assert payload["source"]["network_ids"] == ["net001"]
-
-    @pytest.mark.asyncio
     async def test_does_not_mutate_cached_policy(self, firewall_manager, mock_connection):
         """The cached FirewallPolicy.raw must be unchanged after update."""
         policy = _make_firewall_policy()
         original_raw = copy.deepcopy(policy.raw)
 
-        with patch.object(firewall_manager, "get_firewall_policies", new_callable=AsyncMock, return_value=[policy]):
+        with patch.object(firewall_manager, "get_firewall_policy_by_id", new_callable=AsyncMock, return_value=policy):
             await firewall_manager.update_firewall_policy("pol001", {"logging": True})
 
         assert policy.raw == original_raw
@@ -223,10 +330,12 @@ class TestToggleFirewallPolicyPayload:
         policy = _make_firewall_policy()  # raw enabled=True
         policy.enabled = True  # explicit: helper uses MagicMock attrs which are truthy by default
 
-        with patch.object(firewall_manager, "get_firewall_policies", new_callable=AsyncMock, return_value=[policy]):
+        with patch.object(firewall_manager, "get_firewall_policy_by_id", new_callable=AsyncMock, return_value=policy):
             await firewall_manager.toggle_firewall_policy("pol001")
 
         api_request = mock_connection.request.call_args[0][0]
+        assert api_request.path == "/firewall-policies/pol001"
+        assert api_request.method == "put"
         payload = api_request.data
         # All controller-required fields present
         for required in ("action", "ip_version", "name", "source", "destination"):
@@ -239,33 +348,23 @@ class TestToggleFirewallPolicyPayload:
         assert payload["source"]["zone_id"] == "zone-internal"
 
     @pytest.mark.asyncio
-    async def test_uses_single_policy_endpoint(self, firewall_manager, mock_connection):
-        policy = _make_firewall_policy()
-        policy.enabled = True
-        with patch.object(firewall_manager, "get_firewall_policies", new_callable=AsyncMock, return_value=[policy]):
-            await firewall_manager.toggle_firewall_policy("pol001")
-
-        api_request = mock_connection.request.call_args[0][0]
-        assert api_request.path == "/firewall-policies/pol001"
-        assert api_request.method == "put"
-
-    @pytest.mark.asyncio
     async def test_flips_enabled_state(self, firewall_manager, mock_connection):
         disabled = _make_firewall_policy({**SAMPLE_POLICY_RAW, "enabled": False})
         disabled.enabled = False
-        with patch.object(firewall_manager, "get_firewall_policies", new_callable=AsyncMock, return_value=[disabled]):
+        with patch.object(firewall_manager, "get_firewall_policy_by_id", new_callable=AsyncMock, return_value=disabled):
             await firewall_manager.toggle_firewall_policy("pol001")
 
         payload = mock_connection.request.call_args[0][0].data
         assert payload["enabled"] is True
 
     @pytest.mark.asyncio
-    async def test_raises_when_policy_missing(self, firewall_manager):
+    async def test_raises_when_policy_missing(self, firewall_manager, mock_connection):
         from unifi_core.exceptions import UniFiNotFoundError
 
-        with patch.object(firewall_manager, "get_firewall_policies", new_callable=AsyncMock, return_value=[]):
-            with pytest.raises(UniFiNotFoundError):
-                await firewall_manager.toggle_firewall_policy("does-not-exist")
+        mock_connection.request = AsyncMock(return_value=[])
+        with pytest.raises(UniFiNotFoundError):
+            await firewall_manager.toggle_firewall_policy("does-not-exist")
+        mock_connection.request.assert_awaited_once()
 
 
 # ---------------------------------------------------------------------------
@@ -305,8 +404,10 @@ class TestFirewallPolicyOrdering:
         def __init__(self, response):
             self.response = response
             self.closed = False
+            self.calls = []
 
         def request(self, *args, **kwargs):
+            self.calls.append((args, kwargs))
             return TestFirewallPolicyOrdering._ResponseContext(self.response)
 
         async def close(self):
@@ -328,22 +429,37 @@ class TestFirewallPolicyOrdering:
             await firewall_manager._request_integration_api("get", "/v1/sites")
 
     @pytest.mark.asyncio
-    async def test_integration_api_reports_non_json_error_body(self, mock_connection):
-        response = self._Response(status=502, json_error=ValueError("not json"), text_body="<html>bad gateway</html>")
+    @pytest.mark.parametrize("verify_ssl", [True, False, aiohttp.Fingerprint(b"\x00" * 32)])
+    async def test_integration_api_binds_key_to_controller_without_redirects(self, mock_connection, verify_ssl):
+        mock_connection.ssl = verify_ssl
+        response = self._Response(status=200, json_body={"data": []})
         manager, session = self._manager_with_integration_response(mock_connection, response)
 
-        with pytest.raises(RuntimeError, match="Integration API returned 502.*bad gateway"):
+        await manager._request_integration_api("get", "/v1/sites")
+
+        manager._auth.get_api_key_session.assert_awaited_once_with("https://127.0.0.1:443")
+        (_method, url), kwargs = session.calls[0]
+        assert url == "https://127.0.0.1:443/proxy/network/integration/v1/sites"
+        assert kwargs["ssl"] is verify_ssl
+        assert kwargs["allow_redirects"] is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("status", "text_body", "message"),
+        [
+            (302, "", "Integration API returned 302"),
+            (502, "<html>bad gateway</html>", "Integration API returned 502.*bad gateway"),
+            (500, "", "Integration API returned 500.*<empty body>"),
+        ],
+    )
+    async def test_integration_api_reports_non_json_error_body(self, mock_connection, status, text_body, message):
+        response = self._Response(status=status, json_error=ValueError("not json"), text_body=text_body)
+        manager, session = self._manager_with_integration_response(mock_connection, response)
+
+        with pytest.raises(RuntimeError, match=message):
             await manager._request_integration_api("get", "/v1/sites")
 
         assert session.closed is True
-
-    @pytest.mark.asyncio
-    async def test_integration_api_reports_empty_error_body(self, mock_connection):
-        response = self._Response(status=500, json_error=ValueError("not json"), text_body="")
-        manager, _session = self._manager_with_integration_response(mock_connection, response)
-
-        with pytest.raises(RuntimeError, match="Integration API returned 500.*<empty body>"):
-            await manager._request_integration_api("get", "/v1/sites")
 
     @pytest.mark.asyncio
     async def test_integration_api_reports_non_json_success_body(self, mock_connection):
@@ -503,8 +619,9 @@ class TestFirewallPolicyOrdering:
                 {"_id": "v2-external", "name": "External", "zone_key": "external"},
             ],
         ):
-            await firewall_manager.get_firewall_policy_ordering("v2-internal", "v2-external")
+            result = await firewall_manager.get_firewall_policy_ordering("v2-internal", "v2-external")
 
+        assert result["orderedFirewallPolicyIds"] == {"beforeSystemDefined": [], "afterSystemDefined": []}
         call = firewall_manager._request_integration_api.call_args_list[2]
         assert call.args[1] == "/v1/sites/site-uuid/firewall/policies/ordering"
         assert call.kwargs["params"] == {
@@ -514,7 +631,7 @@ class TestFirewallPolicyOrdering:
 
 
 # ---------------------------------------------------------------------------
-# ID-lookup iteration robustness — issue #151
+# ID-lookup iteration robustness
 #
 # `next((x for x in items if x.id == target), None)` over aiounifi item
 # objects raises KeyError when any item in the list has a `raw` dict missing
@@ -526,7 +643,6 @@ class TestFirewallPolicyOrdering:
 # ---------------------------------------------------------------------------
 
 from aiounifi.models.port_forward import PortForward  # noqa: E402
-from aiounifi.models.traffic_route import TrafficRoute  # noqa: E402
 
 
 class TestPortForwardLookupRobustness:
@@ -557,27 +673,23 @@ class TestPortForwardLookupRobustness:
 
 
 class TestTrafficRouteLookupRobustness:
-    """update_/toggle_ traffic_route must not be poisoned by a malformed sibling route."""
+    """Guarded traffic-route updates tolerate malformed controller siblings."""
 
     @pytest.mark.asyncio
     async def test_update_finds_route_after_malformed_entry(self, firewall_manager, mock_connection):
-        good_target = TrafficRoute(copy.deepcopy(SAMPLE_ROUTE_RAW))
-        malformed = TrafficRoute({"description": "broken-no-id", "enabled": True})
+        good_target = copy.deepcopy(SAMPLE_ROUTE_RAW)
+        malformed = {"description": "broken-no-id", "enabled": True}
+        mock_connection.request = AsyncMock(side_effect=[{"data": [malformed, good_target]}, {}])
 
-        with patch.object(
-            firewall_manager,
-            "get_traffic_routes",
-            new_callable=AsyncMock,
-            return_value=[malformed, good_target],
-        ):
-            result = await firewall_manager.update_traffic_route("route001", {"description": "Updated"})
+        result = await firewall_manager.update_traffic_route("route001", {"description": "Updated"})
 
         assert result is True
-        mock_connection.request.assert_called_once()
+        assert mock_connection.request.await_count == 2
+        assert mock_connection.request.await_args_list[0].args[0].method == "get"
 
 
 # ---------------------------------------------------------------------------
-# get_firewall_zones — Network 10.2+ /firewall/zone-matrix support (issue #154)
+# get_firewall_zones — Network 10.2+ /firewall/zone-matrix support
 #
 # - Primary path /firewall/zone-matrix succeeds → returns zone metadata with
 #   the inter-zone policy-count `data` matrix stripped.
@@ -696,14 +808,16 @@ class TestGetFirewallZones:
     @pytest.mark.asyncio
     async def test_zone_matrix_primary_strips_data_matrix(self, firewall_manager, mock_connection):
         """Primary /firewall/zone-matrix succeeds; the per-zone `data` matrix is stripped."""
-        mock_connection.request = AsyncMock(return_value=copy.deepcopy(SAMPLE_ZONE_MATRIX_RESPONSE))
+        mock_connection.request = AsyncMock(
+            side_effect=[copy.deepcopy(SAMPLE_ZONE_MATRIX_RESPONSE), Exception("404 from /firewall/zone")]
+        )
 
         zones = await firewall_manager.get_firewall_zones()
 
-        # Only the primary endpoint should have been called.
-        assert mock_connection.request.call_count == 1
-        api_request = mock_connection.request.call_args[0][0]
-        assert api_request.path == "/firewall/zone-matrix"
+        # The matrix lists the zones; the membership lookup is best effort.
+        paths = [call.args[0].path for call in mock_connection.request.call_args_list]
+        assert paths == ["/firewall/zone-matrix", "/firewall/zone"]
+        assert all("network_ids" not in zone for zone in zones)
 
         # Metadata preserved; matrix stripped.
         assert len(zones) == 2
@@ -712,6 +826,26 @@ class TestGetFirewallZones:
         assert zones[0]["zone_key"] == "internal"
         assert "data" not in zones[0]
         assert "data" not in zones[1]
+
+    @pytest.mark.asyncio
+    async def test_zone_matrix_listing_gains_network_membership(self, firewall_manager, mock_connection):
+        """The matrix omits zone membership, so network_ids come from /firewall/zone."""
+        full_zones = [
+            {"_id": "zone-internal", "name": "Internal", "external_id": "uuid-1", "network_ids": ["net-lan"]},
+            {
+                "_id": "zone-external",
+                "name": "External",
+                "external_id": "uuid-2",
+                "network_ids": ["net-wan", "net-lte"],
+            },
+        ]
+        mock_connection.request = AsyncMock(side_effect=[copy.deepcopy(SAMPLE_ZONE_MATRIX_RESPONSE), full_zones])
+
+        zones = await firewall_manager.get_firewall_zones()
+
+        assert [zone["network_ids"] for zone in zones] == [["net-lan"], ["net-wan", "net-lte"]]
+        # Only the membership is merged in; the listing keeps the matrix shape.
+        assert all("external_id" not in zone and "data" not in zone for zone in zones)
 
     @pytest.mark.asyncio
     async def test_falls_back_to_legacy_zones_on_primary_failure(self, firewall_manager, mock_connection):
@@ -924,3 +1058,577 @@ class TestDeletePortForward:
 
         with pytest.raises(RuntimeError, match="boom"):
             await firewall_manager.delete_port_forward("pf_001")
+
+
+class TestFirewallZoneCrud:
+    """Zone writes go through the integration API with a V2 _id ↔ UUID bridge."""
+
+    @pytest.fixture(autouse=True)
+    def _api_key_auth(self, firewall_manager):
+        firewall_manager._auth = MagicMock(has_api_key=True)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("operation", ["create", "update", "delete"])
+    async def test_mutations_require_api_key_before_controller_io(self, firewall_manager, operation):
+        firewall_manager._auth = None
+        if operation == "create":
+            call = firewall_manager.create_firewall_zone("IoT")
+        elif operation == "update":
+            call = firewall_manager.update_firewall_zone("z1", "Devices")
+        else:
+            call = firewall_manager.delete_firewall_zone("z1")
+
+        with pytest.raises(RuntimeError, match="requires a UniFi API key"):
+            await call
+
+        firewall_manager._connection.ensure_connected.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_missing_ids_do_not_match_literal_none(self, firewall_manager):
+        from unifi_core.exceptions import UniFiNotFoundError
+
+        with patch.object(
+            firewall_manager,
+            "_get_v2_zones_full",
+            new_callable=AsyncMock,
+            return_value=[{"name": "Missing IDs"}, {"_id": "real-zone", "name": "Real"}],
+        ):
+            with pytest.raises(UniFiNotFoundError):
+                await firewall_manager.get_firewall_zone_by_id("None")
+
+    @pytest.mark.asyncio
+    async def test_integration_zone_listing_fetches_all_pages(self, firewall_manager):
+        with patch.object(
+            firewall_manager,
+            "_request_integration_api",
+            new_callable=AsyncMock,
+            side_effect=[
+                {"data": [{"id": "uuid-1"}], "totalCount": 2},
+                {"data": [{"id": "uuid-2"}], "totalCount": 2},
+            ],
+        ) as request:
+            zones = await firewall_manager._get_integration_firewall_zones("sid")
+
+        assert zones == [{"id": "uuid-1"}, {"id": "uuid-2"}]
+        assert request.await_args_list == [
+            call(
+                "get",
+                "/v1/sites/sid/firewall/zones",
+                params={"limit": "200", "offset": "0"},
+            ),
+            call(
+                "get",
+                "/v1/sites/sid/firewall/zones",
+                params={"limit": "200", "offset": "1"},
+            ),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_delete_refuses_system_zone(self, firewall_manager):
+        from unifi_core.exceptions import UniFiOperationError
+
+        with patch.object(
+            firewall_manager,
+            "_get_v2_zones_full",
+            new_callable=AsyncMock,
+            return_value=[{"_id": "z1", "name": "Internal", "external_id": "uuid-1", "default_zone": True}],
+        ):
+            with pytest.raises(UniFiOperationError):
+                await firewall_manager.delete_firewall_zone("z1")
+
+    @pytest.mark.asyncio
+    async def test_update_refuses_system_zone(self, firewall_manager):
+        from unifi_core.exceptions import UniFiOperationError
+
+        with patch.object(
+            firewall_manager,
+            "_get_v2_zones_full",
+            new_callable=AsyncMock,
+            return_value=[{"_id": "z1", "name": "Internal", "external_id": "uuid-1", "default_zone": True}],
+        ):
+            with pytest.raises(UniFiOperationError):
+                await firewall_manager.update_firewall_zone("z1", "Renamed")
+
+    @pytest.mark.asyncio
+    async def test_delete_happy_path(self, firewall_manager):
+        with (
+            patch.object(firewall_manager, "_get_integration_site_id", new_callable=AsyncMock, return_value="sid"),
+            patch.object(
+                firewall_manager,
+                "_get_v2_zones_full",
+                new_callable=AsyncMock,
+                side_effect=[
+                    [{"_id": "z1", "name": "IoT", "external_id": "uuid-1", "default_zone": False}],
+                    [],
+                ],
+            ),
+            patch.object(
+                firewall_manager,
+                "_get_integration_firewall_zones",
+                new_callable=AsyncMock,
+                side_effect=[
+                    [{"id": "uuid-1", "name": "IoT", "networkIds": []}],
+                    [],
+                ],
+            ),
+            patch.object(
+                firewall_manager,
+                "_request_integration_api",
+                new_callable=AsyncMock,
+                return_value={},
+            ) as request,
+        ):
+            result = await firewall_manager.delete_firewall_zone("z1")
+
+        assert result is True
+        request.assert_awaited_once_with("delete", "/v1/sites/sid/firewall/zones/uuid-1")
+        firewall_manager._connection._invalidate_cache.assert_any_call("integration_firewall_zones_sid")
+        firewall_manager._connection._invalidate_cache.assert_any_call("firewall_policy_ordering")
+
+    @pytest.mark.asyncio
+    async def test_update_preserves_integration_api_network_ids(self, firewall_manager):
+        with (
+            patch.object(firewall_manager, "_get_integration_site_id", new_callable=AsyncMock, return_value="sid"),
+            patch.object(
+                firewall_manager,
+                "_get_v2_zones_full",
+                new_callable=AsyncMock,
+                side_effect=[
+                    [
+                        {
+                            "_id": "v2-zone",
+                            "name": "IoT",
+                            "external_id": "integration-zone",
+                            # This is deliberately a V2 identifier and must not be written.
+                            "network_ids": ["v2-network-id"],
+                        }
+                    ],
+                    [
+                        {
+                            "_id": "v2-zone",
+                            "name": "Devices",
+                            "external_id": "integration-zone",
+                            "network_ids": ["v2-network-id"],
+                        }
+                    ],
+                ],
+            ),
+            patch.object(
+                firewall_manager,
+                "_get_integration_firewall_zones",
+                new_callable=AsyncMock,
+                side_effect=[
+                    [
+                        {
+                            "id": "integration-zone",
+                            "name": "IoT",
+                            "networkIds": ["integration-network-uuid"],
+                        }
+                    ],
+                    [
+                        {
+                            "id": "integration-zone",
+                            "name": "Devices",
+                            "networkIds": ["integration-network-uuid"],
+                        }
+                    ],
+                ],
+            ),
+            patch.object(
+                firewall_manager,
+                "_request_integration_api",
+                new_callable=AsyncMock,
+                return_value={},
+            ) as request,
+        ):
+            result = await firewall_manager.update_firewall_zone("v2-zone", "Devices")
+
+        assert result is True
+        request.assert_awaited_once_with(
+            "put",
+            "/v1/sites/sid/firewall/zones/integration-zone",
+            data={"name": "Devices", "networkIds": ["integration-network-uuid"]},
+        )
+
+    @pytest.mark.asyncio
+    async def test_update_aborts_when_integration_membership_is_missing(self, firewall_manager):
+        from unifi_core.exceptions import UniFiOperationError
+
+        with (
+            patch.object(firewall_manager, "_get_integration_site_id", new_callable=AsyncMock, return_value="sid"),
+            patch.object(
+                firewall_manager,
+                "_get_v2_zones_full",
+                new_callable=AsyncMock,
+                return_value=[{"_id": "v2-zone", "name": "IoT", "external_id": "integration-zone"}],
+            ),
+            patch.object(
+                firewall_manager,
+                "_get_integration_firewall_zones",
+                new_callable=AsyncMock,
+                return_value=[{"id": "integration-zone", "name": "IoT"}],
+            ),
+            patch.object(firewall_manager, "_request_integration_api", new_callable=AsyncMock) as request,
+        ):
+            with pytest.raises(UniFiOperationError, match="did not include networkIds"):
+                await firewall_manager.update_firewall_zone("v2-zone", "Devices")
+
+        request.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_update_rejects_controller_noop(self, firewall_manager):
+        from unifi_core.exceptions import UniFiOperationError
+
+        v2_zone = {"_id": "v2-zone", "name": "IoT", "external_id": "integration-zone"}
+        integration_zone = {
+            "id": "integration-zone",
+            "name": "IoT",
+            "networkIds": ["integration-network-uuid"],
+        }
+        with (
+            patch.object(firewall_manager, "_get_integration_site_id", new_callable=AsyncMock, return_value="sid"),
+            patch.object(
+                firewall_manager,
+                "_get_v2_zones_full",
+                new_callable=AsyncMock,
+                return_value=[v2_zone],
+            ),
+            patch.object(
+                firewall_manager,
+                "_get_integration_firewall_zones",
+                new_callable=AsyncMock,
+                return_value=[integration_zone],
+            ),
+            patch.object(firewall_manager, "_request_integration_api", new_callable=AsyncMock, return_value={}),
+            patch(
+                "unifi_core.network.managers.firewall_manager.asyncio.sleep",
+                new_callable=AsyncMock,
+            ),
+        ):
+            with pytest.raises(UniFiOperationError, match="did not persist firewall zone rename"):
+                await firewall_manager.update_firewall_zone("v2-zone", "Devices")
+
+    @pytest.mark.asyncio
+    async def test_delete_rejects_controller_noop(self, firewall_manager):
+        from unifi_core.exceptions import UniFiOperationError
+
+        v2_zone = {
+            "_id": "v2-zone",
+            "name": "IoT",
+            "external_id": "integration-zone",
+            "default_zone": False,
+        }
+        integration_zone = {"id": "integration-zone", "name": "IoT", "networkIds": []}
+        with (
+            patch.object(firewall_manager, "_get_integration_site_id", new_callable=AsyncMock, return_value="sid"),
+            patch.object(
+                firewall_manager,
+                "_get_v2_zones_full",
+                new_callable=AsyncMock,
+                return_value=[v2_zone],
+            ),
+            patch.object(
+                firewall_manager,
+                "_get_integration_firewall_zones",
+                new_callable=AsyncMock,
+                return_value=[integration_zone],
+            ),
+            patch.object(firewall_manager, "_request_integration_api", new_callable=AsyncMock, return_value={}),
+            patch(
+                "unifi_core.network.managers.firewall_manager.asyncio.sleep",
+                new_callable=AsyncMock,
+            ),
+        ):
+            with pytest.raises(UniFiOperationError, match="is still present"):
+                await firewall_manager.delete_firewall_zone("v2-zone")
+
+    def test_zone_bridge_fails_closed_instead_of_using_v2_id(self, firewall_manager):
+        from unifi_core.exceptions import UniFiOperationError
+
+        with pytest.raises(UniFiOperationError, match="Could not map V2 firewall zone"):
+            firewall_manager._resolve_integration_zone_record(
+                {"_id": "v2-zone", "name": "IoT"},
+                [{"id": "different-integration-zone", "name": "Guest", "networkIds": []}],
+            )
+
+    @pytest.mark.asyncio
+    async def test_create_reads_back_v2_id(self, firewall_manager):
+        with (
+            patch.object(firewall_manager, "_get_integration_site_id", new_callable=AsyncMock, return_value="sid"),
+            patch.object(
+                firewall_manager,
+                "_request_integration_api",
+                new_callable=AsyncMock,
+                return_value={"id": "uuid-new", "name": "IoT"},
+            ),
+            patch.object(
+                firewall_manager,
+                "_get_v2_zones_full",
+                new_callable=AsyncMock,
+                return_value=[{"_id": "znew", "name": "IoT", "external_id": "uuid-new", "default_zone": False}],
+            ),
+        ):
+            zone = await firewall_manager.create_firewall_zone("IoT")
+
+        assert zone["_id"] == "znew"
+        firewall_manager._connection._invalidate_cache.assert_any_call("integration_firewall_zones_sid")
+        firewall_manager._connection._invalidate_cache.assert_any_call("firewall_policy_ordering")
+
+    @pytest.mark.asyncio
+    async def test_create_missing_v2_readback_raises(self, firewall_manager):
+        with (
+            patch.object(firewall_manager, "_get_integration_site_id", new_callable=AsyncMock, return_value="sid"),
+            patch.object(
+                firewall_manager,
+                "_request_integration_api",
+                new_callable=AsyncMock,
+                return_value={"id": "uuid-new"},
+            ),
+            patch.object(firewall_manager, "_get_v2_zones_full", new_callable=AsyncMock, return_value=[]),
+        ):
+            from unifi_core.exceptions import UniFiOperationError
+
+            with pytest.raises(UniFiOperationError):
+                await firewall_manager.create_firewall_zone("IoT")
+
+    @pytest.mark.asyncio
+    async def test_create_retries_delayed_v2_readback(self, firewall_manager):
+        with (
+            patch.object(firewall_manager, "_get_integration_site_id", new_callable=AsyncMock, return_value="sid"),
+            patch.object(
+                firewall_manager,
+                "_request_integration_api",
+                new_callable=AsyncMock,
+                return_value={"id": "uuid-new"},
+            ),
+            patch.object(
+                firewall_manager,
+                "_get_v2_zones_full",
+                new_callable=AsyncMock,
+                side_effect=[[], [{"_id": "znew", "name": "IoT", "external_id": "uuid-new"}]],
+            ),
+            patch(
+                "unifi_core.network.managers.firewall_manager.asyncio.sleep",
+                new_callable=AsyncMock,
+            ) as sleep,
+        ):
+            zone = await firewall_manager.create_firewall_zone("IoT")
+
+        assert zone["_id"] == "znew"
+        sleep.assert_awaited_once()
+
+
+class TestUpdateFirewallPolicySelectorPath:
+    """Selector retirement and merged-state validation live in the manager, so every
+    caller (MCP wrapper, API dispatcher, direct Core use) gets the same behaviour."""
+
+    @staticmethod
+    def _stored(destination: dict) -> dict:
+        return {
+            "_id": "pol_zone_001",
+            "name": "disposable",
+            "enabled": False,
+            "action": "BLOCK",
+            "predefined": False,
+            "source": {"zone_id": "z1", "matching_target": "ANY"},
+            "destination": {"zone_id": "z1", "matching_target": "ANY", **destination},
+        }
+
+    @staticmethod
+    def _wire(mock_connection, stored: dict) -> list:
+        sent: list = []
+
+        async def request(api_request, *args, **kwargs):
+            if api_request.method == "get":
+                return [stored]
+            sent.append((api_request.method, api_request.data))
+            return {}
+
+        mock_connection.request = AsyncMock(side_effect=request)
+        return sent
+
+    @pytest.mark.asyncio
+    async def test_activation_change_retires_the_stored_port_in_the_put_body(self, firewall_manager, mock_connection):
+        stored = self._stored({"port_matching_type": "SPECIFIC", "port": "53"})
+        sent = self._wire(mock_connection, stored)
+
+        assert await firewall_manager.update_firewall_policy(
+            "pol_zone_001", {"destination": {"port_matching_type": "ANY"}}
+        )
+
+        assert [method for method, _ in sent] == ["put"]
+        body = sent[0][1]
+        assert body["destination"]["port_matching_type"] == "ANY"
+        assert "port" not in body["destination"]
+        assert body["destination"]["zone_id"] == "z1"
+        assert body["source"] == stored["source"]
+        assert body["enabled"] is False
+
+    @pytest.mark.asyncio
+    async def test_targeting_error_never_reaches_the_log(self, firewall_manager, mock_connection, caplog):
+        """The error goes back to the caller and, on the API, into a durable audit row.
+        It names the offending position, never the address (AGENTS.md privacy rule)."""
+        stored = self._stored({})
+        stored["source"] = {"zone_id": "z1", "matching_target": "CLIENT", "client_macs": ["aa:bb:cc:dd:ee:ff"]}
+        sent = self._wire(mock_connection, stored)
+
+        with caplog.at_level(logging.DEBUG):
+            with pytest.raises(ValueError) as excinfo:
+                await firewall_manager.update_firewall_policy(
+                    "pol_zone_001", {"source": {"client_macs": ["11:22:33:44:55:66", "not-a-mac"]}}
+                )
+
+        assert sent == []
+        for mac in ("11:22:33:44:55:66", "aa:bb:cc:dd:ee:ff"):
+            assert mac not in caplog.text
+            assert mac not in str(excinfo.value)
+
+    @pytest.mark.asyncio
+    async def test_a_rejected_update_is_not_an_operator_facing_error(self, firewall_manager, mock_connection, caplog):
+        """A mistyped selector is caller input, not a controller failure. create_firewall_policy
+        validates outside its try and logs nothing; the update path must match."""
+        stored = self._stored({"port_matching_type": "OBJECT", "port_group_id": "g1"})
+        self._wire(mock_connection, stored)
+
+        with caplog.at_level(logging.DEBUG):
+            with pytest.raises(ValueError):
+                await firewall_manager.update_firewall_policy(
+                    "pol_zone_001", {"destination": {"port_matching_type": "SPECIFIC"}}
+                )
+
+        assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+        assert not any(r.exc_info for r in caplog.records)
+
+    @pytest.mark.asyncio
+    async def test_a_caller_supplied_null_outside_the_selectors_still_reaches_the_controller(
+        self, firewall_manager, mock_connection
+    ):
+        """Retirement removes the three selector keys and nothing else. Dropping any other
+        null would turn a request the controller rejects into silent data loss."""
+        stored = self._stored({"port_matching_type": "SPECIFIC", "port": "53"})
+        sent = self._wire(mock_connection, stored)
+
+        assert await firewall_manager.update_firewall_policy(
+            "pol_zone_001", {"destination": {"port_matching_type": "ANY", "zone_id": None}}
+        )
+
+        body = sent[0][1]
+        assert "port" not in body["destination"]
+        assert body["destination"]["zone_id"] is None
+
+    @pytest.mark.asyncio
+    async def test_an_untouched_side_is_not_stripped(self, firewall_manager, mock_connection):
+        stored = self._stored({})
+        stored["source"] = {"zone_id": "z1", "matching_target": "ANY", "client_macs": None}
+        sent = self._wire(mock_connection, stored)
+
+        assert await firewall_manager.update_firewall_policy("pol_zone_001", {"enabled": True})
+
+        assert sent[0][1]["source"] == stored["source"]
+
+    @pytest.mark.asyncio
+    async def test_create_does_not_log_client_macs(self, firewall_manager, mock_connection, caplog):
+        mock_connection.request = AsyncMock(return_value={"_id": "new-policy"})
+
+        with caplog.at_level(logging.DEBUG):
+            await firewall_manager.create_firewall_policy(
+                {
+                    "name": "Admin workstations",
+                    "action": "ALLOW",
+                    "source": {"zone_id": "z1", "matching_target": "CLIENT", "client_macs": ["AA:BB:CC:DD:EE:FF"]},
+                    "destination": {"zone_id": "z2", "matching_target": "ANY"},
+                }
+            )
+
+        assert "aa:bb:cc:dd:ee:ff" not in caplog.text.lower()
+
+    @pytest.mark.asyncio
+    async def test_create_sends_client_macs_in_the_canonical_colon_form(self, firewall_manager, mock_connection):
+        """Validation accepts dashed and bare-hex spellings; the controller reports colons."""
+        mock_connection.request = AsyncMock(return_value={"_id": "new-policy"})
+
+        await firewall_manager.create_firewall_policy(
+            {
+                "name": "Admin workstations",
+                "action": "ALLOW",
+                "source": {
+                    "zone_id": "z1",
+                    "matching_target": "CLIENT",
+                    "client_macs": ["AA-BB-CC-DD-EE-FF", "AABBCCDDEEFF"],
+                },
+            }
+        )
+
+        sent = mock_connection.request.call_args[0][0].data
+        assert sent["source"]["client_macs"] == ["aa:bb:cc:dd:ee:ff", "aa:bb:cc:dd:ee:ff"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("endpoint", "expected"),
+        [
+            ({"matching_target": "any", "port_matching_type": "object"}, "port_group_id"),
+            # Only this one depends on the normalization: the selector table compares
+            # case-insensitively, validate_policy_port_targeting compares exactly.
+            ({"matching_target": "any", "port_matching_type": "specific"}, "destination.port"),
+            ({"matching_target": "client", "client_macs": []}, "client_macs"),
+        ],
+    )
+    async def test_create_validates_a_lower_case_endpoint_enum(
+        self, firewall_manager, mock_connection, endpoint, expected
+    ):
+        """The MCP tool normalizes before validating; every other caller of this manager
+        did not, and a lower-case enum used to skip the checks entirely."""
+        mock_connection.request = AsyncMock(return_value={"_id": "new-policy"})
+
+        with pytest.raises(ValueError, match=expected):
+            await firewall_manager.create_firewall_policy(
+                {"name": "x", "action": "ALLOW", "destination": {"zone_id": "z2", **endpoint}}
+            )
+
+        mock_connection.request.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_unexpected_create_response_is_not_quoted_back(self, firewall_manager, mock_connection, caplog):
+        """A V2 create response echoes the policy document, client_macs included; it
+        reaches the tool's error field and the API audit row."""
+        mock_connection.request = AsyncMock(
+            return_value={"meta": {"rc": "error"}, "data": [{"client_macs": ["aa:bb:cc:dd:ee:ff"]}]}
+        )
+
+        with caplog.at_level(logging.DEBUG):
+            with pytest.raises(RuntimeError) as excinfo:
+                await firewall_manager.create_firewall_policy(
+                    {
+                        "name": "Admin only",
+                        "action": "ALLOW",
+                        "source": {"zone_id": "z1", "matching_target": "CLIENT", "client_macs": ["aa:bb:cc:dd:ee:ff"]},
+                    }
+                )
+
+        assert "aa:bb:cc:dd:ee:ff" not in str(excinfo.value)
+        assert "aa:bb:cc:dd:ee:ff" not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_a_stored_controller_null_survives_an_unrelated_update(self, firewall_manager, mock_connection):
+        """The PUT is a full document: only the keys this update retired are removed."""
+        stored = self._stored({"port_matching_type": "ANY", "port": None, "ips": None})
+        sent = self._wire(mock_connection, stored)
+
+        assert await firewall_manager.update_firewall_policy("pol_zone_001", {"destination": {"zone_id": "z9"}})
+
+        body = sent[0][1]["destination"]
+        assert body["zone_id"] == "z9"
+        assert body["port"] is None
+        assert body["ips"] is None
+
+    @pytest.mark.asyncio
+    async def test_selector_only_update_on_inactive_enum_is_rejected_before_any_put(
+        self, firewall_manager, mock_connection
+    ):
+        stored = self._stored({"port_matching_type": "ANY"})
+        sent = self._wire(mock_connection, stored)
+
+        with pytest.raises(ValueError, match="port_matching_type"):
+            await firewall_manager.update_firewall_policy("pol_zone_001", {"destination": {"port": "53"}})
+
+        assert sent == []

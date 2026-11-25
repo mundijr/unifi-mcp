@@ -15,8 +15,9 @@ MUTABLE_FIELDS = frozenset() (all fields are read-only).
 
 from __future__ import annotations
 
+import ipaddress
 import re
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from pydantic import BaseModel, Field
 
@@ -61,6 +62,39 @@ class EventLog(BaseModel):
     severity: Optional[str] = Field(
         default=None,
         description="Severity level when present (alerts / IPS events)",
+        json_schema_extra={"mutable": False},
+    )
+
+
+class ThreatEventLog(EventLog):
+    """Extended event projection; legacy consumers retain the original seven fields."""
+
+    category: Optional[str] = Field(
+        default=None, description="V2 event category; null when absent.", json_schema_extra={"mutable": False}
+    )
+    subcategory: Optional[str] = Field(
+        default=None, description="V2 event subcategory; null when absent.", json_schema_extra={"mutable": False}
+    )
+    event: Optional[str] = Field(
+        default=None, description="V2 event code; null when absent.", json_schema_extra={"mutable": False}
+    )
+    src_ip: Optional[str] = Field(
+        default=None,
+        description=(
+            "V2 SRC_IP.id address; distinct from ip, which describes the associated MAC actor. Null if unknown."
+        ),
+        json_schema_extra={"mutable": False},
+    )
+    dst_ip: Optional[str] = Field(
+        default=None,
+        description=(
+            "V2 DST_IP.id address; distinct from ip, which describes the associated MAC actor. Null if unknown."
+        ),
+        json_schema_extra={"mutable": False},
+    )
+    initiator_id: Optional[str] = Field(
+        default=None,
+        description="V2 INITIATOR_ID.id Network alarm resource ID; not a device ID. Null if unknown.",
         json_schema_extra={"mutable": False},
     )
 
@@ -130,6 +164,12 @@ def _parameters(record: Any) -> dict[str, Any]:
     return params if isinstance(params, dict) else {}
 
 
+def _role_id(parameters: dict[str, Any], role: str) -> Optional[str]:
+    value = parameters.get(role)
+    candidate = value.get("id") if isinstance(value, dict) else None
+    return candidate if isinstance(candidate, str) else None
+
+
 def _actors(record: Any) -> Iterator[dict[str, Any]]:
     """Yield MAC-bearing actor dicts in role-priority order."""
     params = _parameters(record)
@@ -190,7 +230,21 @@ def _actor_label(actor: Any) -> Optional[str]:
     return None
 
 
-def _render_message(record: Any) -> Optional[str]:
+def _identifier_label(actor: Any) -> Optional[str]:
+    """An actor's MAC- or IP-shaped ``id``; names, and IDs that are names, stay unfilled."""
+    value = actor.get("id") if isinstance(actor, dict) else None
+    if not isinstance(value, str):
+        return None
+    if _MAC_RE.match(value):
+        return value
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return None
+    return value
+
+
+def _render_message(record: Any, label: Callable[[Any], Optional[str]] = _actor_label) -> Optional[str]:
     """Interpolate a v2 ``message_raw`` template against ``parameters``.
 
     Unknown placeholders are left intact rather than blanked, so an
@@ -208,10 +262,20 @@ def _render_message(record: Any) -> Optional[str]:
     params = _parameters(record)
 
     def _substitute(match: re.Match[str]) -> str:
-        label = _actor_label(params.get(match.group(1)))
-        return label if label is not None else match.group(0)
+        text = label(params.get(match.group(1)))
+        return text if text is not None else match.group(0)
 
     return _PLACEHOLDER_RE.sub(_substitute, template)
+
+
+def identifier_message(record: Any) -> Optional[str]:
+    """A v2 ``message_raw`` with only MAC and IP identifiers filled in.
+
+    Client, device, console and policy names keep their placeholders, so
+    renaming one never changes the text. Evidence identity hashes this
+    instead of the display rendering the tools return.
+    """
+    return _render_message(record, label=_identifier_label)
 
 
 # ---------------------------------------------------------------------------
@@ -236,4 +300,21 @@ def event_log_from_controller(record: Any) -> EventLog:
         mac=_get(record, "user", "mac", "ap", "ap_mac", "device_mac") or _actor_mac(record),
         ip=_get(record, "ip", "src_ip") or _actor_ip(record),
         severity=_get(record, "severity", "level"),
+    )
+
+
+def threat_event_log_from_controller(record: Any) -> ThreatEventLog:
+    """Opt into threat roles without expanding the legacy projector's constructor contract."""
+    base = event_log_from_controller(record)
+    if not isinstance(record, dict):
+        return ThreatEventLog(**base.model_dump())
+    parameters = _parameters(record)
+    return ThreatEventLog(
+        **base.model_dump(),
+        category=record.get("category") if isinstance(record.get("category"), str) else None,
+        subcategory=record.get("subcategory") if isinstance(record.get("subcategory"), str) else None,
+        event=record.get("event") if isinstance(record.get("event"), str) else None,
+        src_ip=_role_id(parameters, "SRC_IP"),
+        dst_ip=_role_id(parameters, "DST_IP"),
+        initiator_id=_role_id(parameters, "INITIATOR_ID"),
     )

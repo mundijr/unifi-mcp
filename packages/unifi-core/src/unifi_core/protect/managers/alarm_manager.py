@@ -50,6 +50,8 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from uiprotect.exceptions import BadRequest
+
 from unifi_core.exceptions import UniFiNotFoundError
 from unifi_core.protect.managers.connection_manager import ProtectConnectionManager
 
@@ -57,6 +59,11 @@ logger = logging.getLogger(__name__)
 
 # Values of ``nvr.armMode.status`` that mean "not armed".
 _DISARMED_STATUSES = {"disabled", "disarmed", "off", "inactive"}
+_LEGACY_PROFILE_ID_NOT_FOUND_ERROR = (
+    "The legacy Protect arm endpoint did not recognize this profile_id. On this console, "
+    "pass a legacy profile id from protect_alarm_list_profiles (id_family legacy_arm), "
+    "or omit profile_id to use the currently selected legacy profile."
+)
 
 
 class AlarmManager:
@@ -80,6 +87,35 @@ class AlarmManager:
             return []
 
         return [self._format_profile(p) for p in data if isinstance(p, dict)]
+
+    async def is_global_alarm_manager(self) -> bool:
+        """Return True when the console runs the UniFi OS (Global) Alarm Manager.
+
+        Protect sets ``nvr.featureFlags.useExternalAlarmManager`` once the Alarm
+        Manager is in Global mode (forced when USL sensors, fobs, relays or an
+        Alarm Hub are adopted). In that mode the legacy ``arm/*`` endpoints are
+        detached from the real alarm: ``arm/enable`` returns 204 without arming
+        and ``arm/disable`` fails, so callers must not mutate through them.
+
+        An absent ``featureFlags`` object or an absent flag means Local mode (older
+        Local-only consoles report neither). A payload that is present but
+        malformed (non-dict ``nvr`` or ``featureFlags``, non-bool flag) raises
+        ``ValueError`` so callers fail closed instead of guessing.
+        """
+        nvr_data = await self._cm.client.api_request("nvr", method="get")
+        if not isinstance(nvr_data, dict):
+            raise ValueError("Unexpected nvr payload; cannot determine the Alarm Manager mode")
+        if "featureFlags" not in nvr_data:
+            return False
+        flags = nvr_data["featureFlags"]
+        if not isinstance(flags, dict):
+            raise ValueError("Unexpected nvr.featureFlags payload; cannot determine the Alarm Manager mode")
+        if "useExternalAlarmManager" not in flags:
+            return False
+        value = flags["useExternalAlarmManager"]
+        if not isinstance(value, bool):
+            raise ValueError("Unexpected useExternalAlarmManager value; cannot determine the Alarm Manager mode")
+        return value
 
     async def get_arm_state(self) -> Dict[str, Any]:
         """Return the current Alarm Manager state.
@@ -172,11 +208,16 @@ class AlarmManager:
 
     async def _select_profile(self, profile_id: str) -> None:
         """PATCH ``arm`` to set which profile is active."""
-        await self._cm.client.api_request(
-            "arm",
-            method="patch",
-            json={"armProfileId": profile_id},
-        )
+        try:
+            await self._cm.client.api_request(
+                "arm",
+                method="patch",
+                json={"armProfileId": profile_id},
+            )
+        except BadRequest as exc:
+            if _is_arm_profile_not_found(exc):
+                raise ValueError(_LEGACY_PROFILE_ID_NOT_FOUND_ERROR) from exc
+            raise
 
     # ------------------------------------------------------------------
     # Preview (for confirm=false tool responses)
@@ -442,6 +483,25 @@ def _ms_to_iso(value: Any) -> Optional[str]:
     if ms <= 0:
         return None
     return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat()
+
+
+def _is_arm_profile_not_found(exc: BaseException) -> bool:
+    """Return true when Protect rejected a legacy arm profile selection."""
+    if any(_payload_is_arm_profile_not_found(arg) for arg in exc.args):
+        return True
+    text = str(exc)
+    return "armProfile" in text and ("NOT_FOUND" in text or "Status: 404" in text or "not found" in text.lower())
+
+
+def _payload_is_arm_profile_not_found(value: Any) -> bool:
+    if isinstance(value, dict):
+        entity = value.get("entity")
+        name = value.get("name")
+        error = str(value.get("error") or "")
+        return entity == "armProfile" and (name == "NOT_FOUND" or "not found" in error.lower())
+    if isinstance(value, (list, tuple)):
+        return any(_payload_is_arm_profile_not_found(item) for item in value)
+    return False
 
 
 def _require_rule_id(rule_id: Any) -> str:

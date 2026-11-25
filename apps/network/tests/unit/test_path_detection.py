@@ -81,161 +81,42 @@ class TestPathDetection:
     """Test suite for UniFi OS automatic detection (FR-001, FR-002, FR-003)."""
 
     @pytest.mark.asyncio
-    async def test_detects_unifi_os_correctly(self):
-        """Test detection of UniFi OS when proxy endpoint succeeds.
-
-        FR-001: System MUST probe /proxy/network/api/self/sites endpoint
-        FR-010: Detection MUST use /api/self/sites endpoint (lightweight)
-
-        Scenario:
-        - UniFi OS endpoint (/proxy/network/api/self/sites) returns 200 with valid JSON
-        - Standard endpoint should NOT be called (proxy succeeds first)
-
-        Expected: detect_unifi_os_proactively() returns True
-        """
-        base_url = "https://192.168.1.1:443"
+    @pytest.mark.parametrize(
+        ("proxy", "standard", "expected"),
+        [
+            # FR-001: the proxy endpoint answers -> UniFi OS.
+            ({"status": 200, "payload": {"meta": {"rc": "ok"}, "data": []}}, None, True),
+            # FR-001: only the direct endpoint answers -> standard controller.
+            ({"status": 404}, {"status": 200, "payload": {"meta": {"rc": "ok"}, "data": []}}, False),
+            # Both endpoints fail -> None (fall back to aiounifi).
+            ({"status": 404}, {"status": 404}, None),
+            # FR-012: both succeed (ambiguous) -> prefer direct paths.
+            (
+                {"status": 200, "payload": {"meta": {"rc": "ok"}, "data": []}},
+                {"status": 200, "payload": {"meta": {"rc": "ok"}, "data": []}},
+                False,
+            ),
+            # SC-002/SC-005: timeouts are handled gracefully -> None.
+            (
+                {"exception": asyncio.TimeoutError("Request timeout")},
+                {"exception": asyncio.TimeoutError("Request timeout")},
+                None,
+            ),
+        ],
+        ids=["unifi_os", "standard", "both_fail", "both_succeed_prefers_direct", "timeouts"],
+    )
+    async def test_detection_outcome(self, proxy, standard, expected):
+        base_url = "https://192.0.2.1:443"
 
         with aioresponses() as mock:
-            # Mock UniFi OS endpoint to succeed
-            _mock_get(
-                mock,
-                base_url,
-                "/proxy/network/api/self/sites",
-                status=200,
-                payload={"meta": {"rc": "ok"}, "data": []},
-            )
+            _mock_get(mock, base_url, "/proxy/network/api/self/sites", **proxy)
+            if standard is not None:
+                _mock_get(mock, base_url, "/api/self/sites", **standard)
 
             async with aiohttp.ClientSession() as session:
                 result = await detect_unifi_os_proactively(session=session, base_url=base_url, timeout=5)
 
-            assert result is True, "Should detect UniFi OS when proxy endpoint succeeds"
-
-    @pytest.mark.asyncio
-    async def test_detects_standard_controller(self):
-        """Test detection of standard controller when only direct path works.
-
-        FR-001: System MUST probe both endpoints
-
-        Scenario:
-        - UniFi OS endpoint (/proxy/network/api/self/sites) fails with 404
-        - Standard endpoint (/api/self/sites) returns 200 with valid JSON
-
-        Expected: detect_unifi_os_proactively() returns False
-        """
-        base_url = "https://192.168.1.1:443"
-
-        with aioresponses() as mock:
-            # Mock UniFi OS endpoint to fail
-            _mock_get(mock, base_url, "/proxy/network/api/self/sites", status=404)
-
-            # Mock standard endpoint to succeed
-            _mock_get(
-                mock,
-                base_url,
-                "/api/self/sites",
-                status=200,
-                payload={"meta": {"rc": "ok"}, "data": []},
-            )
-
-            async with aiohttp.ClientSession() as session:
-                result = await detect_unifi_os_proactively(session=session, base_url=base_url, timeout=5)
-
-            assert result is False, "Should detect standard controller when only direct path works"
-
-    @pytest.mark.asyncio
-    async def test_detection_failure_returns_none(self):
-        """Test detection returns None when both endpoints fail.
-
-        Scenario:
-        - UniFi OS endpoint fails (404)
-        - Standard endpoint fails (404)
-
-        Expected: detect_unifi_os_proactively() returns None (fallback to aiounifi)
-        """
-        base_url = "https://192.168.1.1:443"
-
-        with aioresponses() as mock:
-            # Mock both endpoints to fail
-            _mock_get(mock, base_url, "/proxy/network/api/self/sites", status=404)
-
-            _mock_get(mock, base_url, "/api/self/sites", status=404)
-
-            async with aiohttp.ClientSession() as session:
-                result = await detect_unifi_os_proactively(session=session, base_url=base_url, timeout=5)
-
-            assert result is None, "Should return None when both endpoints fail"
-
-    @pytest.mark.asyncio
-    async def test_both_paths_succeed_prefers_direct(self):
-        """Test that when both paths succeed, detection prefers direct (FR-012).
-
-        FR-012: If both paths succeed (ambiguous), system MUST prefer direct paths
-
-        Scenario:
-        - Both UniFi OS and standard endpoints return 200 with valid JSON
-
-        Expected: detect_unifi_os_proactively() returns False (prefers direct)
-        """
-        base_url = "https://192.168.1.1:443"
-
-        with aioresponses() as mock:
-            # Mock both endpoints to succeed
-            _mock_get(
-                mock,
-                base_url,
-                "/proxy/network/api/self/sites",
-                status=200,
-                payload={"meta": {"rc": "ok"}, "data": []},
-            )
-
-            _mock_get(
-                mock,
-                base_url,
-                "/api/self/sites",
-                status=200,
-                payload={"meta": {"rc": "ok"}, "data": []},
-            )
-
-            async with aiohttp.ClientSession() as session:
-                result = await detect_unifi_os_proactively(session=session, base_url=base_url, timeout=5)
-
-            assert result is False, "Should prefer direct path when both succeed (FR-012)"
-
-    @pytest.mark.asyncio
-    async def test_detection_timeout_handling(self):
-        """Test that detection handles timeouts gracefully (SC-002, SC-005).
-
-        SC-002: Detection must complete within 5 seconds
-        SC-005: Detection adds ≤2 seconds to connection time
-
-        Scenario:
-        - GET requests raise asyncio.TimeoutError
-
-        Expected: detect_unifi_os_proactively() returns None
-        """
-        base_url = "https://192.168.1.1:443"
-
-        with aioresponses() as mock:
-            # Mock timeout on UniFi OS endpoint
-            _mock_get(
-                mock,
-                base_url,
-                "/proxy/network/api/self/sites",
-                exception=asyncio.TimeoutError("Request timeout"),
-            )
-
-            # Mock timeout on standard endpoint
-            _mock_get(
-                mock,
-                base_url,
-                "/api/self/sites",
-                exception=asyncio.TimeoutError("Request timeout"),
-            )
-
-            async with aiohttp.ClientSession() as session:
-                result = await detect_unifi_os_proactively(session=session, base_url=base_url, timeout=5)
-
-            assert result is None, "Should return None when requests timeout"
+            assert result is expected
 
     @pytest.mark.asyncio
     async def test_detection_retries_until_success(self):
@@ -255,7 +136,7 @@ class TestPathDetection:
         returns None (not an exception). Retries happen immediately without
         exponential backoff since no exception bubbles up to detect_with_retry.
         """
-        base_url = "https://192.168.1.1:443"
+        base_url = "https://192.0.2.1:443"
         attempt_count = 0
 
         with aioresponses() as mock:
@@ -309,7 +190,7 @@ class TestPathDetection:
         Note: Exponential backoff only triggers on exceptions. When detection
         returns None (no exception), retries happen without delay.
         """
-        base_url = "https://192.168.1.1:443"
+        base_url = "https://192.0.2.1:443"
         call_count = 0
 
         def error_callback(url, **kwargs):
@@ -353,7 +234,7 @@ class TestPathDetection:
 
         Note: Uses HTTP-level mocking for reliability across environments.
         """
-        base_url = "https://192.168.1.1:443"
+        base_url = "https://192.0.2.1:443"
         pre_login_probe_count = 0
         post_login_probe_count = 0
 
@@ -383,7 +264,7 @@ class TestPathDetection:
 
         # Create connection manager
         manager = ConnectionManager(
-            host="192.168.1.1",
+            host="192.0.2.1",
             username="test_user",
             password="test_pass",
             port=443,
@@ -451,8 +332,8 @@ class TestPathDetection:
         await manager.cleanup()
 
     @pytest.mark.asyncio
-    async def test_request_includes_last_initialize_error_after_auth_failure(self):
-        manager = ConnectionManager("192.168.1.1", "admin", "secret", max_retries=1)
+    async def test_request_includes_safe_initialize_guidance_after_auth_failure(self):
+        manager = ConnectionManager("192.0.2.1", "admin", "secret", max_retries=1)
 
         with patch("unifi_core.network.managers.connection_manager.Controller", _FailingLoginController):
             with patch("unifi_core.network.controller_type.resolve_controller_type", return_value="direct"):
@@ -463,7 +344,9 @@ class TestPathDetection:
                     await manager.request(ApiRequest(method="get", path="/stat/sysinfo"))
 
         assert "Not connected to controller" in str(exc_info.value)
-        assert "SSO MFA required but no totp_secret configured" in str(exc_info.value)
+        assert "RequestError" in str(exc_info.value)
+        assert "MFA/TOTP configuration" in str(exc_info.value)
+        assert "SSO MFA required but no totp_secret configured" not in str(exc_info.value)
         await manager.cleanup()
 
     @pytest.mark.asyncio
@@ -476,7 +359,7 @@ class TestPathDetection:
         ],
     )
     async def test_terminal_auth_failure_blocks_automatic_reconnects(self, error):
-        manager = ConnectionManager("192.168.1.1", "admin", "secret", max_retries=3)
+        manager = ConnectionManager("192.0.2.1", "admin", "secret", max_retries=3)
         manager._cache["networks_default"] = [{"_id": "stale"}]
         controller = MagicMock()
         controller.connectivity = MagicMock()
@@ -490,13 +373,39 @@ class TestPathDetection:
 
         factory.assert_called_once()
         controller.login.assert_awaited_once()
-        assert manager.last_connection_error == str(error)
+        assert type(error).__name__ in manager.last_connection_error
+        assert str(error) not in manager.last_connection_error
         assert manager._cache == {}
         await manager.cleanup()
 
     @pytest.mark.asyncio
+    async def test_each_retry_is_reported_as_in_progress_while_active(self):
+        manager = ConnectionManager("192.0.2.1", "admin", "secret", max_retries=2, retry_delay=0)
+        controller = MagicMock()
+        controller.connectivity = MagicMock()
+        controller.connectivity.is_unifi_os = False
+        attempts = 0
+
+        async def login():
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise aiohttp.ClientConnectionError("temporary connection failure")
+            assert manager.support_status()["last_attempt"]["status"] == "in_progress"
+
+        controller.login = login
+
+        with patch("unifi_core.network.managers.connection_manager.Controller", return_value=controller):
+            with patch("unifi_core.network.controller_type.resolve_controller_type", return_value="direct"):
+                assert await manager.initialize() is True
+
+        assert attempts == 2
+        assert manager.support_status()["last_attempt"]["status"] == "succeeded"
+        await manager.cleanup()
+
+    @pytest.mark.asyncio
     async def test_auth_circuit_half_opens_after_cooldown_and_success_resets(self):
-        manager = ConnectionManager("192.168.1.1", "admin", "secret", max_retries=1)
+        manager = ConnectionManager("192.0.2.1", "admin", "secret", max_retries=1)
         controller = MagicMock()
         controller.connectivity = MagicMock()
         controller.connectivity.is_unifi_os = False
@@ -526,13 +435,14 @@ class TestPathDetection:
 
     @pytest.mark.asyncio
     async def test_auth_circuit_relatch_escalates_cooldown(self):
-        manager = ConnectionManager("192.168.1.1", "admin", "secret", max_retries=1)
+        manager = ConnectionManager("192.0.2.1", "admin", "secret", max_retries=1)
         first = manager._block_automatic_reconnect(AuthenticationRateLimitError("429"))
         first_deadline = manager._reconnect_block_until
         manager._reconnect_block_until = 0.0
         second = manager._block_automatic_reconnect(AuthenticationRateLimitError("429"))
 
-        assert first == second == "429"
+        assert first == second
+        assert "AuthenticationRateLimitError" in first
         assert manager._reconnect_block_count == 2
         # The second cool-down is double the first (base*2), measured from now.
         assert manager._reconnect_block_until > first_deadline
@@ -540,7 +450,7 @@ class TestPathDetection:
 
     @pytest.mark.asyncio
     async def test_expired_session_explicitly_reauthenticates_and_retries_request(self):
-        manager = ConnectionManager("192.168.1.1", "admin", "secret")
+        manager = ConnectionManager("192.0.2.1", "admin", "secret")
         session = MagicMock()
         session.closed = False
         session.close = AsyncMock()
@@ -570,7 +480,7 @@ class TestPathDetection:
 
     @pytest.mark.asyncio
     async def test_concurrent_expired_requests_share_one_reauthentication(self):
-        manager = ConnectionManager("192.168.1.1", "admin", "secret")
+        manager = ConnectionManager("192.0.2.1", "admin", "secret")
         session = MagicMock()
         session.closed = False
         session.close = AsyncMock()
@@ -596,7 +506,7 @@ class TestPathDetection:
 
     @pytest.mark.asyncio
     async def test_cleanup_waits_for_inflight_reauthentication(self):
-        manager = ConnectionManager("192.168.1.1", "admin", "secret")
+        manager = ConnectionManager("192.0.2.1", "admin", "secret")
         session = MagicMock()
         session.closed = False
         session.close = AsyncMock()
@@ -634,7 +544,7 @@ class TestPathDetection:
 
     @pytest.mark.asyncio
     async def test_concurrent_expired_requests_through_request_share_one_login(self):
-        manager = ConnectionManager("192.168.1.1", "admin", "secret")
+        manager = ConnectionManager("192.0.2.1", "admin", "secret")
         session = MagicMock()
         session.closed = False
         session.close = AsyncMock()
@@ -673,7 +583,7 @@ class TestPathDetection:
 
     @pytest.mark.asyncio
     async def test_persistent_login_required_after_reauthentication_opens_auth_circuit(self):
-        manager = ConnectionManager("192.168.1.1", "admin", "secret")
+        manager = ConnectionManager("192.0.2.1", "admin", "secret")
         session = MagicMock()
         session.closed = False
         session.close = AsyncMock()
@@ -692,7 +602,8 @@ class TestPathDetection:
 
         assert manager.controller is None
         assert manager.reconnect_blocked is True
-        assert manager._reconnect_block_error == "still expired"
+        assert "LoginRequired" in manager._reconnect_block_error
+        assert "still expired" not in manager._reconnect_block_error
         controller.login.assert_awaited_once()
         assert await manager.ensure_connected() is False
         controller.login.assert_awaited_once()
@@ -700,7 +611,7 @@ class TestPathDetection:
 
     @pytest.mark.asyncio
     async def test_endpoint_forbidden_after_reauthentication_does_not_open_auth_circuit(self):
-        manager = ConnectionManager("192.168.1.1", "admin", "secret")
+        manager = ConnectionManager("192.0.2.1", "admin", "secret")
         session = MagicMock()
         session.closed = False
         session.close = AsyncMock()
@@ -724,7 +635,7 @@ class TestPathDetection:
 
     @pytest.mark.asyncio
     async def test_terminal_reauthentication_preserves_actionable_error_with_path_override(self):
-        manager = ConnectionManager("192.168.1.1", "admin", "secret")
+        manager = ConnectionManager("192.0.2.1", "admin", "secret")
         session = MagicMock()
         session.closed = False
         session.close = AsyncMock()
@@ -740,25 +651,33 @@ class TestPathDetection:
         manager._auth_generation = 1
         manager._unifi_os_override = True
 
-        with pytest.raises(ConnectionError, match="api.err.Invalid"):
+        with pytest.raises(ConnectionError, match="Unauthorized"):
             await manager.request(ApiRequest(method="get", path="/stat/sysinfo"))
 
         assert manager.controller is None
         controller.login.assert_awaited_once()
         await manager.cleanup()
 
-    def test_aiounifi_connectivity_debug_logging_is_disabled_for_credential_safety(self, caplog):
-        dependency_logger = logging.getLogger("aiounifi.interfaces.connectivity")
+    def test_aiounifi_logging_is_disabled_for_controller_data_safety(self, caplog):
+        ConnectionManager("controller.test", "admin", "secret")
+        event_logger = logging.getLogger("aiounifi.models.event")
+        message_logger = logging.getLogger("aiounifi.models.message")
+        connectivity_logger = logging.getLogger("aiounifi.interfaces.connectivity")
         caplog.set_level(logging.DEBUG)
 
-        dependency_logger.debug("sending login payload %s", {"username": "admin", "password": "secret"})
+        event_logger.warning("Unsupported event %s", {"ip": "event-ip-sentinel"})
+        message_logger.warning("Unsupported message %s", {"hostname": "message-hostname-sentinel"})
+        connectivity_logger.error("Cannot connect to host %s", "controller-address-sentinel")
+        logging.getLogger("unifi-network-mcp").warning("safe operation context sentinel")
 
-        assert "secret" not in caplog.text
-        assert dependency_logger.getEffectiveLevel() >= logging.INFO
+        assert "event-ip-sentinel" not in caplog.text
+        assert "message-hostname-sentinel" not in caplog.text
+        assert "controller-address-sentinel" not in caplog.text
+        assert "safe operation context sentinel" in caplog.text
 
     @pytest.mark.asyncio
     async def test_last_initialize_error_redacts_configured_secret(self, caplog):
-        manager = ConnectionManager("192.168.1.1", "admin", "super-secret-password", max_retries=1)
+        manager = ConnectionManager("192.0.2.1", "admin", "super-secret-password", max_retries=1)
 
         with patch("unifi_core.network.managers.connection_manager.Controller", _PasswordLeakingLoginController):
             with patch("unifi_core.network.controller_type.resolve_controller_type", return_value="direct"):
@@ -771,5 +690,6 @@ class TestPathDetection:
         message = str(exc_info.value)
         assert "super-secret-password" not in message
         assert "super-secret-password" not in caplog.text
-        assert "<redacted>" in message
+        assert "RequestError" in message
+        assert "check controller connectivity" in message
         await manager.cleanup()

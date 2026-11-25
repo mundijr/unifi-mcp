@@ -15,6 +15,7 @@ from unifi_api.db.session import get_sessionmaker
 from unifi_api.services.managers import (
     ManagerFactory,
     UnknownProduct,
+    _build_network_managers,
 )
 
 
@@ -38,8 +39,53 @@ class _FakeCM:
         self.close_calls += 1
 
 
-def _patch_network_cm(monkeypatch) -> list[_FakeCM]:
-    """Replace the network ConnectionManager with a fake; return the
+@pytest.mark.asyncio
+async def test_event_listener_is_owned_across_rotation(tmp_path, monkeypatch):
+    from unifi_api.services.streams import SubscriberPool
+
+    _patch_network_cm(monkeypatch)
+    engine, sm, cipher, cid = await _seed(tmp_path)
+    pool = SubscriberPool()
+    factory = ManagerFactory(sm, cipher, on_manager_discard=pool.disconnect_manager)
+
+    class Listener:
+        def __init__(self, cm):
+            self.started = asyncio.Event()
+            self.cancelled = asyncio.Event()
+            self.stop_listening = AsyncMock()
+
+        async def start_listening(self):
+            self.started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                self.cancelled.set()
+
+        def add_subscriber(self, callback):
+            self.callback = callback
+            return lambda: None
+
+    factory._builder_cache["network"] = {"event_manager": Listener}
+    try:
+        async with sm() as session:
+            old = await factory.get_domain_manager(session, cid, "network", "event_manager")
+            await asyncio.wait_for(old.started.wait(), 1)
+            sub = await pool.attach(cid, "network", old)
+            assert await factory.get_domain_manager(session, cid, "network", "event_manager") is old
+            await factory.invalidate_controller(cid)
+            assert old.cancelled.is_set()
+            old.stop_listening.assert_awaited_once()
+            assert sub.queue.get_nowait() is None
+            replacement = await factory.get_domain_manager(session, cid, "network", "event_manager")
+            assert replacement is not old
+            await asyncio.wait_for(replacement.started.wait(), 1)
+    finally:
+        await factory.invalidate_controller(cid)
+        await engine.dispose()
+
+
+def _patch_cm(monkeypatch, module, attr: str) -> list[_FakeCM]:
+    """Replace a product's ConnectionManager with a fake; return the
     instance list so callers can assert against constructions."""
     instances: list[_FakeCM] = []
 
@@ -48,10 +94,20 @@ def _patch_network_cm(monkeypatch) -> list[_FakeCM]:
         instances.append(cm)
         return cm
 
+    monkeypatch.setattr(module, attr, _factory)
+    return instances
+
+
+def _patch_network_cm(monkeypatch) -> list[_FakeCM]:
     from unifi_core.network.managers import connection_manager as cm_module
 
-    monkeypatch.setattr(cm_module, "ConnectionManager", _factory)
-    return instances
+    return _patch_cm(monkeypatch, cm_module, "ConnectionManager")
+
+
+def _patch_protect_cm(monkeypatch) -> list[_FakeCM]:
+    from unifi_core.protect.managers import connection_manager as cm_module
+
+    return _patch_cm(monkeypatch, cm_module, "ProtectConnectionManager")
 
 
 async def _seed(tmp_path: Path, products: list[str] = ["network"]):
@@ -67,7 +123,7 @@ async def _seed(tmp_path: Path, products: list[str] = ["network"]):
             Controller(
                 id=cid,
                 name="N",
-                base_url="https://10.0.0.1",
+                base_url="https://192.0.2.1",
                 product_kinds=",".join(products),
                 credentials_blob=creds,
                 verify_tls=False,
@@ -90,6 +146,89 @@ async def test_factory_caches_connection_manager(tmp_path: Path, monkeypatch) ->
         cm2 = await factory.get_connection_manager(session, cid, "network")
     assert cm1 is cm2
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_network_factory_passes_key_before_initializing_without_session_credentials(tmp_path, monkeypatch):
+    _patch_network_cm(monkeypatch)
+    engine, sm, cipher, cid = await _seed(tmp_path)
+    factory = ManagerFactory(sm, cipher)
+    try:
+        async with sm() as session:
+            controller = await session.get(Controller, cid)
+            controller.credentials_blob = cipher.encrypt(json.dumps({"api_token": "synthetic-key"}).encode())
+            await session.commit()
+            cm = await factory.get_connection_manager(session, cid, "network")
+            assert cm.kwargs["username"] == cm.kwargs["password"] == ""
+            assert cm.kwargs["auth"].has_api_key
+            assert cm.init_calls == 1
+    finally:
+        await factory.invalidate_controller(cid)
+        await engine.dispose()
+
+
+def test_firewall_manager_builder_receives_connection_auth() -> None:
+    auth = object()
+    cm = _FakeCM()
+    cm.unifi_auth = auth
+
+    manager = _build_network_managers()["firewall_manager"](cm)
+
+    assert manager._connection is cm
+    assert manager._auth is auth
+
+
+def test_nat_manager_builder_receives_shared_connection() -> None:
+    cm = _FakeCM()
+    manager = _build_network_managers()["nat_manager"](cm)
+    assert manager._connection is cm
+
+
+@pytest.mark.asyncio
+async def test_nat_manager_factory_reuses_manager_and_connection(tmp_path, monkeypatch) -> None:
+    _patch_network_cm(monkeypatch)
+    engine, sm, cipher, cid = await _seed(tmp_path)
+    factory = ManagerFactory(sm, cipher)
+    try:
+        async with sm() as session:
+            first = await factory.get_domain_manager(session, cid, "network", "nat_manager")
+            second = await factory.get_domain_manager(session, cid, "network", "nat_manager")
+            connection = await factory.get_connection_manager(session, cid, "network")
+        assert first is second
+        assert first._connection is connection
+    finally:
+        await factory.invalidate_controller(cid)
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_network_factory_wires_cached_traffic_route_manager_into_firewall_manager(tmp_path, monkeypatch) -> None:
+    _patch_network_cm(monkeypatch)
+    engine, sm, cipher, cid = await _seed(tmp_path)
+    factory = ManagerFactory(sm, cipher)
+    try:
+        async with sm() as session:
+            firewall_manager = await factory.get_domain_manager(session, cid, "network", "firewall_manager")
+            traffic_route_manager = await factory.get_domain_manager(session, cid, "network", "traffic_route_manager")
+            network_manager = await factory.get_domain_manager(session, cid, "network", "network_manager")
+
+        assert firewall_manager._traffic_route_manager is traffic_route_manager
+        assert traffic_route_manager._network_manager is network_manager
+    finally:
+        await factory.invalidate_controller(cid)
+        await engine.dispose()
+
+
+def test_traffic_flow_manager_builder_receives_dpi_catalog_with_connection_auth() -> None:
+    auth = object()
+    cm = _FakeCM()
+    cm.unifi_auth = auth
+
+    manager = _build_network_managers()["traffic_flow_manager"](cm)
+
+    assert manager._connection is cm
+    assert manager._dpi_manager._connection is cm
+    assert manager._dpi_manager._auth is auth
 
 
 @pytest.mark.asyncio
@@ -484,4 +623,269 @@ async def test_invalidate_closes_every_site_connection(tmp_path: Path, monkeypat
 
     assert len(instances) == 2
     assert [cm.close_calls for cm in instances] == [1, 1]
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_invalidate_stops_listening_event_managers(tmp_path: Path, monkeypatch) -> None:
+    """The Network EventManager owns a background websocket task; dropping it
+    from the cache must stop the task, or it keeps reconnecting with the
+    discarded credentials."""
+    _patch_network_cm(monkeypatch)
+    engine, sm, cipher, cid = await _seed(tmp_path)
+    factory = ManagerFactory(sm, cipher)
+    async with sm() as session:
+        mgr = await factory.get_domain_manager(session, cid, "network", "event_manager")
+    stop = AsyncMock()
+    monkeypatch.setattr(mgr, "stop_listening", stop)
+
+    await factory.invalidate_controller(cid)
+
+    stop.assert_awaited_once()
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_probe_heal_stops_listening_event_managers(tmp_path: Path, monkeypatch) -> None:
+    _patch_network_cm(monkeypatch)
+    engine, sm, cipher, cid = await _seed(tmp_path)
+    factory = ManagerFactory(sm, cipher)
+    async with sm() as session:
+        cached = await factory.get_connection_manager(session, cid, "network")
+        mgr = await factory.get_domain_manager(session, cid, "network", "event_manager")
+    cached.reconnect_blocked = True
+    stop = AsyncMock()
+    monkeypatch.setattr(mgr, "stop_listening", stop)
+
+    result = await factory.probe_controller(cid)
+
+    assert result["ok"] is True
+    stop.assert_awaited_once()
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_invalidate_still_closes_the_connection_when_a_listener_fails_to_stop(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _patch_network_cm(monkeypatch)
+    engine, sm, cipher, cid = await _seed(tmp_path)
+    factory = ManagerFactory(sm, cipher)
+    async with sm() as session:
+        cm = await factory.get_connection_manager(session, cid, "network")
+        mgr = await factory.get_domain_manager(session, cid, "network", "event_manager")
+    monkeypatch.setattr(mgr, "stop_listening", AsyncMock(side_effect=RuntimeError("stuck")))
+
+    await factory.invalidate_controller(cid)
+
+    assert cm.close_calls == 1
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_invalidate_finishes_listener_and_connection_cleanup_before_propagating_cancellation() -> None:
+    factory = ManagerFactory(None, None)  # type: ignore[arg-type]
+    controller_id = "controller"
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    second_stopped = asyncio.Event()
+    connection_closed = asyncio.Event()
+
+    class _FirstListener:
+        async def stop_listening(self) -> None:
+            first_started.set()
+            await release_first.wait()
+
+    class _SecondListener:
+        async def stop_listening(self) -> None:
+            second_stopped.set()
+
+    class _Connection:
+        async def close(self) -> None:
+            connection_closed.set()
+
+    factory._domain_cache[(controller_id, "network", "first", "default")] = _FirstListener()
+    factory._domain_cache[(controller_id, "network", "second", "default")] = _SecondListener()
+    factory._connection_cache[(controller_id, "network", "default")] = _Connection()
+
+    invalidation = asyncio.create_task(factory.invalidate_controller(controller_id))
+    await first_started.wait()
+    invalidation.cancel()
+    await asyncio.sleep(0)
+    assert not invalidation.done()
+
+    release_first.set()
+    with pytest.raises(asyncio.CancelledError):
+        await invalidation
+
+    assert second_stopped.is_set()
+    assert connection_closed.is_set()
+
+
+@pytest.mark.asyncio
+async def test_manager_stop_cancellation_is_deferred_until_every_listener_stops() -> None:
+    factory = ManagerFactory(None, None)  # type: ignore[arg-type]
+    second_stopped = asyncio.Event()
+
+    class _CancelledListener:
+        async def stop_listening(self) -> None:
+            raise asyncio.CancelledError
+
+    class _SecondListener:
+        async def stop_listening(self) -> None:
+            second_stopped.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await factory._stop_domain_managers([_CancelledListener(), _SecondListener()])
+
+    assert second_stopped.is_set()
+
+
+@pytest.mark.asyncio
+async def test_invalidate_finishes_every_connection_close_before_propagating_cancellation() -> None:
+    factory = ManagerFactory(None, None)  # type: ignore[arg-type]
+    controller_id = "controller"
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    closed: list[str] = []
+
+    class _Connection:
+        def __init__(self, name: str, gate: asyncio.Event | None = None) -> None:
+            self.name = name
+            self.gate = gate
+
+        async def close(self) -> None:
+            if self.gate is not None:
+                first_started.set()
+                await self.gate.wait()
+            closed.append(self.name)
+
+    factory._connection_cache[(controller_id, "network", "site-a")] = _Connection("first", release_first)
+    factory._connection_cache[(controller_id, "network", "site-b")] = _Connection("second")
+
+    invalidation = asyncio.create_task(factory.invalidate_controller(controller_id))
+    await first_started.wait()
+    invalidation.cancel()
+    await asyncio.sleep(0)
+    assert not invalidation.done()
+
+    release_first.set()
+    with pytest.raises(asyncio.CancelledError):
+        await invalidation
+
+    assert closed == ["first", "second"]
+
+
+@pytest.mark.asyncio
+async def test_probe_heal_closes_removed_connection_when_listener_stop_is_cancelled() -> None:
+    factory = ManagerFactory(None, None)  # type: ignore[arg-type]
+    controller_id = "controller"
+    stop_started = asyncio.Event()
+    release_stop = asyncio.Event()
+    connection_closed = asyncio.Event()
+
+    class _Listener:
+        async def stop_listening(self) -> None:
+            stop_started.set()
+            await release_stop.wait()
+
+    class _Connection:
+        reconnect_blocked = True
+
+        async def close(self) -> None:
+            connection_closed.set()
+
+    factory._domain_cache[(controller_id, "network", "events", "default")] = _Listener()
+    factory._connection_cache[(controller_id, "network", "default")] = _Connection()
+
+    healing = asyncio.create_task(factory._heal_blocked_connections(controller_id, {"network": {"ok": True}}))
+    await stop_started.wait()
+    healing.cancel()
+    release_stop.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await healing
+
+    assert connection_closed.is_set()
+
+
+class _SiblingListener:
+    """Domain manager that owns a subscription, for sibling-eviction tests."""
+
+    def __init__(self, cm):
+        self.stop_listening = AsyncMock()
+        self.unsubscribed = False
+        self._callbacks: list = []
+
+    def add_subscriber(self, callback):
+        self._callbacks.append(callback)
+
+        def _unsub() -> None:
+            self.unsubscribed = True
+            self._callbacks.remove(callback)
+
+        return _unsub
+
+    def emit(self, event: dict) -> None:
+        for callback in list(self._callbacks):
+            callback(event)
+
+
+async def _seed_console(tmp_path: Path, monkeypatch, **factory_kwargs):
+    """A two-product console with a cached connection and listener for each."""
+    _patch_network_cm(monkeypatch)
+    _patch_protect_cm(monkeypatch)
+    engine, sm, cipher, cid = await _seed(tmp_path, products=["network", "protect"])
+    factory = ManagerFactory(sm, cipher, **factory_kwargs)
+    factory._builder_cache["network"] = {"event_manager": _SiblingListener}
+    factory._builder_cache["protect"] = {"event_manager": _SiblingListener}
+    async with sm() as session:
+        net_cm = await factory.get_connection_manager(session, cid, "network")
+        await factory.get_connection_manager(session, cid, "protect")
+        net_mgr = await factory.get_domain_manager(session, cid, "network", "event_manager")
+        protect_mgr = await factory.get_domain_manager(session, cid, "protect", "event_manager")
+    return engine, sm, cid, factory, net_cm, net_mgr, protect_mgr
+
+
+@pytest.mark.asyncio
+async def test_probe_heal_leaves_a_healthy_products_manager_cached(tmp_path: Path, monkeypatch) -> None:
+    """Healing a blocked Network connection must not evict Protect on the same console."""
+    engine, sm, cid, factory, net_cm, net_mgr, protect_mgr = await _seed_console(tmp_path, monkeypatch)
+    net_cm.reconnect_blocked = True
+
+    assert (await factory.probe_controller(cid))["ok"] is True
+
+    net_mgr.stop_listening.assert_awaited_once()
+    protect_mgr.stop_listening.assert_not_awaited()
+    # Still the cached instance: not merely left running, but never rebuilt.
+    async with sm() as session:
+        assert await factory.get_domain_manager(session, cid, "protect", "event_manager") is protect_mgr
+
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_probe_heal_keeps_a_healthy_sibling_stream_delivering(tmp_path: Path, monkeypatch) -> None:
+    """A live Protect stream must survive the healing of a blocked Network connection."""
+    from unifi_api.services.streams import SubscriberPool
+
+    pool = SubscriberPool()
+    engine, _sm, cid, factory, net_cm, net_mgr, protect_mgr = await _seed_console(
+        tmp_path, monkeypatch, on_manager_discard=pool.disconnect_manager
+    )
+
+    sub = await pool.attach(cid, "protect", protect_mgr)
+    protect_mgr.emit({"id": "before"})
+    assert sub.queue.get_nowait() == {"id": "before"}
+
+    net_cm.reconnect_blocked = True
+    assert (await factory.probe_controller(cid))["ok"] is True
+
+    # The healed Network listener is stopped; the untouched Protect one still
+    # carries its subscription and its stream was never terminated.
+    net_mgr.stop_listening.assert_awaited_once()
+    assert protect_mgr.unsubscribed is False
+    protect_mgr.emit({"id": "after"})
+    assert sub.queue.get_nowait() == {"id": "after"}
+
     await engine.dispose()

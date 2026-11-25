@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from unifi_core.exceptions import UniFiNotFoundError
+
 
 class TestFirewallGroups:
     """Tests for firewall group methods in FirewallManager."""
@@ -58,22 +60,6 @@ class TestFirewallGroups:
         assert groups == cached
         mock_connection.request.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_get_firewall_groups_handles_error(self, firewall_manager, mock_connection):
-        """Test get_firewall_groups returns empty list on error."""
-        mock_connection.request.side_effect = Exception("Network error")
-
-        with pytest.raises(Exception):
-            await firewall_manager.get_firewall_groups()
-
-    @pytest.mark.asyncio
-    async def test_get_firewall_groups_not_connected(self, firewall_manager, mock_connection):
-        """Test get_firewall_groups returns empty list when not connected."""
-        mock_connection.ensure_connected.return_value = False
-
-        with pytest.raises(ConnectionError, match="Not connected to controller"):
-            await firewall_manager.get_firewall_groups()
-
     # ---- get_firewall_group_by_id ----
 
     @pytest.mark.asyncio
@@ -88,22 +74,6 @@ class TestFirewallGroups:
 
         assert group is not None
         assert group["name"] == "NAS"
-
-    @pytest.mark.asyncio
-    async def test_get_firewall_group_by_id_not_connected(self, firewall_manager, mock_connection):
-        """Test get_firewall_group_by_id returns None when not connected."""
-        mock_connection.ensure_connected.return_value = False
-
-        with pytest.raises(ConnectionError, match="Not connected to controller"):
-            await firewall_manager.get_firewall_group_by_id("g1")
-
-    @pytest.mark.asyncio
-    async def test_get_firewall_group_by_id_handles_error(self, firewall_manager, mock_connection):
-        """Test get_firewall_group_by_id returns None on error."""
-        mock_connection.request.side_effect = Exception("API error")
-
-        with pytest.raises(Exception):
-            await firewall_manager.get_firewall_group_by_id("g1")
 
     @pytest.mark.asyncio
     async def test_get_firewall_group_by_id_empty_data(self, firewall_manager, mock_connection):
@@ -136,70 +106,68 @@ class TestFirewallGroups:
         mock_connection._invalidate_cache.assert_called()
 
     @pytest.mark.asyncio
-    async def test_create_firewall_group_missing_name(self, firewall_manager, mock_connection):
-        """Test create_firewall_group returns None when name is missing."""
-        result = await firewall_manager.create_firewall_group({"group_type": "address-group", "group_members": []})
+    @pytest.mark.parametrize(
+        "group_data",
+        [{"group_type": "address-group", "group_members": []}, {"name": "Test", "group_members": []}],
+        ids=["missing_name", "missing_type"],
+    )
+    async def test_create_firewall_group_missing_required_field(self, firewall_manager, mock_connection, group_data):
+        """create_firewall_group returns None without calling the controller when name or group_type is missing."""
+        result = await firewall_manager.create_firewall_group(group_data)
 
         assert result is None
         mock_connection.request.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_create_firewall_group_missing_type(self, firewall_manager, mock_connection):
-        """Test create_firewall_group returns None when group_type is missing."""
-        result = await firewall_manager.create_firewall_group({"name": "Test", "group_members": []})
-
-        assert result is None
-        mock_connection.request.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_create_firewall_group_not_connected(self, firewall_manager, mock_connection):
-        """Test create_firewall_group returns None when not connected."""
-        mock_connection.ensure_connected.return_value = False
-
-        with pytest.raises(Exception):
-            await firewall_manager.create_firewall_group(
-                {"name": "Test", "group_type": "address-group", "group_members": []}
-            )
-
-    @pytest.mark.asyncio
-    async def test_create_firewall_group_handles_error(self, firewall_manager, mock_connection):
-        """Test create_firewall_group returns None on error."""
-        mock_connection.request.side_effect = Exception("API error")
-
-        with pytest.raises(Exception):
-            await firewall_manager.create_firewall_group(
-                {"name": "Test", "group_type": "address-group", "group_members": []}
-            )
 
     # ---- update_firewall_group ----
 
     @pytest.mark.asyncio
     async def test_update_firewall_group_success(self, firewall_manager, mock_connection):
-        """Test update_firewall_group with valid data."""
-        mock_connection.request.return_value = {"meta": {"rc": "ok"}, "data": []}
+        """A partial update is merged into the complete stored group before PUT."""
+        current = {
+            "_id": "g1",
+            "name": "Original",
+            "group_type": "address-group",
+            "group_members": ["10.0.0.1"],
+            "site_id": "site1",
+        }
+        mock_connection.request.side_effect = [{"data": [current]}, {}]
 
-        result = await firewall_manager.update_firewall_group(
-            "g1", {"_id": "g1", "name": "Updated", "group_type": "address-group", "group_members": ["10.0.0.1"]}
-        )
+        result = await firewall_manager.update_firewall_group("g1", {"name": "Updated"})
 
         assert result is True
+        put_request = mock_connection.request.call_args_list[1].args[0]
+        assert put_request.data == {**current, "name": "Updated"}
         mock_connection._invalidate_cache.assert_called()
 
     @pytest.mark.asyncio
-    async def test_update_firewall_group_not_connected(self, firewall_manager, mock_connection):
-        """Test update_firewall_group returns False when not connected."""
-        mock_connection.ensure_connected.return_value = False
+    async def test_update_firewall_group_not_found(self, firewall_manager, mock_connection):
+        mock_connection.request.return_value = {"data": []}
 
-        with pytest.raises(ConnectionError, match="Not connected to controller"):
-            await firewall_manager.update_firewall_group("g1", {"name": "Test"})
+        with pytest.raises(UniFiNotFoundError, match="g1"):
+            await firewall_manager.update_firewall_group("g1", {"name": "Updated"})
+
+        assert mock_connection.request.await_count == 1
 
     @pytest.mark.asyncio
-    async def test_update_firewall_group_handles_error(self, firewall_manager, mock_connection):
-        """Test update_firewall_group returns False on error."""
-        mock_connection.request.side_effect = Exception("API error")
+    async def test_update_firewall_group_empty_update_is_noop(self, firewall_manager, mock_connection):
+        mock_connection.request.return_value = {
+            "data": [{"_id": "g1", "name": "Original", "group_type": "address-group", "group_members": []}]
+        }
 
-        with pytest.raises(Exception):
-            await firewall_manager.update_firewall_group("g1", {"name": "Test"})
+        assert await firewall_manager.update_firewall_group("g1", {}) is True
+        assert mock_connection.request.await_count == 1
+        mock_connection._invalidate_cache.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_update_firewall_group_rejects_type_change(self, firewall_manager, mock_connection):
+        mock_connection.request.return_value = {
+            "data": [{"_id": "g1", "name": "Original", "group_type": "address-group", "group_members": []}]
+        }
+
+        with pytest.raises(ValueError, match="cannot be changed"):
+            await firewall_manager.update_firewall_group("g1", {"group_type": "port-group"})
+
+        assert mock_connection.request.await_count == 1
 
     # ---- delete_firewall_group ----
 
@@ -213,21 +181,41 @@ class TestFirewallGroups:
         assert result is True
         mock_connection._invalidate_cache.assert_called()
 
+    # ---- error propagation ----
+
     @pytest.mark.asyncio
-    async def test_delete_firewall_group_not_connected(self, firewall_manager, mock_connection):
-        """Test delete_firewall_group returns False when not connected."""
+    @pytest.mark.parametrize(
+        ("method", "args"),
+        [
+            ("get_firewall_groups", ()),
+            ("get_firewall_group_by_id", ("g1",)),
+            ("create_firewall_group", ({"name": "Test", "group_type": "address-group", "group_members": []},)),
+            ("update_firewall_group", ("g1", {"name": "Test"})),
+            ("delete_firewall_group", ("g1",)),
+        ],
+    )
+    async def test_controller_error_propagates(self, firewall_manager, mock_connection, method, args):
+        mock_connection.request.side_effect = Exception("API error")
+
+        with pytest.raises(Exception, match="API error"):
+            await getattr(firewall_manager, method)(*args)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("method", "args"),
+        [
+            ("get_firewall_groups", ()),
+            ("get_firewall_group_by_id", ("g1",)),
+            ("create_firewall_group", ({"name": "Test", "group_type": "address-group", "group_members": []},)),
+            ("update_firewall_group", ("g1", {"name": "Test"})),
+            ("delete_firewall_group", ("g1",)),
+        ],
+    )
+    async def test_not_connected_raises(self, firewall_manager, mock_connection, method, args):
         mock_connection.ensure_connected.return_value = False
 
         with pytest.raises(ConnectionError, match="Not connected to controller"):
-            await firewall_manager.delete_firewall_group("g1")
-
-    @pytest.mark.asyncio
-    async def test_delete_firewall_group_handles_error(self, firewall_manager, mock_connection):
-        """Test delete_firewall_group returns False on error."""
-        mock_connection.request.side_effect = Exception("API error")
-
-        with pytest.raises(Exception):
-            await firewall_manager.delete_firewall_group("g1")
+            await getattr(firewall_manager, method)(*args)
 
     # ---- API path verification ----
 
@@ -270,12 +258,14 @@ class TestFirewallGroups:
     @pytest.mark.asyncio
     async def test_update_uses_correct_path_and_method(self, firewall_manager, mock_connection):
         """Test update_firewall_group uses PUT to the correct endpoint."""
-        mock_connection.request.return_value = {}
+        mock_connection.request.side_effect = [
+            {"data": [{"_id": "g1", "name": "Original", "group_type": "address-group", "group_members": []}]},
+            {},
+        ]
 
         await firewall_manager.update_firewall_group("g1", {"name": "Updated"})
 
-        call_args = mock_connection.request.call_args
-        api_request = call_args[0][0]
+        api_request = mock_connection.request.call_args_list[1].args[0]
         assert api_request.path == "/rest/firewallgroup/g1"
         assert api_request.method == "put"
 

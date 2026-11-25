@@ -5,24 +5,31 @@ This module provides MCP tools to manage network clients/devices on a Unifi Netw
 """
 
 import logging
-from typing import Annotated, Any, Dict, Optional
+from typing import Annotated, Any, Dict, Literal, Optional
 
 from mcp.types import ToolAnnotations
 from pydantic import Field, ValidationError
 
 from unifi_core.confirmation import toggle_preview, update_preview
+from unifi_core.network.managers.client_manager import (
+    FixedApAuthError,
+    FixedApNotFoundError,
+    FixedApOperationError,
+    FixedApValidationError,
+)
 from unifi_core.network.models._actions import (
     AuthorizeGuestInput,
     BlockClientInput,
     ForceReconnectClientInput,
     ForgetClientInput,
     RenameClientInput,
+    SetClientFixedApInput,
     SetClientIpSettingsInput,
     UnauthorizeGuestInput,
     UnblockClientInput,
 )
 from unifi_core.network.models.clients import blocked_client_from_controller, client_lookup_from_controller
-from unifi_core.network.read_views import shape_client_details, shape_client_list
+from unifi_core.network.read_views import shape_client_details, shape_client_inventory
 
 # Import the global FastMCP server instance, config, and managers
 from unifi_network_mcp.runtime import client_manager, server
@@ -32,8 +39,9 @@ logger = logging.getLogger(__name__)
 
 @server.tool(
     name="unifi_lookup_by_ip",
+    auth="either",
     description="Quick IP-to-client lookup. Returns essential fields (hostname, name, mac, is_online, last_seen) to minimize token usage.",
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def lookup_by_ip(
     ip_address: Annotated[str, Field(description="IPv4 address to look up (e.g., '192.168.1.100')")],
@@ -58,26 +66,49 @@ async def lookup_by_ip(
             "error": f"No client found with IP: {ip_address}",
         }
     except Exception as e:
-        logger.error("Error looking up client by IP %s: %s", ip_address, e, exc_info=True)
+        logger.error("Error looking up client by IP [redacted]: %s", type(e).__name__)
         return {"success": False, "error": f"Failed to look up client by IP {ip_address}: {e}"}
 
 
 @server.tool(
     name="unifi_list_clients",
+    auth="either",
     description=(
         "Returns connected clients with mac, name, hostname, ip, status (online/offline), "
         "connection type (wired/wireless), and for wireless clients: ssid, signal_dbm, "
-        "channel, radio. Filter by filter_type (all/wired/wireless), set "
-        "include_offline=true for historical clients. Use search to filter by "
+        "channel, radio. Clients with a DHCP reservation also carry fixed_ip. "
+        "Filter by filter_type (all/wired/wireless/thread), set "
+        "include_offline=true to add offline/historical clients to the connected ones "
+        "(connected clients keep their live status and wireless fields). Use search to filter by "
         "name/hostname/IP/MAC (case-insensitive). For a single client's full raw "
         "object, use unifi_get_client_details. For IP-to-client lookup, use "
-        "unifi_lookup_by_ip."
+        "unifi_lookup_by_ip. Pass an entry's mac to the client tools as "
+        "mac_address (unifi_get_client_details, unifi_block_client, "
+        "unifi_rename_client, unifi_get_client_sessions, "
+        "unifi_get_client_dpi_traffic, unifi_get_client_wifi_details, "
+        "unifi_recent_events)."
+        " filter_type='thread' lists connected Matter-over-Thread end devices (session credentials; "
+        "Network 11+). They have no MAC and carry thread_client_id, Thread network, channel, signal, "
+        "parent and border router instead, so they cannot be passed to the MAC-based client tools. "
+        "filter_type='all' returns wired and Wi-Fi clients and adds thread_client_count when the "
+        "controller has Thread clients."
+        " API-key inventory uses legacy reads when supported, otherwise limited public inventory. "
+        "Public results include source_api=integration and integration_id; missing legacy fields are unknown. "
+        "These IDs are scoped to the Integration inventory tool family — do not pass them to other resource tools. "
+        "include_offline=true requires session credentials for historical inventory. "
+        "Full details and mutations can require session credentials."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def list_clients(
     filter_type: Annotated[
-        str, Field(description="Filter clients by connection type: 'all' (default), 'wired', or 'wireless'")
+        Literal["all", "wired", "wireless", "thread"],
+        Field(
+            description=(
+                "Filter clients by connection type: 'all' (default, wired + Wi-Fi), 'wired', 'wireless', "
+                "or 'thread' (connected Matter/Thread end devices only)"
+            )
+        ),
     ] = "all",
     include_offline: Annotated[
         bool,
@@ -85,7 +116,12 @@ async def list_clients(
     ] = False,
     search: Annotated[
         Optional[str],
-        Field(description="Filter by name, hostname, IP, or MAC (case-insensitive substring match)"),
+        Field(
+            description=(
+                "Filter by name, hostname, IP, or MAC (case-insensitive substring match). "
+                "For Thread clients: name, model, vendor, id, parent/border-router MAC or IPv6 address."
+            )
+        ),
     ] = None,
     limit: Annotated[int, Field(description="Maximum number of clients to return (default 100)")] = 100,
     fields: Annotated[
@@ -93,8 +129,11 @@ async def list_clients(
         Field(
             description=(
                 "Comma-separated list of fields to return per client (default: all). "
-                "Available: mac, name, hostname, ip, connection_type, status, last_seen, _id. "
+                "Available: mac, name, hostname, ip, connection_type, status, last_seen, _id, fixed_ip. "
                 "Wireless-only: essid, signal_dbm, channel, radio. "
+                "With filter_type='thread': thread_client_id, name, model, vendor, connection_type, status, "
+                "matter_status, first_seen, last_seen, ipv6_addresses, thread_network_name, thread_network_id, "
+                "channel, signal_dbm, parent_mac, parent_name, border_router_mac, border_router_name. "
                 "Example: fields='mac,name,ip' returns only those 3 fields."
             )
         ),
@@ -102,9 +141,9 @@ async def list_clients(
 ) -> Dict[str, Any]:
     """Implementation for listing clients."""
     try:
-        clients = await client_manager.get_clients(include_offline=include_offline)
-        return shape_client_list(
-            clients,
+        inventory = await client_manager.get_client_inventory(filter_type=filter_type, include_offline=include_offline)
+        return shape_client_inventory(
+            inventory,
             site=client_manager._connection.site,
             filter_type=filter_type,
             search=search,
@@ -112,7 +151,7 @@ async def list_clients(
             fields=fields,
         )
     except Exception as e:
-        logger.error("Error listing clients: %s", e, exc_info=True)
+        logger.error("Error listing clients: %s", type(e).__name__)
         return {"success": False, "error": f"Failed to list clients: {e}"}
 
 
@@ -126,7 +165,7 @@ async def list_clients(
         "trim to selected sections via include (basic, network, wireless, traffic, "
         "fingerprint, all). For a summary of all clients, use unifi_list_clients."
     ),
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def get_client_details(
     mac_address: Annotated[
@@ -162,14 +201,19 @@ async def get_client_details(
             summary=summary,
         )
     except Exception as e:
-        logger.error("Error getting client details for %s: %s", mac_address, e, exc_info=True)
+        logger.error("Error getting client details for [redacted]: %s", type(e).__name__)
         return {"success": False, "error": f"Failed to get client details for {mac_address}: {e}"}
 
 
 @server.tool(
     name="unifi_list_blocked_clients",
-    description="Lists clients/devices currently blocked from the network. Each entry includes mac, hostname, name, last_seen, blocked.",
-    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    auth="either",
+    description=(
+        "Lists clients/devices currently blocked from the network. Each entry includes "
+        "mac, hostname, name, last_seen, blocked. Pass an entry's mac to "
+        "unifi_unblock_client as mac_address."
+    ),
+    annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False),
 )
 async def list_blocked_clients() -> Dict[str, Any]:
     """Implementation for listing blocked clients."""
@@ -188,7 +232,7 @@ async def list_blocked_clients() -> Dict[str, Any]:
             "blocked_clients": formatted_clients,
         }
     except Exception as e:
-        logger.error("Error listing blocked clients: %s", e, exc_info=True)
+        logger.error("Error listing blocked clients: %s", type(e).__name__)
         return {"success": False, "error": f"Failed to list blocked clients: {e}"}
 
 
@@ -250,7 +294,7 @@ async def block_client(
             }
         return {"success": False, "error": f"Failed to block client {mac_address}."}
     except Exception as e:
-        logger.error("Error blocking client %s: %s", mac_address, e, exc_info=True)
+        logger.error("Error blocking client [redacted]: %s", type(e).__name__)
         return {"success": False, "error": f"Failed to block client {mac_address}: {e}"}
 
 
@@ -314,7 +358,7 @@ async def unblock_client(
             }
         return {"success": False, "error": f"Failed to unblock client {mac_address}."}
     except Exception as e:
-        logger.error("Error unblocking client %s: %s", mac_address, e, exc_info=True)
+        logger.error("Error unblocking client [redacted]: %s", type(e).__name__)
         return {"success": False, "error": f"Failed to unblock client {mac_address}: {e}"}
 
 
@@ -372,7 +416,7 @@ async def rename_client(
             }
         return {"success": False, "error": f"Failed to rename client {mac_address}."}
     except Exception as e:
-        logger.error("Error renaming client %s: %s", mac_address, e, exc_info=True)
+        logger.error("Error renaming client [redacted]: %s", type(e).__name__)
         return {"success": False, "error": f"Failed to rename client {mac_address}: {e}"}
 
 
@@ -446,13 +490,13 @@ async def force_reconnect_client(
             "error": f"Failed to force reconnect for client {mac_address}.",
         }
     except Exception as e:
-        logger.error("Error forcing reconnect for client %s: %s", mac_address, e, exc_info=True)
+        logger.error("Error forcing reconnect for client [redacted]: %s", type(e).__name__)
         return {"success": False, "error": f"Failed to force reconnect for client {mac_address}: {e}"}
 
 
 @server.tool(
     name="unifi_forget_client",
-    description="Remove/forget a client from the controller's known client history by MAC address. This permanently deletes the client record including its name, notes, fixed IP settings, and historical stats. The client will reappear as a new unknown device if it reconnects.",
+    description="Remove/forget a client from the controller's known client history by MAC address. This permanently deletes the client record including its name, notes, fixed IP settings, and historical stats. The client will reappear as a new unknown device if it reconnects. Only known clients (with a user-table record) can be forgotten; a client that appears only in historical statistics returns an error and nothing is removed.",
     permission_category="clients",
     permission_action="update",
     annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False),
@@ -513,7 +557,7 @@ async def forget_client(
             }
         return {"success": False, "error": f"Failed to forget client {mac_address}."}
     except Exception as e:
-        logger.error("Error forgetting client %s: %s", mac_address, e, exc_info=True)
+        logger.error("Error forgetting client [redacted]: %s", type(e).__name__)
         return {"success": False, "error": f"Failed to forget client {mac_address}: {e}"}
 
 
@@ -608,7 +652,7 @@ async def authorize_guest(
             }
         return {"success": False, "error": f"Failed to authorize guest {mac_address}."}
     except Exception as e:
-        logger.error("Error authorizing guest %s: %s", mac_address, e, exc_info=True)
+        logger.error("Error authorizing guest [redacted]: %s", type(e).__name__)
         return {"success": False, "error": f"Failed to authorize guest {mac_address}: {e}"}
 
 
@@ -679,7 +723,7 @@ async def unauthorize_guest(
             "error": f"Failed to unauthorize guest {mac_address}.",
         }
     except Exception as e:
-        logger.error("Error unauthorizing guest %s: %s", mac_address, e, exc_info=True)
+        logger.error("Error unauthorizing guest [redacted]: %s", type(e).__name__)
         return {"success": False, "error": f"Failed to unauthorize guest {mac_address}: {e}"}
 
 
@@ -689,10 +733,15 @@ async def unauthorize_guest(
     description="""Set fixed IP address and/or local DNS record for a client device.
 
 Allows configuring:
-- Fixed IP: Assign a static IP address to a client (DHCP reservation)
+- Fixed IP: Assign a static IP address to a client (DHCP reservation). The reservation is saved on the
+  network whose subnet holds the address, or on network_id when given; an address in no configured
+  network, or in several, is refused. The preview shows that network and warns when it differs from
+  the network the client last connected to, where the reservation would not apply.
 - Local DNS: Create a local DNS hostname for the client (UniFi Network 7.2+)
 
-Either setting can be enabled/disabled independently.""",
+Either setting can be enabled/disabled independently. Releasing a fixed IP while the client's local DNS
+record stays on is refused by the controller; turn the record off in the same call
+(local_dns_record_enabled=false).""",
     permission_category="clients",
     permission_action="update",
 )
@@ -719,6 +768,13 @@ async def set_client_ip_settings(
         Optional[str],
         Field(
             description="Local DNS hostname for this client (e.g., 'mydevice.local'). Only used when local_dns_record_enabled is true"
+        ),
+    ] = None,
+    network_id: Annotated[
+        Optional[str],
+        Field(
+            description="ID of the network the fixed IP belongs to (from unifi_list_networks). Omit to use the "
+            "configured network whose subnet holds fixed_ip"
         ),
     ] = None,
     confirm: Annotated[
@@ -765,6 +821,8 @@ async def set_client_ip_settings(
                 "fixed_ip": client.get("fixed_ip"),
                 "local_dns_record_enabled": client.get("local_dns_record_enabled", False),
                 "local_dns_record": client.get("local_dns_record"),
+                # On a record with a reservation, network_id is the reservation's network.
+                "network_id": client.get("network_id") if client.get("use_fixedip") else None,
             }
 
             # Build updates dict with only provided values
@@ -778,12 +836,52 @@ async def set_client_ip_settings(
             if local_dns_record is not None:
                 updates["local_dns_record"] = local_dns_record
 
+            warnings = []
+            reserving = bool(fixed_ip) and use_fixedip is not False
+            if reserving:
+                try:
+                    network = await client_manager.resolve_fixed_ip_network(fixed_ip, network_id)
+                except ValueError as e:
+                    return {"success": False, "error": f"Failed to set IP settings for client {mac_address}: {e}"}
+                updates["network_id"] = network["network_id"]
+                updates["network"] = {"name": network["name"], "subnet": network["subnet"]}
+                # An offline user record's network_id is its saved reservation's network, not where
+                # the client connects: prefer the last-connection fields, and use network_id only
+                # from a record without a reservation.
+                if client.get("last_connection_network_id"):
+                    client_network = client["last_connection_network_id"]
+                    current_name = client.get("last_connection_network_name") or client.get("network")
+                elif not client.get("use_fixedip"):
+                    client_network = client.get("network_id")
+                    current_name = client.get("network")
+                else:
+                    client_network = current_name = None
+                if client_network and client_network != network["network_id"]:
+                    current_name = current_name or "another network"
+                    warnings.append(
+                        f"The fixed IP is in network '{network['name']}', but the client last connected to "
+                        f"'{current_name}'. The reservation applies only while the client is on '{network['name']}'."
+                    )
+            releasing = use_fixedip is False
+            dns_after = (
+                local_dns_record_enabled
+                if local_dns_record_enabled is not None
+                # Like core, any hostname (even an empty one) turns the record on.
+                else (True if local_dns_record is not None else current_state["local_dns_record_enabled"])
+            )
+            if releasing and dns_after:
+                warnings.append(
+                    "Releasing the fixed IP would leave a local DNS record enabled, which the controller refuses; "
+                    "this change will be refused unless local_dns_record_enabled=false is set in the same call."
+                )
+
             return update_preview(
                 resource_type="client",
                 resource_id=mac_address,
                 resource_name=client_name,
                 current_state=current_state,
                 updates=updates,
+                warnings=warnings or None,
             )
 
         success = await client_manager.set_client_ip_settings(
@@ -792,6 +890,7 @@ async def set_client_ip_settings(
             fixed_ip=fixed_ip,
             local_dns_record_enabled=local_dns_record_enabled,
             local_dns_record=local_dns_record,
+            network_id=network_id,
         )
         if success:
             return {
@@ -813,5 +912,74 @@ async def set_client_ip_settings(
             "error": f"Failed to update IP settings for client {mac_address}.",
         }
     except Exception as e:
-        logger.error("Error setting IP settings for %s: %s", mac_address, e, exc_info=True)
+        logger.error("Error setting IP settings for [redacted]: %s", type(e).__name__)
         return {"success": False, "error": f"Failed to set IP settings for client {mac_address}: {e}"}
+
+
+@server.tool(
+    name="unifi_set_client_fixed_ap",
+    auth="local_only",
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+    description=(
+        "Enable or disable a wireless client's fixed access-point association. "
+        "Enabling requires the MAC address of an adopted access point. "
+        "Disabling preserves the controller's inactive AP MAC. "
+        "This legacy write requires Network session authentication."
+    ),
+    permission_category="clients",
+    permission_action="update",
+)
+async def set_client_fixed_ap(
+    mac_address: Annotated[str, Field(description="MAC address of the wireless client")],
+    fixed_ap_enabled: Annotated[bool, Field(description="Whether to enable fixed access-point association")],
+    fixed_ap_mac: Annotated[
+        Optional[str],
+        Field(description="MAC address of the adopted access point; required when enabling, ignored when disabling"),
+    ] = None,
+    confirm: Annotated[bool, Field(description="When true, apply the change; otherwise return a preview")] = False,
+) -> Dict[str, Any]:
+    """Set a wireless client's fixed access-point association."""
+    try:
+        validated = SetClientFixedApInput(
+            mac_address=mac_address,
+            fixed_ap_enabled=fixed_ap_enabled,
+            fixed_ap_mac=fixed_ap_mac,
+        )
+    except ValidationError as exc:
+        return {"success": False, "error": f"Invalid fixed AP settings: {exc.errors()[0]['msg']}"}
+
+    mac_address = validated.mac_address
+    fixed_ap_enabled = validated.fixed_ap_enabled
+    fixed_ap_mac = validated.fixed_ap_mac
+    try:
+        client_obj = await client_manager.get_client_details(mac_address)
+        client = client_obj.raw if hasattr(client_obj, "raw") else client_obj
+        if not isinstance(client, dict):
+            return {"success": False, "error": "Failed to retrieve client fixed AP settings"}
+        if not confirm:
+            updates = {"fixed_ap_enabled": fixed_ap_enabled}
+            if fixed_ap_enabled:
+                updates["fixed_ap_mac"] = fixed_ap_mac
+            return update_preview(
+                resource_type="client",
+                resource_id=mac_address,
+                resource_name=client.get("name") or client.get("hostname"),
+                current_state={
+                    "fixed_ap_enabled": client.get("fixed_ap_enabled", False),
+                    "fixed_ap_mac": client.get("fixed_ap_mac"),
+                },
+                updates=updates,
+            )
+        persisted = await client_manager.set_client_fixed_ap(
+            client_mac=mac_address,
+            fixed_ap_enabled=fixed_ap_enabled,
+            fixed_ap_mac=fixed_ap_mac,
+        )
+        if persisted:
+            return {"success": True, "message": "Client fixed AP settings updated.", "settings": persisted}
+        return {"success": False, "error": "Failed to update client fixed AP settings"}
+    except (FixedApAuthError, FixedApNotFoundError, FixedApOperationError, FixedApValidationError) as exc:
+        return {"success": False, "error": str(exc)}
+    except Exception as exc:
+        logger.error("Failed to set client fixed AP: %s", type(exc).__name__)
+        return {"success": False, "error": "Failed to set client fixed AP settings"}

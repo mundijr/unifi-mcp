@@ -5,29 +5,81 @@ description = "Unifi Network MCP Server"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-    "unifi-mcp-shared>=0.6.7,<0.7",
-    # Network managers in unifi-core import aiounifi; pull it in via the
-    # [network] extra rather than declaring aiounifi here directly so
-    # there's one source of truth.
-    # WAN delegation validation requires Core 0.4.30 so controller value
-    # "pd" remains valid through Network tool updates.
-    "unifi-core[network]>=0.4.30,<0.5",
-    "mcp[cli]>=1.28.1,<2",
+    # Optional meta-tool registration and awaited eager filtering require Shared 0.6.27.
+    # The settings-file startup report and setup mode require Shared 0.6.28.
+    # Listing incident evidence directly in lazy mode requires Shared 0.6.31.
+    # The fail-closed import-time tool decorator requires Shared 0.6.34.
+    # Keeping an unknown write outcome (mutation_applied: null) in structured responses requires Shared 0.6.35.
+    # Reading tool modules as UTF-8 regardless of the system locale requires Shared 0.6.41.
+    # Taking credentials only from the level the host came from requires Shared 0.6.44.
+    # Naming ignored shared credentials in the login error requires Shared 0.6.45.
+    # Auto-confirming a write in bypass mode when the caller omits confirm requires Shared 0.6.48.
+    # Reporting a write cut off at its hold budget requires Shared 0.6.49.
+    "unifi-mcp-shared>=0.6.50,<0.7",
+    # Network managers in unifi-core import aiounifi; the [network] extra
+    # declares the compatibility floor for library consumers. This deployable
+    # app also pins the auth client exactly so one MCP release always resolves
+    # to one tested login stack for uvx/pip users (which do not consume uv.lock).
+    # WAN delegation validation requires Core 0.4.30. Firewall-zone CRUD
+    # requires the dual-API bridge added in Core 0.4.32. WLAN schedule-window
+    # validation requires Core 0.4.34. Traffic-flow DPI name enrichment
+    # requires Core 0.4.36. Exact event-key filtering and discovery require
+    # Core 0.4.37; explicit zero event limits require Core 0.4.39. UTC device
+    # timestamps and expanded site settings require Core 0.4.43.
+    # Firewall index rejection and uncapped client lookup require Core 0.4.44.
+    # Shared firewall create-port validation requires Core 0.4.45.
+    # Firewall selector validation and update preparation require Core 0.4.48.
+    # Owned event listeners and controller-session cleanup require Core 0.4.49.
+    # Controller credential redaction requires Core 0.4.51.
+    # Key-backed inventory and authentication status require Core 0.4.53.
+    # WAN DNS, firewall-group contracts, and session event recovery require Core 0.4.55.
+    # Deferred-init event listener startup requires Core 0.4.67.
+    # Serving MCP before the controller connects (shared bounded connection
+    # attempt and not_connected_message) requires Core 0.4.70.
+    # Bounded incident evidence collection and its client view require Core 0.4.71.
+    # AUDIT system-log events and the VPN health fields require Core 0.4.72.
+    # Reading bare critical system-log rows as alarms requires Core 0.4.74.
+    # Reporting an unverified gateway settings write requires Core 0.4.75.
+    # Windowed stats and 10.x DPI/IPS (unifi_core.network.time_window) require Core 0.4.76.
+    # Reporting IPS fallback failures instead of an empty threat log requires Core 0.4.77.
+    # INTERNET routes with several clients or a VPN client target, and a bounded
+    # connection cache, require Core 0.4.88.
+    # Live state in offline-inclusive client lists, last_ip lookups and radio tx power summaries require Core 0.4.91.
+    # Stats lookups by _id, client sessions, Teleport settings, V2 active routes,
+    # zone membership, address-free controller errors, local-midnight stats
+    # buckets, complete network health and keyless DPI catalog errors require Core 0.4.93.
+    # Static LAN IPv6 subnets, AP antenna selection and outdoor mode require Core 0.4.94.
+    # Device IP settings require Core 0.4.96.
+    # Keeping Literal choices (enum/const) in inferred tool input schemas requires Core 0.4.99.
+    # Reading and setting the V2 firewall policy order requires Core 0.4.100.
+    # Reading one firewall policy per update requires Core 0.4.101.
+    # Naming ignored shared credentials in the login error requires Core 0.4.102.
+    # The shared operation gate it runs on requires Core 0.4.103.
+    # Reporting a write cut off at its hold budget requires Core 0.4.107.
+    "unifi-core[network]>=0.4.107,<0.5",
+    "aiounifi==95",
+    "mcp[cli]>=2.2.0,<3",
     # Published wheels do not consume uv.lock; keep MCP transitive security
     # floors explicit so upgrades cannot retain vulnerable installed versions.
-    "cryptography>=50.0.0",
+    "cryptography>=50.0.1",
     "pydantic-settings>=2.14.2",
-    "PyJWT>=2.13.0",
+    "PyJWT>=2.15.0",
     "python-multipart>=0.0.31",
-    "starlette>=1.3.1",
+    "anyio>=4.14.2",
+    "starlette>=1.7.0",
     "click>=8.3.3",
-    "aiohttp>=3.14.3",
+    "multidict>=6.9.1",
+    "aiohttp==3.14.5",
     "pyyaml>=6.0",
     "python-dotenv>=1.2.2",
     "omegaconf>=2.3.0",
     "jsonschema>=4.17.0",
     "typing-extensions>=4.16.0",
 ]
+
+[project.optional-dependencies]
+# OTLP trace export, enabled by OTEL_EXPORTER_OTLP_ENDPOINT; the container image installs it.
+otel = ["unifi-mcp-shared[otel]"]
 
 [tool.uv.sources]
 unifi-mcp-shared = { workspace = true }
@@ -68,7 +120,7 @@ dev = [
     "pytest-xdist>=3.6.0",
     "aioresponses>=0.7.9",
     "pytest-cov>=4.0.0",
-    "ruff>=0.16.1",
+    "ruff>=0.16.6",
 ]
 
 [tool.rye]
@@ -78,7 +130,7 @@ dev-dependencies = [
     "pytest-asyncio>=0.21.0",
     "aioresponses>=0.7.9",
     "pytest-cov>=4.0.0",
-    "ruff>=0.16.1",
+    "ruff>=0.16.6",
 ]
 
 [project.scripts]

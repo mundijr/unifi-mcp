@@ -33,17 +33,17 @@ class TestBuildToolModuleMap:
             "unifi_list_devices": "my_app.tools.devices",
         }
 
-    def test_returns_empty_when_no_manifest(self):
-        """Returns empty dict when package not found and no manifest."""
-        result = build_tool_module_map("nonexistent.package.tools")
-        assert result == {}
-
-    def test_returns_empty_when_manifest_missing(self, tmp_path):
-        """Returns empty dict when manifest path does not exist."""
-        result = build_tool_module_map(
-            "nonexistent.package.tools",
-            manifest_path=str(tmp_path / "missing.json"),
-        )
+    @pytest.mark.parametrize("kind", ["none", "missing", "invalid_json"])
+    def test_returns_empty_when_manifest_unavailable_or_invalid(self, tmp_path, kind):
+        """Returns empty dict when package not found and manifest is omitted, missing, or invalid."""
+        if kind == "none":
+            result = build_tool_module_map("nonexistent.package.tools")
+        elif kind == "missing":
+            result = build_tool_module_map("nonexistent.package.tools", manifest_path=str(tmp_path / "missing.json"))
+        else:
+            manifest_path = tmp_path / "bad_manifest.json"
+            manifest_path.write_text("not valid json {{{")
+            result = build_tool_module_map("nonexistent.package.tools", manifest_path=str(manifest_path))
         assert result == {}
 
     def test_scans_tool_files(self, tmp_path):
@@ -92,22 +92,36 @@ async def list_devices():
         finally:
             del sys.modules["fake_tools"]
 
-    def test_manifest_with_invalid_json(self, tmp_path):
-        """Returns empty dict when manifest contains invalid JSON."""
-        manifest_path = tmp_path / "bad_manifest.json"
-        manifest_path.write_text("not valid json {{{")
+    def test_scans_tool_files_with_utf8_content(self, tmp_path):
+        """Scans .py files containing non-ASCII UTF-8 characters."""
+        import sys
 
-        result = build_tool_module_map("nonexistent.package.tools", manifest_path=str(manifest_path))
-        assert result == {}
+        tools_dir = tmp_path / "utf8_tools"
+        tools_dir.mkdir()
+        (tools_dir / "__init__.py").write_text("", encoding="utf-8")
+        (tools_dir / "clients.py").write_text(
+            "# Tool module containing UTF-8 characters: \u0081 \u4e00\n"
+            '@server.tool(name="unifi_list_clients")\n'
+            "async def list_clients():\n"
+            '    """List clients."""\n'
+            "    pass\n",
+            encoding="utf-8",
+        )
+
+        fake_pkg = MagicMock()
+        fake_pkg.__path__ = [str(tools_dir)]
+        sys.modules["utf8_tools"] = fake_pkg
+
+        try:
+            result = build_tool_module_map("utf8_tools")
+            assert "unifi_list_clients" in result
+            assert result["unifi_list_clients"] == "utf8_tools.clients"
+        finally:
+            del sys.modules["utf8_tools"]
 
 
 class TestLazyToolLoader:
     """Tests for the LazyToolLoader class."""
-
-    def test_is_loaded_returns_false_initially(self):
-        server = MagicMock()
-        loader = LazyToolLoader(server, MagicMock(), {"unifi_test": "my.tools.test"})
-        assert loader.is_loaded("unifi_test") is False
 
     @pytest.mark.asyncio
     async def test_load_tool_unknown(self):
@@ -119,8 +133,10 @@ class TestLazyToolLoader:
     @pytest.mark.asyncio
     async def test_load_tool_marks_as_loaded(self):
         server = MagicMock()
+        assert LazyToolLoader(server, MagicMock(), {"unifi_test": "my.tools.test"}).is_loaded("unifi_test") is False
         tool_map = {"unifi_test": "json"}  # json is always importable
         loader = LazyToolLoader(server, MagicMock(), tool_map)
+        assert loader.is_loaded("unifi_test") is False
         result = await loader.load_tool("unifi_test")
         assert result is True
         assert loader.is_loaded("unifi_test") is True

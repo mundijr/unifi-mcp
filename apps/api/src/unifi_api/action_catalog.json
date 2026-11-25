@@ -8,6 +8,7 @@
       "category": "credential",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "credential_manager",
       "manager_method": "apply_create_credential",
       "input_schema": {
@@ -35,6 +36,7 @@
       "category": "visitor",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "api_key_only",
       "manager_attr": "visitor_manager",
       "manager_method": "apply_create_visitor",
       "input_schema": {
@@ -101,6 +103,7 @@
       "category": "visitor",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "api_key_only",
       "manager_attr": "visitor_manager",
       "manager_method": "apply_delete_visitor",
       "input_schema": {
@@ -123,6 +126,7 @@
       "category": "event",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "event_manager",
       "manager_method": "get_activity_summary",
       "input_schema": {
@@ -146,6 +150,7 @@
       "category": "credential",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "credential_manager",
       "manager_method": "get_credential",
       "input_schema": {
@@ -168,12 +173,13 @@
       "category": "device",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "device_manager",
       "manager_method": "get_device",
       "input_schema": {
         "properties": {
           "device_id": {
-            "description": "Device UUID (from access_list_devices)",
+            "description": "Device identifier returned as 'id' by access_list_devices. This is a MAC address on the Integration API path and an Access topology unique ID on the local proxy path.",
             "type": "string"
           }
         },
@@ -190,12 +196,13 @@
       "category": "device",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "device_manager",
       "manager_method": "get_device_configs",
       "input_schema": {
         "properties": {
           "device_id": {
-            "description": "Device UUID (from access_list_devices)",
+            "description": "Device identifier returned as 'id' by access_list_devices. This is a MAC address on the Integration API path and an Access topology unique ID on the local proxy path.",
             "type": "string"
           }
         },
@@ -212,6 +219,7 @@
       "category": "door",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "door_manager",
       "manager_method": "get_door",
       "input_schema": {
@@ -234,6 +242,7 @@
       "category": "door",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "door_manager",
       "manager_method": "get_door_status",
       "input_schema": {
@@ -256,6 +265,7 @@
       "category": "event",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "event_manager",
       "manager_method": "get_event",
       "input_schema": {
@@ -278,6 +288,7 @@
       "category": "system",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "system_manager",
       "manager_method": "get_health",
       "input_schema": {
@@ -292,6 +303,7 @@
       "category": "policy",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "policy_manager",
       "manager_method": "get_policy",
       "input_schema": {
@@ -314,6 +326,7 @@
       "category": "system",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "system_manager",
       "manager_method": "get_system_info",
       "input_schema": {
@@ -328,6 +341,7 @@
       "category": "visitor",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "api_key_only",
       "manager_attr": "visitor_manager",
       "manager_method": "get_visitor",
       "input_schema": {
@@ -350,6 +364,7 @@
       "category": "credential",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "credential_manager",
       "manager_method": "list_credentials",
       "input_schema": {
@@ -364,6 +379,7 @@
       "category": "device",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "device_manager",
       "manager_method": "list_devices",
       "input_schema": {
@@ -383,6 +399,7 @@
       "category": "door",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "door_manager",
       "manager_method": "list_door_groups",
       "input_schema": {
@@ -397,6 +414,7 @@
       "category": "door",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "door_manager",
       "manager_method": "list_doors",
       "input_schema": {
@@ -416,6 +434,7 @@
       "category": "event",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "event_manager",
       "manager_method": "list_events",
       "input_schema": {
@@ -429,7 +448,9 @@
             "type": "string"
           },
           "limit": {
-            "description": "Maximum number of events to return (default 30).",
+            "description": "Maximum number of events to return (0-5000, default 30).",
+            "maximum": 5000,
+            "minimum": 0,
             "type": "integer"
           },
           "start": {
@@ -437,7 +458,7 @@
             "type": "string"
           },
           "topic": {
-            "description": "Event topic to query: 'admin' (user/account changes) or 'admin_activity' (admin actions). Default: admin.",
+            "description": "Event topic, mirroring the Access UI's syslog Category filter: 'unlocks' (door grants and open/close), 'access_denial' (refused attempts), 'ring' (doorbell), 'updates', 'critical', 'admin' (user/account changes), 'admin_activity' (admin actions). No other value is accepted. Default: admin.",
             "type": "string"
           },
           "user_id": {
@@ -455,6 +476,7 @@
       "category": "policy",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "policy_manager",
       "manager_method": "list_policies",
       "input_schema": {
@@ -469,6 +491,7 @@
       "category": "schedule",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "policy_manager",
       "manager_method": "list_schedules",
       "input_schema": {
@@ -483,6 +506,7 @@
       "category": "system",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "system_manager",
       "manager_method": "list_users",
       "input_schema": {
@@ -506,6 +530,7 @@
       "category": "visitor",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "api_key_only",
       "manager_attr": "visitor_manager",
       "manager_method": "list_visitors",
       "input_schema": {
@@ -520,6 +545,7 @@
       "category": "door",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "either",
       "manager_attr": "door_manager",
       "manager_method": "apply_lock_door",
       "input_schema": {
@@ -542,12 +568,13 @@
       "category": "device",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "device_manager",
       "manager_method": "apply_reboot_device",
       "input_schema": {
         "properties": {
           "device_id": {
-            "description": "Device UUID (from access_list_devices)",
+            "description": "Device identifier returned as 'id' by access_list_devices. This is a MAC address on the Integration API path and an Access topology unique ID on the local proxy path.",
             "type": "string"
           }
         },
@@ -564,6 +591,7 @@
       "category": "event",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "event_manager",
       "manager_method": "get_recent_from_buffer",
       "input_schema": {
@@ -573,7 +601,7 @@
             "type": "string"
           },
           "event_type": {
-            "description": "Filter by event type: door_open, door_close, access_granted, access_denied, door_alarm.",
+            "description": "Filter by event type, matched exactly against the controller's own dotted event names as delivered over the websocket - e.g. 'access.door.unlock', 'access.dps.status.update', 'access.logs.add', 'access.hw.door_bell', 'access.data.device.remote_unlock'. Omit to return every buffered event.",
             "type": "string"
           },
           "limit": {
@@ -591,6 +619,7 @@
       "category": "credential",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "credential_manager",
       "manager_method": "apply_revoke_credential",
       "input_schema": {
@@ -613,6 +642,7 @@
       "category": "door",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "either",
       "manager_attr": "door_manager",
       "manager_method": "apply_unlock_door",
       "input_schema": {
@@ -639,12 +669,13 @@
       "category": "device",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "device_manager",
       "manager_method": "apply_update_device_config",
       "input_schema": {
         "properties": {
           "device_id": {
-            "description": "Device UUID (from access_list_devices)",
+            "description": "Device identifier returned as 'id' by access_list_devices. This is a MAC address on the Integration API path and an Access topology unique ID on the local proxy path.",
             "type": "string"
           },
           "is_camera": {
@@ -670,6 +701,7 @@
       "category": "policy",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "policy_manager",
       "manager_method": "apply_update_policy",
       "input_schema": {
@@ -692,11 +724,248 @@
       }
     },
     {
+      "name": "innerspace_get_plan_asset",
+      "product": "innerspace",
+      "category": "floor_plans",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "local_only",
+      "manager_attr": "floor_plan_manager",
+      "manager_method": "get_plan_asset",
+      "input_schema": {
+        "properties": {
+          "plan_id": {
+            "description": "InnerSpace floor plan id, from innerspace_list_floor_plans. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "innerspace_get_project",
+      "product": "innerspace",
+      "category": "project",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "local_only",
+      "manager_attr": "project_manager",
+      "manager_method": "get_project",
+      "input_schema": {
+        "properties": {
+          "include_shapes": {
+            "description": "When true, also returns every shape of the project with converted geometry (large).",
+            "type": "boolean"
+          },
+          "unit": {
+            "description": "Length unit of the result: 'metric' (metres) or 'imperial' (feet). Omit to use the project's own unit.",
+            "enum": [
+              "metric",
+              "imperial"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "innerspace_get_status",
+      "product": "innerspace",
+      "category": "status",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "local_only",
+      "manager_attr": "system_manager",
+      "manager_method": "get_status",
+      "input_schema": {
+        "properties": {},
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "innerspace_list_access_points",
+      "product": "innerspace",
+      "category": "devices",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "local_only",
+      "manager_attr": "inventory_manager",
+      "manager_method": "list_access_points",
+      "input_schema": {
+        "properties": {
+          "site_id": {
+            "description": "InnerSpace site id to filter by. Omit for every site. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+            "type": "string"
+          },
+          "unit": {
+            "description": "Length unit of the result: 'metric' (metres) or 'imperial' (feet). Omit to use the project's own unit.",
+            "enum": [
+              "metric",
+              "imperial"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "innerspace_list_floor_plans",
+      "product": "innerspace",
+      "category": "floor_plans",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "local_only",
+      "manager_attr": "floor_plan_manager",
+      "manager_method": "list_floor_plans",
+      "input_schema": {
+        "properties": {
+          "site_id": {
+            "description": "InnerSpace site id to filter by. Omit for every site. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "innerspace_list_inventory",
+      "product": "innerspace",
+      "category": "devices",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "local_only",
+      "manager_attr": "inventory_manager",
+      "manager_method": "list_inventory",
+      "input_schema": {
+        "properties": {
+          "site_id": {
+            "description": "InnerSpace site id to filter by. Omit for every site. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "innerspace_list_placed_devices",
+      "product": "innerspace",
+      "category": "devices",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "local_only",
+      "manager_attr": "project_manager",
+      "manager_method": "list_placed_devices",
+      "input_schema": {
+        "properties": {
+          "limit": {
+            "description": "Maximum entries to return, 1 to 2000. The result reports the total and whether it was cut.",
+            "maximum": 2000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "plan_id": {
+            "description": "InnerSpace floor plan id, from innerspace_list_floor_plans. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+            "type": "string"
+          },
+          "unit": {
+            "description": "Length unit of the result: 'metric' (metres) or 'imperial' (feet). Omit to use the project's own unit.",
+            "enum": [
+              "metric",
+              "imperial"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "innerspace_list_switches",
+      "product": "innerspace",
+      "category": "devices",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "local_only",
+      "manager_attr": "inventory_manager",
+      "manager_method": "list_switches",
+      "input_schema": {
+        "properties": {
+          "site_id": {
+            "description": "InnerSpace site id to filter by. Omit for every site. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+            "type": "string"
+          },
+          "unit": {
+            "description": "Length unit of the result: 'metric' (metres) or 'imperial' (feet). Omit to use the project's own unit.",
+            "enum": [
+              "metric",
+              "imperial"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "innerspace_list_walls",
+      "product": "innerspace",
+      "category": "project",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "local_only",
+      "manager_attr": "project_manager",
+      "manager_method": "list_walls",
+      "input_schema": {
+        "properties": {
+          "limit": {
+            "description": "Maximum entries to return, 1 to 2000. The result reports the total and whether it was cut.",
+            "maximum": 2000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "plan_id": {
+            "description": "InnerSpace floor plan id, from innerspace_list_floor_plans. These IDs are scoped to the InnerSpace tool family \u2014 do not pass them to other products' tools.",
+            "type": "string"
+          },
+          "unit": {
+            "description": "Length unit of the result: 'metric' (metres) or 'imperial' (feet). Omit to use the project's own unit.",
+            "enum": [
+              "metric",
+              "imperial"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "protect_acknowledge_event",
       "product": "protect",
       "category": "event",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "event_manager",
       "manager_method": "apply_acknowledge_event",
       "input_schema": {
@@ -719,12 +988,13 @@
       "category": "alarm",
       "permission_action": "update",
       "read_only_hint": false,
-      "manager_attr": "alarm_manager",
+      "auth_method": "local_only",
+      "manager_attr": "alarm_facade",
       "manager_method": "arm",
       "input_schema": {
         "properties": {
           "profile_id": {
-            "description": "Arm profile UUID from protect_alarm_list_profiles. Omit to use the currently selected profile.",
+            "description": "Arm profile id from protect_alarm_list_profiles (Global-mode consoles also accept the profile name; legacy consoles need the id). Required when the console has several profiles; omit for the only profile (legacy consoles: the currently selected profile). Must not be blank.",
             "type": "string"
           }
         },
@@ -738,6 +1008,7 @@
       "category": "alarm",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "alarm_facade",
       "manager_method": "create_rule",
       "input_schema": {
@@ -760,6 +1031,7 @@
       "category": "alarm",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "alarm_facade",
       "manager_method": "delete_rule",
       "input_schema": {
@@ -782,10 +1054,63 @@
       "category": "alarm",
       "permission_action": "update",
       "read_only_hint": false,
-      "manager_attr": "alarm_manager",
+      "auth_method": "local_only",
+      "manager_attr": "alarm_facade",
       "manager_method": "disarm",
       "input_schema": {
-        "properties": {},
+        "properties": {
+          "profile_id": {
+            "description": "Arm profile id to disarm (Global-mode consoles also accept the profile name). Omit to disarm every active profile; must not be blank. Legacy consoles disarm system-wide and ignore this.",
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "protect_alarm_fire_webhook",
+      "product": "protect",
+      "category": "alarm",
+      "permission_action": "update",
+      "read_only_hint": false,
+      "auth_method": "both",
+      "manager_attr": "alarm_facade",
+      "manager_method": "fire_webhook",
+      "input_schema": {
+        "properties": {
+          "trigger_id": {
+            "description": "The alarm rule's own webhook id: the data.webhook value set on its Webhook trigger. This is not a trigger_id from protect_alarm_get_catalog such as protect:webhook.webhook.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "trigger_id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "protect_alarm_get_catalog",
+      "product": "protect",
+      "category": "alarm",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "local_only",
+      "manager_attr": "alarm_facade",
+      "manager_method": "list_catalog",
+      "input_schema": {
+        "properties": {
+          "include_schemas": {
+            "description": "Include each entry's options_schema and the scope schema (large). Default false.",
+            "type": "boolean"
+          },
+          "search": {
+            "description": "Keep only triggers/actions whose id, title or category contains this (case-insensitive).",
+            "type": "string"
+          }
+        },
         "type": "object",
         "additionalProperties": false
       }
@@ -796,6 +1121,7 @@
       "category": "alarm",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "alarm_facade",
       "manager_method": "get_rule",
       "input_schema": {
@@ -818,7 +1144,8 @@
       "category": "alarm",
       "permission_action": "read",
       "read_only_hint": true,
-      "manager_attr": "alarm_manager",
+      "auth_method": "local_only",
+      "manager_attr": "alarm_facade",
       "manager_method": "get_arm_state",
       "input_schema": {
         "properties": {},
@@ -832,8 +1159,9 @@
       "category": "alarm",
       "permission_action": "read",
       "read_only_hint": true,
-      "manager_attr": "alarm_manager",
-      "manager_method": "list_arm_profiles",
+      "auth_method": "local_only",
+      "manager_attr": "alarm_facade",
+      "manager_method": "list_profiles",
       "input_schema": {
         "properties": {},
         "type": "object",
@@ -846,6 +1174,7 @@
       "category": "alarm",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "alarm_facade",
       "manager_method": "list_rules",
       "input_schema": {
@@ -860,6 +1189,7 @@
       "category": "alarm",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "alarm_facade",
       "manager_method": "update_rule",
       "input_schema": {
@@ -887,6 +1217,7 @@
       "category": "liveview",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "liveview_manager",
       "manager_method": "create_liveview",
       "input_schema": {
@@ -914,6 +1245,7 @@
       "category": "recognition",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "recognition_manager",
       "manager_method": "apply_delete_known_face",
       "input_schema": {
@@ -936,6 +1268,7 @@
       "category": "recognition",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "recognition_manager",
       "manager_method": "apply_delete_known_license_plate",
       "input_schema": {
@@ -958,6 +1291,7 @@
       "category": "liveview",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "liveview_manager",
       "manager_method": "delete_liveview",
       "input_schema": {
@@ -980,6 +1314,7 @@
       "category": "recording",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "recording_manager",
       "manager_method": "delete_recording",
       "input_schema": {
@@ -1012,6 +1347,7 @@
       "category": "events",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "event_manager",
       "manager_method": "get_detection_search_labels",
       "input_schema": {
@@ -1026,6 +1362,7 @@
       "category": "recordings",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "recording_manager",
       "manager_method": "export_clip",
       "input_schema": {
@@ -1066,6 +1403,7 @@
       "category": "cameras",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "camera_manager",
       "manager_method": "get_camera",
       "input_schema": {
@@ -1088,6 +1426,7 @@
       "category": "cameras",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "camera_manager",
       "manager_method": "get_camera_analytics",
       "input_schema": {
@@ -1110,6 +1449,7 @@
       "category": "cameras",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "camera_manager",
       "manager_method": "get_camera_streams",
       "input_schema": {
@@ -1132,6 +1472,7 @@
       "category": "events",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "event_manager",
       "manager_method": "get_event",
       "input_schema": {
@@ -1158,6 +1499,7 @@
       "category": "events",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "event_manager",
       "manager_method": "get_event_thumbnail",
       "input_schema": {
@@ -1188,6 +1530,7 @@
       "category": "system",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "system_manager",
       "manager_method": "get_firmware_status",
       "input_schema": {
@@ -1202,6 +1545,7 @@
       "category": "system",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "system_manager",
       "manager_method": "get_health",
       "input_schema": {
@@ -1216,6 +1560,7 @@
       "category": "recordings",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "recording_manager",
       "manager_method": "get_recording_status",
       "input_schema": {
@@ -1235,6 +1580,7 @@
       "category": "cameras",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "camera_manager",
       "manager_method": "get_snapshot",
       "input_schema": {
@@ -1269,10 +1615,34 @@
       "category": "system",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "system_manager",
       "manager_method": "get_system_info",
       "input_schema": {
         "properties": {},
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "protect_list_camera_detection_areas",
+      "product": "protect",
+      "category": "cameras",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "local_only",
+      "manager_attr": "camera_manager",
+      "manager_method": "list_camera_detection_areas",
+      "input_schema": {
+        "properties": {
+          "camera_id": {
+            "description": "Camera UUID (from protect_list_cameras)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "camera_id"
+        ],
         "type": "object",
         "additionalProperties": false
       }
@@ -1283,6 +1653,7 @@
       "category": "cameras",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "camera_manager",
       "manager_method": "list_cameras",
       "input_schema": {
@@ -1297,6 +1668,7 @@
       "category": "devices",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "chime_manager",
       "manager_method": "list_chimes",
       "input_schema": {
@@ -1311,6 +1683,7 @@
       "category": "events",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "event_manager",
       "manager_method": "list_events",
       "input_schema": {
@@ -1332,7 +1705,7 @@
             "type": "string"
           },
           "limit": {
-            "description": "Maximum number of events to return (default 30).",
+            "description": "Maximum number of events to return; must be zero or greater (default 30).",
             "type": "integer"
           },
           "metadata_fields": {
@@ -1354,6 +1727,7 @@
       "category": "recognition",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "recognition_manager",
       "manager_method": "list_known_faces",
       "input_schema": {
@@ -1401,6 +1775,7 @@
       "category": "recognition",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "recognition_manager",
       "manager_method": "list_known_license_plates",
       "input_schema": {
@@ -1448,6 +1823,7 @@
       "category": "devices",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "light_manager",
       "manager_method": "list_lights",
       "input_schema": {
@@ -1462,6 +1838,7 @@
       "category": "liveviews",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "liveview_manager",
       "manager_method": "list_liveviews",
       "input_schema": {
@@ -1476,6 +1853,7 @@
       "category": "recordings",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "recording_manager",
       "manager_method": "list_recordings",
       "input_schema": {
@@ -1506,6 +1884,7 @@
       "category": "devices",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "sensor_manager",
       "manager_method": "list_sensors",
       "input_schema": {
@@ -1520,6 +1899,7 @@
       "category": "events",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "event_manager",
       "manager_method": "list_smart_detections",
       "input_schema": {
@@ -1567,6 +1947,7 @@
       "category": "system",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "system_manager",
       "manager_method": "list_viewers",
       "input_schema": {
@@ -1581,6 +1962,7 @@
       "category": "recognition",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "recognition_manager",
       "manager_method": "apply_merge_known_faces",
       "input_schema": {
@@ -1608,6 +1990,7 @@
       "category": "camera",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "camera_manager",
       "manager_method": "ptz_move",
       "input_schema": {
@@ -1644,6 +2027,7 @@
       "category": "camera",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "camera_manager",
       "manager_method": "ptz_goto_preset",
       "input_schema": {
@@ -1671,6 +2055,7 @@
       "category": "camera",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "camera_manager",
       "manager_method": "ptz_zoom",
       "input_schema": {
@@ -1705,6 +2090,7 @@
       "category": "camera",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "camera_manager",
       "manager_method": "apply_reboot_camera",
       "input_schema": {
@@ -1727,6 +2113,7 @@
       "category": "events",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "event_manager",
       "manager_method": "get_recent_from_buffer",
       "input_schema": {
@@ -1757,11 +2144,55 @@
       }
     },
     {
+      "name": "protect_rename_camera_detection_area",
+      "product": "protect",
+      "category": "camera",
+      "permission_action": "update",
+      "read_only_hint": false,
+      "auth_method": "local_only",
+      "manager_attr": "camera_manager",
+      "manager_method": "apply_rename_camera_detection_area",
+      "input_schema": {
+        "properties": {
+          "area_id": {
+            "description": "Area id (from protect_list_camera_detection_areas)",
+            "type": "string"
+          },
+          "camera_id": {
+            "description": "Camera UUID (from protect_list_cameras)",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Kind of area: line (crossing line), zone (smart-detect zone) or loiter_zone.",
+            "enum": [
+              "line",
+              "zone",
+              "loiter_zone"
+            ],
+            "type": "string"
+          },
+          "new_name": {
+            "description": "New name for the area. Leading and trailing spaces are removed; it must differ, ignoring case, from every other area of that kind on the camera.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "camera_id",
+          "kind",
+          "area_id",
+          "new_name"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "protect_search_detections",
       "product": "protect",
       "category": "events",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "event_manager",
       "manager_method": "search_detections",
       "input_schema": {
@@ -1810,6 +2241,7 @@
       "category": "camera",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "camera_manager",
       "manager_method": "apply_toggle_recording",
       "input_schema": {
@@ -1837,6 +2269,7 @@
       "category": "camera",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "camera_manager",
       "manager_method": "apply_toggle_rtsp",
       "input_schema": {
@@ -1868,6 +2301,7 @@
       "category": "chime",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "chime_manager",
       "manager_method": "trigger_chime",
       "input_schema": {
@@ -1898,8 +2332,9 @@
       "category": "camera",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "camera_manager",
-      "manager_method": "update_camera_settings",
+      "manager_method": "apply_camera_settings",
       "input_schema": {
         "properties": {
           "camera_id": {
@@ -1907,7 +2342,7 @@
             "type": "string"
           },
           "settings": {
-            "description": "Dictionary of settings to update. Supported keys: ir_led_mode (auto, on, autoFilterOnly), hdr_mode (off, auto, or always; always = superHdr highest quality. Booleans accepted: true=auto, false=off), mic_enabled (true/false), mic_volume (0-100), status_light_on (true/false), speaker_volume (0-100), name (string), motion_detection (true/false).",
+            "description": "Dictionary of settings to update. Supported keys: ir_led_mode (auto, on, autoFilterOnly), hdr_mode (off, auto, or always; always = superHdr highest quality. Booleans accepted: true=auto, false=off), mic_enabled (true/false), mic_volume (1-100; zero is not supported by the public API), status_light_on (true/false), speaker_volume (0-100), name (string), motion_detection (true/false).",
             "type": "object"
           }
         },
@@ -1925,6 +2360,7 @@
       "category": "chime",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "chime_manager",
       "manager_method": "apply_chime_settings",
       "input_schema": {
@@ -1952,6 +2388,7 @@
       "category": "recognition",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "recognition_manager",
       "manager_method": "apply_update_known_face",
       "input_schema": {
@@ -2012,6 +2449,7 @@
       "category": "recognition",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "recognition_manager",
       "manager_method": "apply_update_known_license_plate",
       "input_schema": {
@@ -2072,6 +2510,7 @@
       "category": "light",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "light_manager",
       "manager_method": "apply_light_settings",
       "input_schema": {
@@ -2099,6 +2538,7 @@
       "category": "sensor",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "both",
       "manager_attr": "sensor_manager",
       "manager_method": "apply_sensor_settings",
       "input_schema": {
@@ -2126,6 +2566,7 @@
       "category": "system",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "both",
       "manager_attr": "system_manager",
       "manager_method": "apply_viewer_update",
       "input_schema": {
@@ -2148,11 +2589,269 @@
       }
     },
     {
+      "name": "sitemanager_get_host",
+      "product": "sitemanager",
+      "category": "host",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "api_key_only",
+      "manager_attr": "inventory_manager",
+      "manager_method": "get_host",
+      "input_schema": {
+        "properties": {
+          "host_id": {
+            "description": "Site Manager host id, from sitemanager_list_hosts.",
+            "type": "string"
+          },
+          "include_reported_state": {
+            "description": "When true, also returns the host's full reported state. Account data is left out.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "host_id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "connection_kind": "sitemanager_account"
+    },
+    {
+      "name": "sitemanager_get_isp_metrics",
+      "product": "sitemanager",
+      "category": "isp_metrics",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "api_key_only",
+      "manager_attr": "isp_metrics_manager",
+      "manager_method": "get_metrics",
+      "input_schema": {
+        "properties": {
+          "begin_timestamp": {
+            "description": "RFC 3339 start of the window. Requires end_timestamp.",
+            "type": "string"
+          },
+          "duration": {
+            "description": "Window ending now: 24h for 5m metrics; 7d or 30d for 1h metrics. Omit for the shortest.",
+            "enum": [
+              "24h",
+              "7d",
+              "30d"
+            ],
+            "type": "string"
+          },
+          "end_timestamp": {
+            "description": "RFC 3339 end of the window. Requires begin_timestamp.",
+            "type": "string"
+          },
+          "metric_type": {
+            "description": "Interval of each period: 5m (kept for 24 hours) or 1h (kept for 30 days).",
+            "enum": [
+              "5m",
+              "1h"
+            ],
+            "type": "string"
+          },
+          "period_limit": {
+            "description": "How many of the most recent periods to return per site (0-720). The summary always covers the whole window. Raise it for the full series; 0 returns the summary alone.",
+            "type": "integer"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      },
+      "connection_kind": "sitemanager_account"
+    },
+    {
+      "name": "sitemanager_get_sdwan_config",
+      "product": "sitemanager",
+      "category": "sdwan",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "api_key_only",
+      "manager_attr": "sdwan_manager",
+      "manager_method": "get_config",
+      "input_schema": {
+        "properties": {
+          "config_id": {
+            "description": "SD-WAN configuration id, from sitemanager_list_sdwan_configs.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "config_id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "connection_kind": "sitemanager_account"
+    },
+    {
+      "name": "sitemanager_get_sdwan_config_status",
+      "product": "sitemanager",
+      "category": "sdwan",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "api_key_only",
+      "manager_attr": "sdwan_manager",
+      "manager_method": "get_config_status",
+      "input_schema": {
+        "properties": {
+          "config_id": {
+            "description": "SD-WAN configuration id, from sitemanager_list_sdwan_configs.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "config_id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "connection_kind": "sitemanager_account"
+    },
+    {
+      "name": "sitemanager_list_devices",
+      "product": "sitemanager",
+      "category": "device",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "api_key_only",
+      "manager_attr": "inventory_manager",
+      "manager_method": "list_devices",
+      "input_schema": {
+        "properties": {
+          "cursor": {
+            "description": "The next_cursor from a previous page. Omit for the first page. A page can hold fewer entries than page_size, even none: keep paging until next_cursor is absent.",
+            "type": "string"
+          },
+          "host_ids": {
+            "description": "Only return devices on these Site Manager host ids (up to 100). Omit for every host.",
+            "type": "array"
+          },
+          "page_size": {
+            "description": "Maximum entries in this page (1-500). Omit for the API default.",
+            "type": "integer"
+          },
+          "updated_since": {
+            "description": "RFC 3339 timestamp; only return hosts whose device list changed after it.",
+            "type": "string"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      },
+      "connection_kind": "sitemanager_account"
+    },
+    {
+      "name": "sitemanager_list_hosts",
+      "product": "sitemanager",
+      "category": "host",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "api_key_only",
+      "manager_attr": "inventory_manager",
+      "manager_method": "list_hosts",
+      "input_schema": {
+        "properties": {
+          "cursor": {
+            "description": "The next_cursor from a previous page. Omit for the first page. A page can hold fewer entries than page_size, even none: keep paging until next_cursor is absent.",
+            "type": "string"
+          },
+          "page_size": {
+            "description": "Maximum entries in this page (1-500). Omit for the API default.",
+            "type": "integer"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      },
+      "connection_kind": "sitemanager_account"
+    },
+    {
+      "name": "sitemanager_list_sdwan_configs",
+      "product": "sitemanager",
+      "category": "sdwan",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "api_key_only",
+      "manager_attr": "sdwan_manager",
+      "manager_method": "list_configs",
+      "input_schema": {
+        "properties": {},
+        "type": "object",
+        "additionalProperties": false
+      },
+      "connection_kind": "sitemanager_account"
+    },
+    {
+      "name": "sitemanager_list_sites",
+      "product": "sitemanager",
+      "category": "site",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "api_key_only",
+      "manager_attr": "inventory_manager",
+      "manager_method": "list_sites",
+      "input_schema": {
+        "properties": {
+          "cursor": {
+            "description": "The next_cursor from a previous page. Omit for the first page. A page can hold fewer entries than page_size, even none: keep paging until next_cursor is absent.",
+            "type": "string"
+          },
+          "page_size": {
+            "description": "Maximum entries in this page (1-500). Omit for the API default.",
+            "type": "integer"
+          }
+        },
+        "type": "object",
+        "additionalProperties": false
+      },
+      "connection_kind": "sitemanager_account"
+    },
+    {
+      "name": "sitemanager_query_isp_metrics",
+      "product": "sitemanager",
+      "category": "isp_metrics",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "api_key_only",
+      "manager_attr": "isp_metrics_manager",
+      "manager_method": "query_metrics",
+      "input_schema": {
+        "properties": {
+          "metric_type": {
+            "description": "Interval of each period: 5m (kept for 24 hours) or 1h (kept for 30 days).",
+            "enum": [
+              "5m",
+              "1h"
+            ],
+            "type": "string"
+          },
+          "period_limit": {
+            "description": "How many of the most recent periods to return per site (0-720). The summary always covers the whole window. Raise it for the full series; 0 returns the summary alone.",
+            "type": "integer"
+          },
+          "sites": {
+            "description": "1-50 sites. Each entry needs host_id and site_id (Site Manager ids) and may give begin_timestamp and end_timestamp as RFC 3339 strings.",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sites"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "connection_kind": "sitemanager_account"
+    },
+    {
       "name": "unifi_adopt_device",
       "product": "network",
       "category": "devices",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "device_manager",
       "manager_method": "adopt_device",
       "input_schema": {
@@ -2175,6 +2874,7 @@
       "category": "events",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "event_manager",
       "manager_method": "archive_alarm",
       "input_schema": {
@@ -2197,6 +2897,7 @@
       "category": "events",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "event_manager",
       "manager_method": "archive_all_alarms",
       "input_schema": {
@@ -2211,6 +2912,7 @@
       "category": "clients",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "client_manager",
       "manager_method": "authorize_guest",
       "input_schema": {
@@ -2249,6 +2951,7 @@
       "category": "clients",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "client_manager",
       "manager_method": "block_client",
       "input_schema": {
@@ -2271,21 +2974,26 @@
       "category": "switch",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "switch_manager",
       "manager_method": "set_port_overrides",
       "input_schema": {
         "properties": {
-          "device_mac": {
+          "mac_address": {
             "description": "MAC address of the switch",
             "type": "string"
           },
           "port_overrides": {
-            "description": "Complete port overrides array. The master port must have op_mode='aggregate', aggregate_members=[port_idx, port_idx+1, ...], and lag_idx=<int>. Remove member ports from the array \u2014 the controller claims them automatically",
+            "description": "Override entries for the ports to change. The master port must have op_mode='aggregate', aggregate_members=[port_idx, port_idx+1, ...], and lag_idx=<int>",
+            "type": "array"
+          },
+          "remove_port_idxs": {
+            "description": "Ports whose override to remove, reverting them to defaults (1-based port_idx values)",
             "type": "array"
           }
         },
         "required": [
-          "device_mac",
+          "mac_address",
           "port_overrides"
         ],
         "type": "object",
@@ -2298,21 +3006,26 @@
       "category": "switch",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "switch_manager",
       "manager_method": "set_port_overrides",
       "input_schema": {
         "properties": {
-          "device_mac": {
+          "mac_address": {
             "description": "MAC address of the switch",
             "type": "string"
           },
           "port_overrides": {
-            "description": "Complete port overrides array. The source port must have op_mode='mirror' and mirror_port_idx='<destination_port_idx>'",
+            "description": "Override entries for the ports to change. The source port must have op_mode='mirror' and mirror_port_idx='<destination_port_idx>'",
+            "type": "array"
+          },
+          "remove_port_idxs": {
+            "description": "Ports whose override to remove, reverting them to defaults (1-based port_idx values)",
             "type": "array"
           }
         },
         "required": [
-          "device_mac",
+          "mac_address",
           "port_overrides"
         ],
         "type": "object",
@@ -2325,6 +3038,7 @@
       "category": "acl_rules",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "acl_manager",
       "manager_method": "create_acl_rule",
       "input_schema": {
@@ -2382,6 +3096,7 @@
       "category": "wlans",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "network_manager",
       "manager_method": "create_ap_group",
       "input_schema": {
@@ -2404,6 +3119,7 @@
       "category": "system",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "system_manager",
       "manager_method": "create_backup",
       "input_schema": {
@@ -2418,6 +3134,7 @@
       "category": "client_group",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "client_group_manager",
       "manager_method": "create_client_group",
       "input_schema": {
@@ -2440,11 +3157,35 @@
       }
     },
     {
+      "name": "unifi_create_content_filter",
+      "product": "network",
+      "category": "content_filter",
+      "permission_action": "create",
+      "read_only_hint": false,
+      "auth_method": "local_only",
+      "manager_attr": "content_filter_manager",
+      "manager_method": "create_content_filter",
+      "input_schema": {
+        "properties": {
+          "filter_data": {
+            "description": "Profile fields: non-empty name and blocked_categories list; exactly one non-empty client_macs or network_ids list; optional enabled, safe_search, and flattened schedule fields",
+            "type": "object"
+          }
+        },
+        "required": [
+          "filter_data"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "unifi_create_dns_record",
       "product": "network",
       "category": "dns",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "dns_manager",
       "manager_method": "create_dns_record",
       "input_schema": {
@@ -2467,6 +3208,7 @@
       "category": "dynamic_dns",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "dynamic_dns_manager",
       "manager_method": "create_dynamic_dns",
       "input_schema": {
@@ -2489,27 +3231,18 @@
       "category": "firewall",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "firewall_manager",
       "manager_method": "create_firewall_group",
       "input_schema": {
         "properties": {
-          "group_members": {
-            "description": "List of IPs/CIDRs (for address groups) or port numbers/ranges (for port groups)",
-            "type": "array"
-          },
-          "group_type": {
-            "description": "Type: 'address-group' (IPv4), 'ipv6-address-group' (IPv6), or 'port-group'",
-            "type": "string"
-          },
-          "name": {
-            "description": "Name of the firewall group",
-            "type": "string"
+          "group_data": {
+            "description": "Firewall group fields: name, group_type, and members",
+            "type": "object"
           }
         },
         "required": [
-          "name",
-          "group_type",
-          "group_members"
+          "group_data"
         ],
         "type": "object",
         "additionalProperties": false
@@ -2521,12 +3254,13 @@
       "category": "firewall_policies",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "firewall_manager",
       "manager_method": "create_firewall_policy",
       "input_schema": {
         "properties": {
           "policy_data": {
-            "description": "V2 zone-based firewall policy dict. Required: name, action (ALLOW/BLOCK/REJECT), source (object with zone_id, matching_target), destination (same structure). For IP targeting: matching_target='IP', matching_target_type='SPECIFIC', ips=[...]. For network targeting: matching_target='NETWORK', matching_target_type='OBJECT', network_ids=[...]. For any in zone: matching_target='ANY'. Optional: enabled, description, protocol, connection_state_type, connection_states, ip_version, schedule, logging.",
+            "description": "V2 zone-based firewall policy dict. Required: name, action (ALLOW/BLOCK/REJECT), source (object with zone_id, matching_target), destination (same structure). For IP targeting: matching_target='IP', matching_target_type='SPECIFIC', ips=[...]. For network targeting: matching_target='NETWORK', matching_target_type='OBJECT', network_ids=[...]. For any in zone: matching_target='ANY'. For clients: matching_target='CLIENT', client_macs=[...]. Ports on either side: port_matching_type='SPECIFIC' + port='53,853' (a single string, not a 'ports' array) or 'OBJECT' + port_group_id. Optional: enabled, description, protocol, connection_state_type, connection_states, ip_version, schedule, logging.",
             "type": "object"
           }
         },
@@ -2538,17 +3272,431 @@
       }
     },
     {
+      "name": "unifi_create_firewall_zone",
+      "product": "network",
+      "category": "firewall",
+      "permission_action": "create",
+      "read_only_hint": false,
+      "auth_method": "both",
+      "manager_attr": "firewall_manager",
+      "manager_method": "create_firewall_zone",
+      "input_schema": {
+        "properties": {
+          "name": {
+            "description": "Name of the firewall zone (must be unique)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "unifi_create_nat_rule",
+      "product": "network",
+      "category": "nat",
+      "permission_action": "create",
+      "read_only_hint": false,
+      "auth_method": "local_only",
+      "manager_attr": "nat_manager",
+      "manager_method": "create_nat_rule_verified",
+      "input_schema": {
+        "properties": {
+          "rule_data": {
+            "additionalProperties": false,
+            "description": "Strict public write schema; reads retain the tolerant NatRule model.",
+            "properties": {
+              "description": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Description"
+              },
+              "destination_filter": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "Closed schema for caller supplied IPv4 filter fields only.",
+                    "properties": {
+                      "address": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Address"
+                      },
+                      "filter_type": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Filter Type"
+                      },
+                      "firewall_group_ids": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Firewall Group Ids"
+                      },
+                      "invert_address": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Invert Address"
+                      },
+                      "invert_port": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Invert Port"
+                      },
+                      "network_conf_id": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Network Conf Id"
+                      },
+                      "port": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Port"
+                      }
+                    },
+                    "title": "NatFilterWriteInput",
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "enabled": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Enabled"
+              },
+              "exclude": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exclude"
+              },
+              "in_interface": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "In Interface"
+              },
+              "ip_address": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Ip Address"
+              },
+              "ip_version": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Ip Version"
+              },
+              "logging": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Logging"
+              },
+              "out_interface": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Out Interface"
+              },
+              "port": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Port"
+              },
+              "pppoe_use_base_interface": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Pppoe Use Base Interface"
+              },
+              "protocol": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Protocol"
+              },
+              "rule_index": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Rule Index"
+              },
+              "source_filter": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "Closed schema for caller supplied IPv4 filter fields only.",
+                    "properties": {
+                      "address": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Address"
+                      },
+                      "filter_type": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Filter Type"
+                      },
+                      "firewall_group_ids": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Firewall Group Ids"
+                      },
+                      "invert_address": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Invert Address"
+                      },
+                      "invert_port": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Invert Port"
+                      },
+                      "network_conf_id": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Network Conf Id"
+                      },
+                      "port": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Port"
+                      }
+                    },
+                    "title": "NatFilterWriteInput",
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "type": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Type"
+              }
+            },
+            "title": "NatRuleWriteInput",
+            "type": "object"
+          }
+        },
+        "required": [
+          "rule_data"
+        ],
+        "title": "NatCreateToolInput",
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "unifi_create_network",
       "product": "network",
       "category": "networks",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "network_manager",
       "manager_method": "create_network",
       "input_schema": {
         "properties": {
           "network_data": {
-            "description": "Network configuration dict. Required: name (str), purpose (str: 'corporate', 'wan', 'vlan-only', 'vpn-client', 'vpn-server'). 'guest' is rejected because the legacy API can silently place it in the Internal firewall zone; create Hotspot-zone networks in the UniFi UI. Required if purpose != 'vlan-only': ip_subnet (CIDR, e.g. '192.168.1.0/24'). Required if purpose == 'vlan-only': vlan (int 1-4094). Optional: vlan_enabled, vlan, dhcpd_enabled, dhcpd_start, dhcpd_stop, dhcpd_leasetime, domain_name, enabled, network_isolation_enabled, upnp_lan_enabled. See update_network for the full list of supported DHCP/DNS fields.",
+            "description": "Network configuration dict. Required: name (str), purpose (str: 'corporate', 'guest', 'wan', 'vlan-only', 'vpn-client', 'vpn-server'). Guest creation requires firewall_zone_id for the built-in Hotspot zone and network_isolation_enabled=false or omitted; switch-routed and SD-WAN guest networks are unsupported. Required if purpose != 'vlan-only': ip_subnet (gateway address/prefix CIDR, e.g. '192.168.1.1/24' \u2014 the controller derives the network from it, so pass the gateway IP, not the network address). Required if purpose == 'vlan-only': vlan (int 1-4094). Optional: vlan_enabled, vlan, dhcpd_enabled, dhcpd_start, dhcpd_stop, dhcpd_leasetime, domain_name, enabled, network_isolation_enabled, upnp_lan_enabled, firewall_zone_id (V2 firewall-zone ID from unifi_list_firewall_zones; do not pass Integration API UUIDs; VPN entries may only specify the system-defined Vpn zone). See update_network for the full list of supported fields.",
             "type": "object"
           }
         },
@@ -2565,6 +3713,7 @@
       "category": "oon_policy",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "oon_manager",
       "manager_method": "create_oon_policy",
       "input_schema": {
@@ -2613,12 +3762,13 @@
       "category": "port_forwards",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "firewall_manager",
       "manager_method": "create_port_forward",
       "input_schema": {
         "properties": {
           "port_forward_data": {
-            "description": "Port forward configuration dict. Required: name (str), dst_port (external port, e.g. '80' or '10000-10010'), fwd_port (internal port), fwd_ip (internal IP, e.g. '192.168.1.100'). Optional: protocol ('tcp'/'udp'/'tcp_udp', default 'tcp_udp'), enabled (bool, default true), src_ip (source IP/CIDR), log (bool)",
+            "description": "Port forward configuration dict. Required: name (str), dst_port (external port, e.g. '80' or '10000-10010'), fwd_port (internal port), fwd_ip (internal IP, e.g. '192.168.1.100'). Optional: protocol ('tcp'/'udp'/'tcp_udp', default 'tcp_udp'), enabled (bool, default true), src_ip (source IP/CIDR), destination_ip (WAN destination IPv4 or 'any'), log (bool)",
             "type": "object"
           }
         },
@@ -2635,6 +3785,7 @@
       "category": "switch",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "switch_manager",
       "manager_method": "create_port_profile",
       "input_schema": {
@@ -2666,6 +3817,30 @@
           "poe_mode": {
             "description": "PoE mode: 'auto' or 'off'",
             "type": "string"
+          },
+          "stormctrl_bcast_enabled": {
+            "description": "Enable broadcast storm control on ports using this profile",
+            "type": "boolean"
+          },
+          "stormctrl_bcast_rate": {
+            "description": "Broadcast storm-control rate limit in packets per second (0-14,880,000)",
+            "type": "integer"
+          },
+          "stormctrl_mcast_enabled": {
+            "description": "Enable multicast storm control on ports using this profile",
+            "type": "boolean"
+          },
+          "stormctrl_mcast_rate": {
+            "description": "Multicast storm-control rate limit in packets per second (0-14,880,000)",
+            "type": "integer"
+          },
+          "stormctrl_ucast_enabled": {
+            "description": "Enable unknown-unicast storm control on ports using this profile",
+            "type": "boolean"
+          },
+          "stormctrl_ucast_rate": {
+            "description": "Unknown-unicast storm-control rate limit in packets per second (0-14,880,000)",
+            "type": "integer"
           },
           "stp_bpdu_guard_enabled": {
             "description": "Shut the port if it receives a BPDU (Edge ports)",
@@ -2710,6 +3885,7 @@
       "category": "qos_rules",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "qos_manager",
       "manager_method": "create_qos_rule",
       "input_schema": {
@@ -2732,6 +3908,7 @@
       "category": "routes",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "routing_manager",
       "manager_method": "create_route",
       "input_schema": {
@@ -2772,6 +3949,7 @@
       "category": "port_forwards",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "firewall_manager",
       "manager_method": "create_port_forward",
       "input_schema": {
@@ -2794,6 +3972,7 @@
       "category": "qos_rules",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "qos_manager",
       "manager_method": "create_qos_rule",
       "input_schema": {
@@ -2816,6 +3995,7 @@
       "category": "usergroups",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "usergroup_manager",
       "manager_method": "create_usergroup",
       "input_schema": {
@@ -2846,6 +4026,7 @@
       "category": "vouchers",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "hotspot_manager",
       "manager_method": "create_voucher",
       "input_schema": {
@@ -2889,12 +4070,13 @@
       "category": "wlans",
       "permission_action": "create",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "network_manager",
       "manager_method": "create_wlan",
       "input_schema": {
         "properties": {
           "wlan_data": {
-            "description": "WLAN configuration dict. Required: name (SSID string), security ('open'/'wpa-psk'/'wpa2-psk'). Required if security != 'open': x_passphrase (password). Optional: enabled (bool, default true), hide_ssid (bool), guest_policy (controller-dependent; current versions may silently ignore it and report it as dropped), usergroup_id, networkconf_id (network to associate). Roaming: rrm_enabled (bool, 802.11k neighbour reports), roaming_assistant_na_enabled (bool), roaming_assistant_na_rssi (int dBm, 5GHz kick threshold e.g. -77), roaming_assistant_6e_enabled (bool), roaming_assistant_6e_rssi (int dBm, 6GHz kick threshold e.g. -88)",
+            "description": "WLAN configuration dict. Required: name (SSID string), security ('open'/'wpa-psk'/'wpa2-psk'). Required if security != 'open': x_passphrase (password). Optional: enabled (bool, default true), hide_ssid (bool), guest_policy (controller-dependent; current versions may silently ignore it and report it as dropped), usergroup_id, networkconf_id (network to associate). Roaming: rrm_enabled (bool, 802.11k neighbour reports), roaming_assistant_na_enabled (bool), roaming_assistant_na_rssi (int dBm, 5GHz kick threshold e.g. -77), roaming_assistant_6e_enabled (bool), roaming_assistant_6e_rssi (int dBm, 6GHz kick threshold e.g. -88). Scheduling: schedule_enabled (bool), schedule_reversed (bool), schedule (list[str]), schedule_with_duration (list of objects with duration_minutes, optional name, start_days_of_week, start_hour, start_minute)",
             "type": "object"
           }
         },
@@ -2911,6 +4093,7 @@
       "category": "acl_rules",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "acl_manager",
       "manager_method": "delete_acl_rule",
       "input_schema": {
@@ -2933,6 +4116,7 @@
       "category": "wlans",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "network_manager",
       "manager_method": "delete_ap_group",
       "input_schema": {
@@ -2955,6 +4139,7 @@
       "category": "system",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "system_manager",
       "manager_method": "delete_backup",
       "input_schema": {
@@ -2977,6 +4162,7 @@
       "category": "client_group",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "client_group_manager",
       "manager_method": "delete_client_group",
       "input_schema": {
@@ -2999,6 +4185,7 @@
       "category": "content_filter",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "content_filter_manager",
       "manager_method": "delete_content_filter",
       "input_schema": {
@@ -3021,6 +4208,7 @@
       "category": "dns",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "dns_manager",
       "manager_method": "delete_dns_record",
       "input_schema": {
@@ -3043,6 +4231,7 @@
       "category": "dynamic_dns",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "dynamic_dns_manager",
       "manager_method": "delete_dynamic_dns",
       "input_schema": {
@@ -3065,6 +4254,7 @@
       "category": "firewall",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "firewall_manager",
       "manager_method": "delete_firewall_group",
       "input_schema": {
@@ -3087,6 +4277,7 @@
       "category": "firewall_policies",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "firewall_manager",
       "manager_method": "delete_firewall_policy",
       "input_schema": {
@@ -3104,11 +4295,58 @@
       }
     },
     {
+      "name": "unifi_delete_firewall_zone",
+      "product": "network",
+      "category": "firewall",
+      "permission_action": "delete",
+      "read_only_hint": false,
+      "auth_method": "both",
+      "manager_attr": "firewall_manager",
+      "manager_method": "delete_firewall_zone",
+      "input_schema": {
+        "properties": {
+          "zone_id": {
+            "description": "V2 controller ObjectID from unifi_list_firewall_zones; not an Integration API UUID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "zone_id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "unifi_delete_nat_rule",
+      "product": "network",
+      "category": "nat",
+      "permission_action": "delete",
+      "read_only_hint": false,
+      "auth_method": "local_only",
+      "manager_attr": "nat_manager",
+      "manager_method": "delete_nat_rule_verified",
+      "input_schema": {
+        "properties": {
+          "rule_id": {
+            "description": "V2 NAT rule ID from unifi_list_nat_rules; scoped to this NAT family",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule_id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "unifi_delete_network",
       "product": "network",
       "category": "networks",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "network_manager",
       "manager_method": "delete_network",
       "input_schema": {
@@ -3131,6 +4369,7 @@
       "category": "oon_policy",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "oon_manager",
       "manager_method": "delete_oon_policy",
       "input_schema": {
@@ -3153,6 +4392,7 @@
       "category": "port_forwards",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "firewall_manager",
       "manager_method": "delete_port_forward",
       "input_schema": {
@@ -3175,6 +4415,7 @@
       "category": "switch",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "switch_manager",
       "manager_method": "delete_port_profile",
       "input_schema": {
@@ -3197,6 +4438,7 @@
       "category": "vpn_clients",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "vpn_manager",
       "manager_method": "delete_vpn_client",
       "input_schema": {
@@ -3219,6 +4461,7 @@
       "category": "wlans",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "network_manager",
       "manager_method": "delete_wlan",
       "input_schema": {
@@ -3241,17 +4484,18 @@
       "category": "devices",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "device_manager",
       "manager_method": "force_provision",
       "input_schema": {
         "properties": {
-          "device_mac": {
+          "mac_address": {
             "description": "MAC address of the device (from unifi_list_devices)",
             "type": "string"
           }
         },
         "required": [
-          "device_mac"
+          "mac_address"
         ],
         "type": "object",
         "additionalProperties": false
@@ -3263,6 +4507,7 @@
       "category": "clients",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "client_manager",
       "manager_method": "force_reconnect_client",
       "input_schema": {
@@ -3285,6 +4530,7 @@
       "category": "clients",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "client_manager",
       "manager_method": "forget_client",
       "input_schema": {
@@ -3307,6 +4553,7 @@
       "category": "acl",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "acl_manager",
       "manager_method": "get_acl_rule_by_id",
       "input_schema": {
@@ -3329,6 +4576,7 @@
       "category": "stats",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "stats_manager",
       "manager_method": "get_alerts",
       "input_schema": {
@@ -3352,6 +4600,7 @@
       "category": "stats",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "stats_manager",
       "manager_method": "get_anomalies",
       "input_schema": {
@@ -3371,6 +4620,7 @@
       "category": "network",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "network_manager",
       "manager_method": "get_ap_group_details",
       "input_schema": {
@@ -3393,6 +4643,7 @@
       "category": "system",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "system_manager",
       "manager_method": "get_autobackup_settings",
       "input_schema": {
@@ -3407,6 +4658,7 @@
       "category": "clients",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "client_manager",
       "manager_method": "get_client_details",
       "input_schema": {
@@ -3437,21 +4689,38 @@
       "category": "stats",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "stats_manager",
       "manager_method": "get_client_dpi_traffic",
       "input_schema": {
         "properties": {
-          "client_mac": {
-            "description": "Client MAC address",
+          "duration": {
+            "description": "Time period: 'hourly' (1h), 'daily' (24h, default), 'weekly' (7d), or 'monthly' (30d)",
+            "type": "string"
+          },
+          "end": {
+            "description": "Window end (default now). Absolute window bound: ISO 8601 with a UTC offset, Z or +/-HH:MM (e.g. '2026-10-02T02:15:00-04:00'; a time without an offset is rejected as ambiguous), or epoch seconds/milliseconds. Omit it rather than passing an empty string. Takes precedence over duration.",
             "type": "string"
           },
           "group_by": {
             "description": "Group results: 'by_app' (default) for per-application or 'by_cat' for per-category",
+            "enum": [
+              "by_app",
+              "by_cat"
+            ],
+            "type": "string"
+          },
+          "mac_address": {
+            "description": "Client MAC address",
+            "type": "string"
+          },
+          "start": {
+            "description": "Window start. Absolute window bound: ISO 8601 with a UTC offset, Z or +/-HH:MM (e.g. '2026-10-02T02:15:00-04:00'; a time without an offset is rejected as ambiguous), or epoch seconds/milliseconds. Omit it rather than passing an empty string. Takes precedence over duration.",
             "type": "string"
           }
         },
         "required": [
-          "client_mac"
+          "mac_address"
         ],
         "type": "object",
         "additionalProperties": false
@@ -3463,6 +4732,7 @@
       "category": "client_groups",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "client_group_manager",
       "manager_method": "get_client_group_by_id",
       "input_schema": {
@@ -3485,21 +4755,22 @@
       "category": "stats",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "stats_manager",
       "manager_method": "get_client_sessions",
       "input_schema": {
         "properties": {
-          "client_mac": {
-            "description": "Client MAC address. If omitted, returns sessions for all clients.",
-            "type": "string"
-          },
           "duration": {
-            "description": "Time period: 'hourly' (1h, default), 'daily' (24h), 'weekly' (7d), or 'monthly' (30d)",
+            "description": "Time period: 'hourly' (1h), 'daily' (24h, default), 'weekly' (7d), or 'monthly' (30d)",
             "type": "string"
           },
           "limit": {
             "description": "Maximum number of sessions to return (default 50)",
             "type": "integer"
+          },
+          "mac_address": {
+            "description": "Client MAC address. If omitted, returns sessions for all clients.",
+            "type": "string"
           }
         },
         "type": "object",
@@ -3512,6 +4783,7 @@
       "category": "stats",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "stats_manager",
       "manager_method": "get_client_stats_for_identifier",
       "input_schema": {
@@ -3524,8 +4796,16 @@
             "description": "Time period for stats: 'hourly' (last 1h, default), 'daily' (24h), 'weekly' (7d), or 'monthly' (30d)",
             "type": "string"
           },
+          "end": {
+            "description": "Window end (default now). Absolute window bound: ISO 8601 with a UTC offset, Z or +/-HH:MM (e.g. '2026-10-02T02:15:00-04:00'; a time without an offset is rejected as ambiguous), or epoch seconds/milliseconds. Omit it rather than passing an empty string. Takes precedence over duration.",
+            "type": "string"
+          },
           "granularity": {
             "description": "Time resolution: '5minutes' (~12h retention), 'hourly' (default, ~7d), 'daily' (~1yr), 'monthly' (~1yr)",
+            "type": "string"
+          },
+          "start": {
+            "description": "Window start. Absolute window bound: ISO 8601 with a UTC offset, Z or +/-HH:MM (e.g. '2026-10-02T02:15:00-04:00'; a time without an offset is rejected as ambiguous), or epoch seconds/milliseconds. Omit it rather than passing an empty string. Takes precedence over duration.",
             "type": "string"
           }
         },
@@ -3542,17 +4822,18 @@
       "category": "stats",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "stats_manager",
       "manager_method": "get_client_wifi_details",
       "input_schema": {
         "properties": {
-          "client_mac": {
+          "mac_address": {
             "description": "Client MAC address",
             "type": "string"
           }
         },
         "required": [
-          "client_mac"
+          "mac_address"
         ],
         "type": "object",
         "additionalProperties": false
@@ -3564,6 +4845,7 @@
       "category": "content_filtering",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "content_filter_manager",
       "manager_method": "get_content_filter_by_id",
       "input_schema": {
@@ -3586,6 +4868,7 @@
       "category": "stats",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "stats_manager",
       "manager_method": "get_dashboard",
       "input_schema": {
@@ -3611,6 +4894,7 @@
       "category": "devices",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "device_manager",
       "manager_method": "get_device_details",
       "input_schema": {
@@ -3641,6 +4925,7 @@
       "category": "devices",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "device_manager",
       "manager_method": "get_device_radio",
       "input_schema": {
@@ -3663,6 +4948,7 @@
       "category": "stats",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "stats_manager",
       "manager_method": "get_device_stats_for_identifier",
       "input_schema": {
@@ -3693,6 +4979,7 @@
       "category": "dns",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "dns_manager",
       "manager_method": "get_dns_record",
       "input_schema": {
@@ -3715,6 +5002,7 @@
       "category": "stats",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "stats_manager",
       "manager_method": "get_dpi_stats",
       "input_schema": {
@@ -3729,6 +5017,7 @@
       "category": "dynamic_dns",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "dynamic_dns_manager",
       "manager_method": "get_dynamic_dns",
       "input_schema": {
@@ -3751,8 +5040,9 @@
       "category": "events",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "event_manager",
-      "manager_method": "get_event_type_prefixes",
+      "manager_method": "get_event_types",
       "input_schema": {
         "properties": {},
         "type": "object",
@@ -3765,6 +5055,7 @@
       "category": "firewall",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "firewall_manager",
       "manager_method": "get_firewall_group_by_id",
       "input_schema": {
@@ -3787,6 +5078,7 @@
       "category": "firewall",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "firewall_manager",
       "manager_method": "get_firewall_policy_by_id",
       "input_schema": {
@@ -3804,11 +5096,40 @@
       }
     },
     {
+      "name": "unifi_get_firewall_policy_order",
+      "product": "network",
+      "category": "firewall",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "local_only",
+      "manager_attr": "firewall_manager",
+      "manager_method": "get_firewall_policy_order_v2",
+      "input_schema": {
+        "properties": {
+          "destination_zone_id": {
+            "description": "Destination V2 firewall zone ID from unifi_list_firewall_zones",
+            "type": "string"
+          },
+          "source_zone_id": {
+            "description": "Source V2 firewall zone ID from unifi_list_firewall_zones",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_zone_id",
+          "destination_zone_id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "unifi_get_firewall_policy_ordering",
       "product": "network",
       "category": "firewall",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "both",
       "manager_attr": "firewall_manager",
       "manager_method": "get_firewall_policy_ordering",
       "input_schema": {
@@ -3836,6 +5157,7 @@
       "category": "gateway_settings",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "gateway_settings_manager",
       "manager_method": "get_gateway_settings",
       "input_schema": {
@@ -3850,6 +5172,7 @@
       "category": "stats",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "stats_manager",
       "manager_method": "get_gateway_stats",
       "input_schema": {
@@ -3873,6 +5196,7 @@
       "category": "stats",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "stats_manager",
       "manager_method": "get_ips_events",
       "input_schema": {
@@ -3896,17 +5220,71 @@
       "category": "switch",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "switch_manager",
       "manager_method": "get_lldp_neighbors",
       "input_schema": {
         "properties": {
-          "device_mac": {
+          "mac_address": {
             "description": "MAC address of the switch (from unifi_list_devices)",
             "type": "string"
           }
         },
         "required": [
-          "device_mac"
+          "mac_address"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "unifi_get_mdns_settings",
+      "product": "network",
+      "category": "system",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "either",
+      "manager_attr": "system_manager",
+      "manager_method": "get_mdns_settings",
+      "input_schema": {
+        "properties": {},
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "unifi_get_mgmt_settings",
+      "product": "network",
+      "category": "system",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "either",
+      "manager_attr": "system_manager",
+      "manager_method": "get_settings",
+      "input_schema": {
+        "properties": {},
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "unifi_get_nat_rule",
+      "product": "network",
+      "category": "nat",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "either",
+      "manager_attr": "nat_manager",
+      "manager_method": "get_nat_rule",
+      "input_schema": {
+        "properties": {
+          "rule_id": {
+            "description": "V2 NAT rule ID returned by unifi_list_nat_rules; not a port-forward or Integration API ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule_id"
         ],
         "type": "object",
         "additionalProperties": false
@@ -3918,6 +5296,7 @@
       "category": "network",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "network_manager",
       "manager_method": "get_network_details",
       "input_schema": {
@@ -3948,6 +5327,7 @@
       "category": "system",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "system_manager",
       "manager_method": "get_network_health",
       "input_schema": {
@@ -3962,6 +5342,7 @@
       "category": "stats",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "stats_manager",
       "manager_method": "get_network_stats",
       "input_schema": {
@@ -3985,6 +5366,7 @@
       "category": "oon",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "oon_manager",
       "manager_method": "get_oon_policy_by_id",
       "input_schema": {
@@ -4007,6 +5389,7 @@
       "category": "devices",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "device_manager",
       "manager_method": "get_pdu_outlets",
       "input_schema": {
@@ -4029,6 +5412,7 @@
       "category": "port_forwards",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "firewall_manager",
       "manager_method": "get_port_forward_by_id",
       "input_schema": {
@@ -4051,6 +5435,7 @@
       "category": "switch",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "switch_manager",
       "manager_method": "get_port_profile_by_id",
       "input_schema": {
@@ -4073,17 +5458,18 @@
       "category": "switch",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "switch_manager",
       "manager_method": "get_port_stats",
       "input_schema": {
         "properties": {
-          "device_mac": {
+          "mac_address": {
             "description": "MAC address of the switch (from unifi_list_devices)",
             "type": "string"
           }
         },
         "required": [
-          "device_mac"
+          "mac_address"
         ],
         "type": "object",
         "additionalProperties": false
@@ -4095,6 +5481,7 @@
       "category": "qos",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "qos_manager",
       "manager_method": "get_qos_rule_details",
       "input_schema": {
@@ -4117,6 +5504,7 @@
       "category": "devices",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "device_manager",
       "manager_method": "get_rf_scan_results",
       "input_schema": {
@@ -4139,6 +5527,7 @@
       "category": "routing",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "routing_manager",
       "manager_method": "get_route_details",
       "input_schema": {
@@ -4161,12 +5550,29 @@
       "category": "stats",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "stats_manager",
       "manager_method": "get_site_dpi_traffic",
       "input_schema": {
         "properties": {
+          "duration": {
+            "description": "Time period: 'hourly' (1h), 'daily' (24h, default), 'weekly' (7d), or 'monthly' (30d)",
+            "type": "string"
+          },
+          "end": {
+            "description": "Window end (default now). Absolute window bound: ISO 8601 with a UTC offset, Z or +/-HH:MM (e.g. '2026-10-02T02:15:00-04:00'; a time without an offset is rejected as ambiguous), or epoch seconds/milliseconds. Omit it rather than passing an empty string. Takes precedence over duration.",
+            "type": "string"
+          },
           "group_by": {
             "description": "Group results: 'by_app' (default) for per-application or 'by_cat' for per-category",
+            "enum": [
+              "by_app",
+              "by_cat"
+            ],
+            "type": "string"
+          },
+          "start": {
+            "description": "Window start. Absolute window bound: ISO 8601 with a UTC offset, Z or +/-HH:MM (e.g. '2026-10-02T02:15:00-04:00'; a time without an offset is rejected as ambiguous), or epoch seconds/milliseconds. Omit it rather than passing an empty string. Takes precedence over duration.",
             "type": "string"
           }
         },
@@ -4180,6 +5586,7 @@
       "category": "system",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "system_manager",
       "manager_method": "get_site_settings",
       "input_schema": {
@@ -4194,6 +5601,7 @@
       "category": "system",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "system_manager",
       "manager_method": "get_settings",
       "input_schema": {
@@ -4208,6 +5616,7 @@
       "category": "stats",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "stats_manager",
       "manager_method": "get_speedtest_results",
       "input_schema": {
@@ -4227,6 +5636,7 @@
       "category": "devices",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "device_manager",
       "manager_method": "get_speedtest_status",
       "input_schema": {
@@ -4249,17 +5659,18 @@
       "category": "switch",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "switch_manager",
       "manager_method": "get_switch_capabilities",
       "input_schema": {
         "properties": {
-          "device_mac": {
+          "mac_address": {
             "description": "MAC address of the switch (from unifi_list_devices)",
             "type": "string"
           }
         },
         "required": [
-          "device_mac"
+          "mac_address"
         ],
         "type": "object",
         "additionalProperties": false
@@ -4271,17 +5682,18 @@
       "category": "switch",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "switch_manager",
       "manager_method": "get_switch_ports",
       "input_schema": {
         "properties": {
-          "device_mac": {
+          "mac_address": {
             "description": "MAC address of the switch (from unifi_list_devices)",
             "type": "string"
           }
         },
         "required": [
-          "device_mac"
+          "mac_address"
         ],
         "type": "object",
         "additionalProperties": false
@@ -4293,10 +5705,60 @@
       "category": "system",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "system_manager",
       "manager_method": "get_system_info",
       "input_schema": {
         "properties": {},
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "unifi_get_teleport_settings",
+      "product": "network",
+      "category": "vpn",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "either",
+      "manager_attr": "vpn_manager",
+      "manager_method": "get_teleport_settings",
+      "input_schema": {
+        "properties": {},
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "unifi_get_threat_management_settings",
+      "product": "network",
+      "category": "system",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "either",
+      "manager_attr": "system_manager",
+      "manager_method": "get_threat_management_settings",
+      "input_schema": {
+        "properties": {},
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "unifi_get_threat_posture",
+      "product": "network",
+      "category": "system",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "local_only",
+      "manager_attr": "system_manager",
+      "manager_method": "get_threat_posture",
+      "input_schema": {
+        "properties": {
+          "period": {
+            "type": "string"
+          }
+        },
         "type": "object",
         "additionalProperties": false
       }
@@ -4307,6 +5769,7 @@
       "category": "stats",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "stats_manager",
       "manager_method": "get_top_clients",
       "input_schema": {
@@ -4315,9 +5778,30 @@
             "description": "Time period for stats: 'hourly' (1h), 'daily' (24h, default), 'weekly' (7d), or 'monthly' (30d)",
             "type": "string"
           },
+          "end": {
+            "description": "Window end (default now). Absolute window bound: ISO 8601 with a UTC offset, Z or +/-HH:MM (e.g. '2026-10-02T02:15:00-04:00'; a time without an offset is rejected as ambiguous), or epoch seconds/milliseconds. Omit it rather than passing an empty string. Takes precedence over duration.",
+            "type": "string"
+          },
+          "granularity": {
+            "description": "Report resolution: '5minutes', 'hourly', 'daily', 'monthly'. Default: the finest the controller still retains for the window start",
+            "type": "string"
+          },
           "limit": {
             "description": "Maximum number of top clients to return (default 10)",
             "type": "integer"
+          },
+          "sort_by": {
+            "description": "Rank by 'total' (default), 'upload' (client sent) or 'download' (client received)",
+            "enum": [
+              "total",
+              "upload",
+              "download"
+            ],
+            "type": "string"
+          },
+          "start": {
+            "description": "Window start. Absolute window bound: ISO 8601 with a UTC offset, Z or +/-HH:MM (e.g. '2026-10-02T02:15:00-04:00'; a time without an offset is rejected as ambiguous), or epoch seconds/milliseconds. Omit it rather than passing an empty string. Takes precedence over duration.",
+            "type": "string"
           }
         },
         "type": "object",
@@ -4330,6 +5814,7 @@
       "category": "traffic_flows",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "traffic_flow_manager",
       "manager_method": "get_traffic_flow_statistics",
       "input_schema": {
@@ -4353,6 +5838,7 @@
       "category": "traffic_flows",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "traffic_flow_manager",
       "manager_method": "get_traffic_flows",
       "input_schema": {
@@ -4368,6 +5854,12 @@
           "destination_ip": {
             "description": "Filter by destination IP",
             "type": "string"
+          },
+          "destination_port": {
+            "description": "Filter by destination port",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
           },
           "destination_region": {
             "description": "Filter by destination region/country",
@@ -4418,6 +5910,12 @@
             "description": "Filter by source network ID",
             "type": "string"
           },
+          "source_port": {
+            "description": "Filter by source port",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
           "time_from": {
             "description": "Explicit window start, epoch ms",
             "type": "integer"
@@ -4443,6 +5941,7 @@
       "category": "traffic_routes",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "traffic_route_manager",
       "manager_method": "get_traffic_route_details",
       "input_schema": {
@@ -4465,6 +5964,7 @@
       "category": "usergroups",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "usergroup_manager",
       "manager_method": "get_usergroup_details",
       "input_schema": {
@@ -4487,6 +5987,7 @@
       "category": "hotspot",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "hotspot_manager",
       "manager_method": "get_voucher_details",
       "input_schema": {
@@ -4509,6 +6010,7 @@
       "category": "vpn",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "vpn_manager",
       "manager_method": "get_vpn_client_details",
       "input_schema": {
@@ -4531,6 +6033,7 @@
       "category": "vpn",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "vpn_manager",
       "manager_method": "get_vpn_server_details",
       "input_schema": {
@@ -4553,6 +6056,7 @@
       "category": "network",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "network_manager",
       "manager_method": "get_wlan_details",
       "input_schema": {
@@ -4575,6 +6079,7 @@
       "category": "acl",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "acl_manager",
       "manager_method": "get_acl_rules",
       "input_schema": {
@@ -4594,6 +6099,7 @@
       "category": "routing",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "routing_manager",
       "manager_method": "get_active_routes",
       "input_schema": {
@@ -4608,6 +6114,7 @@
       "category": "events",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "event_manager",
       "manager_method": "get_alarms",
       "input_schema": {
@@ -4631,6 +6138,7 @@
       "category": "network",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "network_manager",
       "manager_method": "list_ap_groups",
       "input_schema": {
@@ -4645,6 +6153,7 @@
       "category": "devices",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "device_manager",
       "manager_method": "list_available_channels",
       "input_schema": {
@@ -4659,6 +6168,7 @@
       "category": "system",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "system_manager",
       "manager_method": "list_backups",
       "input_schema": {
@@ -4673,6 +6183,7 @@
       "category": "clients",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "client_manager",
       "manager_method": "get_blocked_clients",
       "input_schema": {
@@ -4687,6 +6198,7 @@
       "category": "client_groups",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "client_group_manager",
       "manager_method": "get_client_groups",
       "input_schema": {
@@ -4701,16 +6213,23 @@
       "category": "clients",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "client_manager",
-      "manager_method": "get_clients",
+      "manager_method": "get_client_inventory",
       "input_schema": {
         "properties": {
           "fields": {
-            "description": "Comma-separated list of fields to return per client (default: all). Available: mac, name, hostname, ip, connection_type, status, last_seen, _id. Wireless-only: essid, signal_dbm, channel, radio. Example: fields='mac,name,ip' returns only those 3 fields.",
+            "description": "Comma-separated list of fields to return per client (default: all). Available: mac, name, hostname, ip, connection_type, status, last_seen, _id, fixed_ip. Wireless-only: essid, signal_dbm, channel, radio. With filter_type='thread': thread_client_id, name, model, vendor, connection_type, status, matter_status, first_seen, last_seen, ipv6_addresses, thread_network_name, thread_network_id, channel, signal_dbm, parent_mac, parent_name, border_router_mac, border_router_name. Example: fields='mac,name,ip' returns only those 3 fields.",
             "type": "string"
           },
           "filter_type": {
-            "description": "Filter clients by connection type: 'all' (default), 'wired', or 'wireless'",
+            "description": "Filter clients by connection type: 'all' (default, wired + Wi-Fi), 'wired', 'wireless', or 'thread' (connected Matter/Thread end devices only)",
+            "enum": [
+              "all",
+              "wired",
+              "wireless",
+              "thread"
+            ],
             "type": "string"
           },
           "include_offline": {
@@ -4722,7 +6241,7 @@
             "type": "integer"
           },
           "search": {
-            "description": "Filter by name, hostname, IP, or MAC (case-insensitive substring match)",
+            "description": "Filter by name, hostname, IP, or MAC (case-insensitive substring match). For Thread clients: name, model, vendor, id, parent/border-router MAC or IPv6 address.",
             "type": "string"
           }
         },
@@ -4736,6 +6255,7 @@
       "category": "content_filtering",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "content_filter_manager",
       "manager_method": "get_content_filters",
       "input_schema": {
@@ -4750,12 +6270,24 @@
       "category": "devices",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "device_manager",
       "manager_method": "get_devices",
       "input_schema": {
         "properties": {
           "device_type": {
             "description": "Filter by device type: 'all' (default), 'ap' (access points), 'switch', 'gateway', or 'pdu'",
+            "enum": [
+              "all",
+              "ap",
+              "switch",
+              "gateway",
+              "pdu"
+            ],
+            "type": "string"
+          },
+          "fields": {
+            "description": "Optional comma-separated top-level response fields, e.g. 'mac,name,status'. Projection applies after include_details and summary; fields absent from a device's shaped response are omitted. Omit or pass an empty string to keep all fields.",
             "type": "string"
           },
           "include_details": {
@@ -4772,6 +6304,15 @@
           },
           "status": {
             "description": "Filter by device status: 'all' (default), 'online', 'offline', 'pending', 'adopting', 'provisioning', or 'upgrading'",
+            "enum": [
+              "all",
+              "online",
+              "offline",
+              "pending",
+              "adopting",
+              "provisioning",
+              "upgrading"
+            ],
             "type": "string"
           },
           "summary": {
@@ -4789,6 +6330,7 @@
       "category": "dns",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "dns_manager",
       "manager_method": "list_dns_records",
       "input_schema": {
@@ -4803,6 +6345,7 @@
       "category": "dpi",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "api_key_only",
       "manager_attr": "dpi_manager",
       "manager_method": "get_dpi_applications",
       "input_schema": {
@@ -4830,6 +6373,7 @@
       "category": "dpi",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "api_key_only",
       "manager_attr": "dpi_manager",
       "manager_method": "get_dpi_categories",
       "input_schema": {
@@ -4853,6 +6397,7 @@
       "category": "dynamic_dns",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "dynamic_dns_manager",
       "manager_method": "list_dynamic_dns",
       "input_schema": {
@@ -4867,17 +6412,26 @@
       "category": "events",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "event_manager",
       "manager_method": "get_events",
       "input_schema": {
         "properties": {
+          "categories": {
+            "description": "Filter by v2 system-log categories (for example ['SECURITY', 'UNIFI_DEVICES']). 'AUDIT' returns admin activity (configuration changes, admin logins) and is not in the default set. Ignored on legacy controllers",
+            "type": "array"
+          },
           "event_type": {
-            "description": "Filter by event type prefix (e.g., 'EVT_WU_' for wireless user events, 'EVT_SW_' for switch events). Use unifi_get_event_types to see valid prefixes",
+            "description": "Filter by an exact event key (for example 'CLIENT_DISCONNECTED_WIRELESS_2'). Use unifi_get_event_types to see recently observed keys",
             "type": "string"
           },
           "limit": {
-            "description": "Maximum number of events to return (default 100)",
+            "description": "Maximum number of events to return; must be zero or greater (default 100)",
             "type": "integer"
+          },
+          "severities": {
+            "description": "Filter by v2 system-log severities (for example ['HIGH', 'VERY_HIGH']). Ignored on legacy controllers",
+            "type": "array"
           },
           "start": {
             "description": "Offset for pagination, skip the first N events (default 0)",
@@ -4898,6 +6452,7 @@
       "category": "firewall",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "firewall_manager",
       "manager_method": "get_firewall_groups",
       "input_schema": {
@@ -4912,6 +6467,7 @@
       "category": "firewall",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "firewall_manager",
       "manager_method": "get_firewall_policies",
       "input_schema": {
@@ -4951,6 +6507,7 @@
       "category": "firewall",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "firewall_manager",
       "manager_method": "get_firewall_zones",
       "input_schema": {
@@ -4965,8 +6522,24 @@
       "category": "firewall",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "firewall_manager",
       "manager_method": "get_legacy_firewall_rules",
+      "input_schema": {
+        "properties": {},
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "unifi_list_nat_rules",
+      "product": "network",
+      "category": "nat",
+      "permission_action": "read",
+      "read_only_hint": true,
+      "auth_method": "either",
+      "manager_attr": "nat_manager",
+      "manager_method": "list_nat_rules",
       "input_schema": {
         "properties": {},
         "type": "object",
@@ -4979,6 +6552,7 @@
       "category": "network",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "network_manager",
       "manager_method": "get_networks",
       "input_schema": {
@@ -5010,6 +6584,7 @@
       "category": "oon",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "oon_manager",
       "manager_method": "get_oon_policies",
       "input_schema": {
@@ -5024,6 +6599,7 @@
       "category": "port_forwards",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "firewall_manager",
       "manager_method": "get_port_forwards",
       "input_schema": {
@@ -5038,6 +6614,7 @@
       "category": "switch",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "switch_manager",
       "manager_method": "get_port_profiles",
       "input_schema": {
@@ -5052,6 +6629,7 @@
       "category": "qos",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "qos_manager",
       "manager_method": "get_qos_rules",
       "input_schema": {
@@ -5066,6 +6644,7 @@
       "category": "devices",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "device_manager",
       "manager_method": "list_rogue_aps",
       "input_schema": {
@@ -5108,6 +6687,7 @@
       "category": "routing",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "routing_manager",
       "manager_method": "get_routes",
       "input_schema": {
@@ -5122,6 +6702,7 @@
       "category": "traffic_routes",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "traffic_route_manager",
       "manager_method": "get_traffic_routes",
       "input_schema": {
@@ -5136,6 +6717,7 @@
       "category": "usergroups",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "usergroup_manager",
       "manager_method": "get_usergroups",
       "input_schema": {
@@ -5150,10 +6732,31 @@
       "category": "hotspot",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "hotspot_manager",
       "manager_method": "get_vouchers",
       "input_schema": {
-        "properties": {},
+        "properties": {
+          "fields": {
+            "description": "Optional comma-separated list of fields to include in each voucher. Available fields: id, code, status, duration, qos_overwrite, created_at, used_at, quota, used, note, up_limit_kbps, down_limit_kbps, data_limit_mb.",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Optional maximum number of vouchers to return (1-1000). None preserves returning all vouchers.",
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "description": "Zero-based offset into the vouchers collection (default 0).",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "search": {
+            "description": "Optional case-insensitive substring search over voucher note and code (including UI hyphenated codes).",
+            "type": "string"
+          }
+        },
         "type": "object",
         "additionalProperties": false
       }
@@ -5164,6 +6767,7 @@
       "category": "vpn",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "vpn_manager",
       "manager_method": "get_vpn_clients",
       "input_schema": {
@@ -5178,6 +6782,7 @@
       "category": "vpn",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "vpn_manager",
       "manager_method": "get_vpn_servers",
       "input_schema": {
@@ -5192,6 +6797,7 @@
       "category": "network",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "network_manager",
       "manager_method": "get_wlans",
       "input_schema": {
@@ -5219,21 +6825,22 @@
       "category": "devices",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "device_manager",
       "manager_method": "locate_device",
       "input_schema": {
         "properties": {
-          "device_mac": {
-            "description": "MAC address of the device (from unifi_list_devices)",
-            "type": "string"
-          },
           "enabled": {
             "description": "True to start blinking, False to stop",
             "type": "boolean"
+          },
+          "mac_address": {
+            "description": "MAC address of the device (from unifi_list_devices)",
+            "type": "string"
           }
         },
         "required": [
-          "device_mac",
+          "mac_address",
           "enabled"
         ],
         "type": "object",
@@ -5246,6 +6853,7 @@
       "category": "clients",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "either",
       "manager_attr": "client_manager",
       "manager_method": "get_client_by_ip",
       "input_schema": {
@@ -5268,11 +6876,12 @@
       "category": "switch",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "switch_manager",
       "manager_method": "power_cycle_port",
       "input_schema": {
         "properties": {
-          "device_mac": {
+          "mac_address": {
             "description": "MAC address of the switch",
             "type": "string"
           },
@@ -5282,7 +6891,7 @@
           }
         },
         "required": [
-          "device_mac",
+          "mac_address",
           "port_idx"
         ],
         "type": "object",
@@ -5295,6 +6904,7 @@
       "category": "devices",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "device_manager",
       "manager_method": "reboot_device",
       "input_schema": {
@@ -5317,19 +6927,20 @@
       "category": "events",
       "permission_action": "read",
       "read_only_hint": true,
+      "auth_method": "local_only",
       "manager_attr": "event_manager",
       "manager_method": "get_recent_from_buffer",
       "input_schema": {
         "properties": {
           "event_type": {
-            "description": "Filter by event type prefix (e.g., 'EVT_WU_' for wireless user events). Use unifi_get_event_types for valid prefixes.",
+            "description": "Filter by an exact event key (for example 'CLIENT_CONNECTED_WIRELESS_2'). Use unifi_get_event_types for recently observed keys.",
             "type": "string"
           },
           "limit": {
-            "description": "Maximum number of events to return from the buffer. Omit to return all buffered events.",
+            "description": "Maximum number of events to return from the buffer; must be zero or greater. Omit to return all buffered events.",
             "type": "integer"
           },
-          "mac": {
+          "mac_address": {
             "description": "Filter events to a specific client or device by MAC address. Omit to include all.",
             "type": "string"
           }
@@ -5344,6 +6955,7 @@
       "category": "clients",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "client_manager",
       "manager_method": "rename_client",
       "input_schema": {
@@ -5371,6 +6983,7 @@
       "category": "devices",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "device_manager",
       "manager_method": "rename_device",
       "input_schema": {
@@ -5398,6 +7011,7 @@
       "category": "firewall_policies",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "both",
       "manager_attr": "firewall_manager",
       "manager_method": "reorder_firewall_policies",
       "input_schema": {
@@ -5430,6 +7044,7 @@
       "category": "vouchers",
       "permission_action": "delete",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "hotspot_manager",
       "manager_method": "revoke_voucher",
       "input_schema": {
@@ -5447,11 +7062,44 @@
       }
     },
     {
+      "name": "unifi_set_client_fixed_ap",
+      "product": "network",
+      "category": "clients",
+      "permission_action": "update",
+      "read_only_hint": false,
+      "auth_method": "local_only",
+      "manager_attr": "client_manager",
+      "manager_method": "set_client_fixed_ap",
+      "input_schema": {
+        "properties": {
+          "fixed_ap_enabled": {
+            "description": "Whether to enable fixed access-point association",
+            "type": "boolean"
+          },
+          "fixed_ap_mac": {
+            "description": "MAC address of the adopted access point; required when enabling, ignored when disabling",
+            "type": "string"
+          },
+          "mac_address": {
+            "description": "MAC address of the wireless client",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mac_address",
+          "fixed_ap_enabled"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "unifi_set_client_ip_settings",
       "product": "network",
       "category": "clients",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "client_manager",
       "manager_method": "set_client_ip_settings",
       "input_schema": {
@@ -5472,6 +7120,10 @@
             "description": "MAC address of the client to configure, in format AA:BB:CC:DD:EE:FF (from unifi_list_clients)",
             "type": "string"
           },
+          "network_id": {
+            "description": "ID of the network the fixed IP belongs to (from unifi_list_networks). Omit to use the configured network whose subnet holds fixed_ip",
+            "type": "string"
+          },
           "use_fixedip": {
             "description": "Enable (true) or disable (false) fixed IP / DHCP reservation for this client",
             "type": "boolean"
@@ -5485,27 +7137,151 @@
       }
     },
     {
+      "name": "unifi_set_device_ip_settings",
+      "product": "network",
+      "category": "devices",
+      "permission_action": "update",
+      "read_only_hint": false,
+      "auth_method": "local_only",
+      "manager_attr": "device_manager",
+      "manager_method": "set_device_ip_settings",
+      "input_schema": {
+        "properties": {
+          "dns1": {
+            "description": "Primary DNS server; '' clears it",
+            "type": "string"
+          },
+          "dns2": {
+            "description": "Secondary DNS server; '' clears it",
+            "type": "string"
+          },
+          "gateway": {
+            "description": "Default gateway, inside the ip's subnet. Required when switching from DHCP",
+            "type": "string"
+          },
+          "ip": {
+            "description": "Static IPv4 address. Required when switching from DHCP; must not be another device's",
+            "type": "string"
+          },
+          "mac_address": {
+            "description": "MAC address of the device (from unifi_list_devices)",
+            "type": "string"
+          },
+          "mode": {
+            "description": "'dhcp', or 'static' to give the device a fixed address",
+            "enum": [
+              "dhcp",
+              "static"
+            ],
+            "type": "string"
+          },
+          "netmask": {
+            "description": "Netmask, dotted (255.255.255.0) or prefix length (24). Required when switching from DHCP",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mac_address",
+          "mode"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "unifi_set_device_led",
       "product": "network",
       "category": "devices",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "device_manager",
       "manager_method": "set_device_led_override",
       "input_schema": {
         "properties": {
-          "device_mac": {
-            "description": "MAC address of the device (from unifi_list_devices)",
-            "type": "string"
-          },
           "led_state": {
             "description": "LED override state: 'on' (force on), 'off' (force off), or 'default' (use site setting)",
+            "type": "string"
+          },
+          "mac_address": {
+            "description": "MAC address of the device (from unifi_list_devices)",
             "type": "string"
           }
         },
         "required": [
-          "device_mac",
+          "mac_address",
           "led_state"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "unifi_set_device_outdoor_mode",
+      "product": "network",
+      "category": "devices",
+      "permission_action": "update",
+      "read_only_hint": false,
+      "auth_method": "local_only",
+      "manager_attr": "device_manager",
+      "manager_method": "set_device_outdoor_mode",
+      "input_schema": {
+        "properties": {
+          "mac_address": {
+            "description": "MAC address of the access point (from unifi_list_devices)",
+            "type": "string"
+          },
+          "mode": {
+            "description": "Outdoor mode override: 'default' (the model's own setting), 'on' or 'off'",
+            "enum": [
+              "default",
+              "on",
+              "off"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "mac_address",
+          "mode"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "unifi_set_firewall_policy_order",
+      "product": "network",
+      "category": "firewall_policies",
+      "permission_action": "update",
+      "read_only_hint": false,
+      "auth_method": "local_only",
+      "manager_attr": "firewall_manager",
+      "manager_method": "reorder_firewall_policies_v2",
+      "input_schema": {
+        "properties": {
+          "after_predefined_ids": {
+            "description": "V2 policy IDs to place after the predefined policies, first match first. Together with before_predefined_ids, exactly the pair's current user policy IDs",
+            "type": "array"
+          },
+          "before_predefined_ids": {
+            "description": "V2 policy IDs to place before the predefined policies, first match first",
+            "type": "array"
+          },
+          "destination_zone_id": {
+            "description": "Destination V2 firewall zone ID from unifi_list_firewall_zones",
+            "type": "string"
+          },
+          "source_zone_id": {
+            "description": "Source V2 firewall zone ID from unifi_list_firewall_zones",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_zone_id",
+          "destination_zone_id",
+          "before_predefined_ids",
+          "after_predefined_ids"
         ],
         "type": "object",
         "additionalProperties": false
@@ -5517,21 +7293,22 @@
       "category": "switch",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "switch_manager",
       "manager_method": "update_device_config",
       "input_schema": {
         "properties": {
-          "device_mac": {
-            "description": "MAC address of the switch",
-            "type": "string"
-          },
           "enabled": {
             "description": "True to enable jumbo frames, False to disable",
             "type": "boolean"
+          },
+          "mac_address": {
+            "description": "MAC address of the switch",
+            "type": "string"
           }
         },
         "required": [
-          "device_mac",
+          "mac_address",
           "enabled"
         ],
         "type": "object",
@@ -5544,6 +7321,7 @@
       "category": "devices",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "device_manager",
       "manager_method": "set_outlet_state",
       "input_schema": {
@@ -5580,6 +7358,7 @@
       "category": "devices",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "device_manager",
       "manager_method": "set_site_led_enabled",
       "input_schema": {
@@ -5602,21 +7381,26 @@
       "category": "switch",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "switch_manager",
       "manager_method": "set_port_overrides",
       "input_schema": {
         "properties": {
-          "device_mac": {
+          "mac_address": {
             "description": "MAC address of the switch",
             "type": "string"
           },
           "port_overrides": {
-            "description": "Complete list of port overrides. Each entry needs at minimum: port_idx (int, 1-based), portconf_id (str, profile ID). Optional: name, poe_mode, op_mode ('switch'/'mirror'/'aggregate')",
+            "description": "Override entries for the ports to change. Each needs port_idx (int, 1-based) and usually portconf_id (str, profile ID). Optional: name, poe_mode, op_mode ('switch'/'mirror'/'aggregate')",
+            "type": "array"
+          },
+          "remove_port_idxs": {
+            "description": "Ports whose override to remove, reverting them to defaults (1-based port_idx values)",
             "type": "array"
           }
         },
         "required": [
-          "device_mac",
+          "mac_address",
           "port_overrides"
         ],
         "type": "object",
@@ -5629,21 +7413,22 @@
       "category": "devices",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "device_manager",
       "manager_method": "set_device_disabled",
       "input_schema": {
         "properties": {
-          "device_mac": {
-            "description": "MAC address of the device (from unifi_list_devices)",
-            "type": "string"
-          },
           "disabled": {
             "description": "True to disable the device, False to enable it",
             "type": "boolean"
+          },
+          "mac_address": {
+            "description": "MAC address of the device (from unifi_list_devices)",
+            "type": "string"
           }
         },
         "required": [
-          "device_mac",
+          "mac_address",
           "disabled"
         ],
         "type": "object",
@@ -5656,6 +7441,7 @@
       "category": "firewall_policies",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "firewall_manager",
       "manager_method": "toggle_firewall_policy",
       "input_schema": {
@@ -5673,11 +7459,39 @@
       }
     },
     {
+      "name": "unifi_toggle_nat_rule",
+      "product": "network",
+      "category": "nat",
+      "permission_action": "update",
+      "read_only_hint": false,
+      "auth_method": "local_only",
+      "manager_attr": "nat_manager",
+      "manager_method": "toggle_nat_rule_verified",
+      "input_schema": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "rule_id": {
+            "description": "V2 NAT rule ID from unifi_list_nat_rules; scoped to this NAT family",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule_id",
+          "enabled"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "unifi_toggle_oon_policy",
       "product": "network",
       "category": "oon_policy",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "oon_manager",
       "manager_method": "toggle_oon_policy",
       "input_schema": {
@@ -5700,6 +7514,7 @@
       "category": "port_forwards",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "firewall_manager",
       "manager_method": "toggle_port_forward",
       "input_schema": {
@@ -5722,6 +7537,7 @@
       "category": "qos_rules",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "qos_manager",
       "manager_method": "toggle_qos_rule_enabled",
       "input_schema": {
@@ -5744,6 +7560,7 @@
       "category": "traffic_routes",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "traffic_route_manager",
       "manager_method": "toggle_traffic_route",
       "input_schema": {
@@ -5766,6 +7583,7 @@
       "category": "wlans",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "network_manager",
       "manager_method": "toggle_wlan",
       "input_schema": {
@@ -5788,6 +7606,7 @@
       "category": "devices",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "device_manager",
       "manager_method": "trigger_rf_scan",
       "input_schema": {
@@ -5810,6 +7629,7 @@
       "category": "devices",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "device_manager",
       "manager_method": "trigger_speedtest",
       "input_schema": {
@@ -5832,6 +7652,7 @@
       "category": "clients",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "client_manager",
       "manager_method": "unauthorize_guest",
       "input_schema": {
@@ -5854,6 +7675,7 @@
       "category": "clients",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "client_manager",
       "manager_method": "unblock_client",
       "input_schema": {
@@ -5876,6 +7698,7 @@
       "category": "acl_rules",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "acl_manager",
       "manager_method": "update_acl_rule",
       "input_schema": {
@@ -5911,6 +7734,7 @@
       "category": "wlans",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "network_manager",
       "manager_method": "update_ap_group",
       "input_schema": {
@@ -5938,6 +7762,7 @@
       "category": "system",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "system_manager",
       "manager_method": "update_autobackup_settings",
       "input_schema": {
@@ -5960,6 +7785,7 @@
       "category": "client_group",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "client_group_manager",
       "manager_method": "update_client_group",
       "input_schema": {
@@ -5987,12 +7813,13 @@
       "category": "content_filter",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "content_filter_manager",
       "manager_method": "update_content_filter",
       "input_schema": {
         "properties": {
           "filter_data": {
-            "description": "Dictionary of fields to update. Pass only the fields you want to change \u2014 current values are automatically preserved. Allowed keys: name, enabled (bool), blocked_categories (list), safe_search (list: 'GOOGLE'/'YOUTUBE'/'BING'), client_macs (list of MACs), network_ids (list), schedule_mode ('ALWAYS'/'EVERY_DAY'/'EVERY_WEEK'/'CUSTOM'/'ONE_TIME_ONLY')",
+            "description": "Dictionary of fields to update. Pass only the fields you want to change \u2014 current values are automatically preserved. Allowed keys: name, enabled (bool), blocked_categories (list), safe_search (list: 'GOOGLE'/'YOUTUBE'/'BING'), client_macs (list of MACs), network_ids (list), schedule_mode ('ALWAYS'/'EVERY_DAY'/'EVERY_WEEK'/'CUSTOM'/'ONE_TIME_ONLY'), schedule_days (lowercase mon..sun), schedule_time_all_day (bool), schedule_time_start/end (HH:MM), schedule_date_start/end (YYYY-MM-DD)",
             "type": "object"
           },
           "filter_id": {
@@ -6014,12 +7841,17 @@
       "category": "devices",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "device_manager",
       "manager_method": "update_device_radio",
       "input_schema": {
         "properties": {
           "antenna_gain": {
             "description": "External antenna gain in dBi for regulatory TX power compensation",
+            "type": "integer"
+          },
+          "antenna_id": {
+            "description": "Antenna to use, device-wide: applies to all radios, whichever radio is named. An id from the antennas list of unifi_get_device_radio (the device's antenna_table); only APs with external-antenna options have one. The selected antenna's gain sets TX power and EIRP; the preview shows the antenna name and per-radio gain before and after",
             "type": "integer"
           },
           "assisted_roaming_enabled": {
@@ -6085,6 +7917,7 @@
       "category": "dns",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "dns_manager",
       "manager_method": "update_dns_record",
       "input_schema": {
@@ -6112,6 +7945,7 @@
       "category": "dynamic_dns",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "dynamic_dns_manager",
       "manager_method": "update_dynamic_dns",
       "input_schema": {
@@ -6139,22 +7973,23 @@
       "category": "firewall",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "firewall_manager",
       "manager_method": "update_firewall_group",
       "input_schema": {
         "properties": {
-          "group_data": {
-            "description": "The complete updated group object with all fields",
-            "type": "object"
-          },
           "group_id": {
             "description": "The ID of the group to update",
             "type": "string"
+          },
+          "update_data": {
+            "description": "Fields to update: name and/or members",
+            "type": "object"
           }
         },
         "required": [
           "group_id",
-          "group_data"
+          "update_data"
         ],
         "type": "object",
         "additionalProperties": false
@@ -6166,6 +8001,7 @@
       "category": "firewall_policies",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "firewall_manager",
       "manager_method": "update_firewall_policy",
       "input_schema": {
@@ -6175,7 +8011,7 @@
             "type": "string"
           },
           "update_data": {
-            "description": "Dictionary of V2 zone-based fields to update: name, action (ALLOW/BLOCK/REJECT), enabled, source, destination, protocol, ip_version, index, logging, connection_state_type, connection_states, schedule.",
+            "description": "Dictionary of V2 zone-based fields to update: name, description ('' clears it), action (ALLOW/BLOCK/REJECT), enabled, source, destination, protocol, ip_version, logging, connection_state_type, connection_states, schedule. Any other top-level key is refused by name, not dropped. Partial source/destination dicts are merged with the current policy; port_matching_type='SPECIFIC' needs port, 'OBJECT' needs port_group_id, and switching port_matching_type, matching_target or matching_target_type retires the stored selectors the new values no longer use (port/port_group_id/client_macs/ips/ip_group_id/network_ids) automatically. index is not accepted here; use unifi_reorder_firewall_policies to change order.",
             "type": "object"
           }
         },
@@ -6188,11 +8024,40 @@
       }
     },
     {
+      "name": "unifi_update_firewall_zone",
+      "product": "network",
+      "category": "firewall",
+      "permission_action": "update",
+      "read_only_hint": false,
+      "auth_method": "both",
+      "manager_attr": "firewall_manager",
+      "manager_method": "update_firewall_zone",
+      "input_schema": {
+        "properties": {
+          "name": {
+            "description": "New name for the zone",
+            "type": "string"
+          },
+          "zone_id": {
+            "description": "V2 controller ObjectID from unifi_list_firewall_zones; not an Integration API UUID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "zone_id",
+          "name"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "unifi_update_gateway_settings",
       "product": "network",
       "category": "gateway_settings",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "gateway_settings_manager",
       "manager_method": "update_gateway_settings",
       "input_schema": {
@@ -6210,11 +8075,430 @@
       }
     },
     {
+      "name": "unifi_update_mdns_settings",
+      "product": "network",
+      "category": "system",
+      "permission_action": "update",
+      "read_only_hint": false,
+      "auth_method": "local_only",
+      "manager_attr": "system_manager",
+      "manager_method": "update_mdns_settings",
+      "input_schema": {
+        "properties": {
+          "update_data": {
+            "description": "Partial mDNS service settings: mode, predefined_services, custom_services only",
+            "type": "object"
+          }
+        },
+        "required": [
+          "update_data"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "unifi_update_nat_rule",
+      "product": "network",
+      "category": "nat",
+      "permission_action": "update",
+      "read_only_hint": false,
+      "auth_method": "local_only",
+      "manager_attr": "nat_manager",
+      "manager_method": "update_nat_rule_verified",
+      "input_schema": {
+        "properties": {
+          "rule_id": {
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "update_data": {
+            "additionalProperties": false,
+            "description": "Strict public write schema; reads retain the tolerant NatRule model.",
+            "properties": {
+              "description": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Description"
+              },
+              "destination_filter": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "Closed schema for caller supplied IPv4 filter fields only.",
+                    "properties": {
+                      "address": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Address"
+                      },
+                      "filter_type": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Filter Type"
+                      },
+                      "firewall_group_ids": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Firewall Group Ids"
+                      },
+                      "invert_address": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Invert Address"
+                      },
+                      "invert_port": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Invert Port"
+                      },
+                      "network_conf_id": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Network Conf Id"
+                      },
+                      "port": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Port"
+                      }
+                    },
+                    "title": "NatFilterWriteInput",
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "enabled": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Enabled"
+              },
+              "exclude": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exclude"
+              },
+              "in_interface": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "In Interface"
+              },
+              "ip_address": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Ip Address"
+              },
+              "ip_version": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Ip Version"
+              },
+              "logging": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Logging"
+              },
+              "out_interface": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Out Interface"
+              },
+              "port": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Port"
+              },
+              "pppoe_use_base_interface": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Pppoe Use Base Interface"
+              },
+              "protocol": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Protocol"
+              },
+              "rule_index": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Rule Index"
+              },
+              "source_filter": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "Closed schema for caller supplied IPv4 filter fields only.",
+                    "properties": {
+                      "address": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Address"
+                      },
+                      "filter_type": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Filter Type"
+                      },
+                      "firewall_group_ids": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Firewall Group Ids"
+                      },
+                      "invert_address": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Invert Address"
+                      },
+                      "invert_port": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Invert Port"
+                      },
+                      "network_conf_id": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Network Conf Id"
+                      },
+                      "port": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Port"
+                      }
+                    },
+                    "title": "NatFilterWriteInput",
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "type": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Type"
+              }
+            },
+            "title": "NatRuleWriteInput",
+            "type": "object"
+          }
+        },
+        "required": [
+          "rule_id",
+          "update_data"
+        ],
+        "title": "NatUpdateToolInput",
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "unifi_update_network",
       "product": "network",
       "category": "networks",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "network_manager",
       "manager_method": "update_network",
       "input_schema": {
@@ -6224,7 +8508,7 @@
             "type": "string"
           },
           "update_data": {
-            "description": "Dictionary of fields to update. See tool description for all supported fields.",
+            "description": "Dict of network fields to change (keys listed in the tool description), e.g. {'enabled': false}.",
             "type": "object"
           }
         },
@@ -6242,6 +8526,7 @@
       "category": "oon_policy",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "oon_manager",
       "manager_method": "update_oon_policy",
       "input_schema": {
@@ -6269,6 +8554,7 @@
       "category": "port_forwards",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "firewall_manager",
       "manager_method": "update_port_forward",
       "input_schema": {
@@ -6278,7 +8564,7 @@
             "type": "string"
           },
           "update_data": {
-            "description": "Dictionary of fields to update. Allowed keys: name, dst_port (external port), fwd_port (internal port), fwd_ip (internal IP), protocol ('tcp'/'udp'/'tcp_udp'), enabled (bool), src_ip (source IP/CIDR, empty string to remove), log (bool)",
+            "description": "Dictionary of fields to update. Allowed keys: name, dst_port (external port), destination_ip (WAN destination IPv4 or 'any'; null/empty sets 'any'), fwd_port (internal port), fwd_ip (internal IP), protocol ('tcp'/'udp'/'tcp_udp'), enabled (bool), src_ip (source IP/CIDR, empty string to remove), log (bool)",
             "type": "object"
           }
         },
@@ -6296,12 +8582,13 @@
       "category": "switch",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "switch_manager",
       "manager_method": "update_port_profile",
       "input_schema": {
         "properties": {
           "profile_data": {
-            "description": "Dictionary of fields to update. Pass only the fields you want to change \u2014 current values are automatically preserved. Allowed keys: name, forward ('all'/'native'/'customize'), tagged_vlan_mgmt ('auto'/'block_all'/'custom'), native_networkconf_id, tagged_networkconf_ids (list), excluded_networkconf_ids (list), voice_networkconf_id, isolation (bool), poe_mode ('auto'/'off'/'pasv24'/'passthrough'), stp_port_mode (bool), stp_edge_state ('enabled'/'disabled'), stp_bpdu_guard_enabled (bool), stp_uplink (bool), dot1x_ctrl ('force_authorized'/'auto'/'force_unauthorized'/'mac_based'/'multi_host'). The controller rewrites forward to agree with tagged_vlan_mgmt, so change them together. Port State (Active/Disabled) is a separate controller setting that this tool does not expose",
+            "description": "Dictionary of fields to update. Pass only the fields you want to change \u2014 current values are automatically preserved. Allowed keys: name, forward ('all'/'native'/'customize'), tagged_vlan_mgmt ('auto'/'block_all'/'custom'), native_networkconf_id, tagged_networkconf_ids (list), excluded_networkconf_ids (list), voice_networkconf_id, isolation (bool), poe_mode ('auto'/'off'/'pasv24'/'passthrough'), stp_port_mode (bool), stp_edge_state ('enabled'/'disabled'), stp_bpdu_guard_enabled (bool), stp_uplink (bool), dot1x_ctrl ('force_authorized'/'auto'/'force_unauthorized'/'mac_based'/'multi_host'), stormctrl_bcast_enabled (bool), stormctrl_bcast_rate (int packets/sec, 0-14,880,000), stormctrl_mcast_enabled (bool), stormctrl_mcast_rate (int packets/sec, 0-14,880,000), stormctrl_ucast_enabled (bool), stormctrl_ucast_rate (int packets/sec, 0-14,880,000). The controller rewrites forward to agree with tagged_vlan_mgmt, so change them together. Port State (Active/Disabled) is a separate controller setting that this tool does not expose",
             "type": "object"
           },
           "profile_id": {
@@ -6323,6 +8610,7 @@
       "category": "qos_rules",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "qos_manager",
       "manager_method": "update_qos_rule",
       "input_schema": {
@@ -6350,6 +8638,7 @@
       "category": "routes",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "routing_manager",
       "manager_method": "update_route",
       "input_schema": {
@@ -6392,22 +8681,32 @@
       "category": "snmp",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "system_manager",
       "manager_method": "update_settings",
       "input_schema": {
         "properties": {
           "community": {
-            "description": "SNMP community string (e.g., 'public'). Omit to keep the current value",
+            "description": "SNMP v1/v2c community string (e.g., 'public'). Omit to keep the current value",
             "type": "string"
           },
           "enabled": {
-            "description": "Set to true to enable SNMP on the site, false to disable it",
+            "description": "Enable (true) or disable (false) SNMP v1/v2c. Omit to keep the current value",
             "type": "boolean"
+          },
+          "enabled_v3": {
+            "description": "Enable (true) or disable (false) SNMPv3. Omit to keep the current value",
+            "type": "boolean"
+          },
+          "username": {
+            "description": "SNMPv3 user name. Omit to keep the current value",
+            "type": "string"
+          },
+          "x_password": {
+            "description": "SNMPv3 password. Omit to keep the current value; shown redacted in previews and results",
+            "type": "string"
           }
         },
-        "required": [
-          "enabled"
-        ],
         "type": "object",
         "additionalProperties": false
       }
@@ -6418,11 +8717,12 @@
       "category": "switch",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "switch_manager",
       "manager_method": "update_device_config",
       "input_schema": {
         "properties": {
-          "device_mac": {
+          "mac_address": {
             "description": "MAC address of the switch",
             "type": "string"
           },
@@ -6436,10 +8736,85 @@
           }
         },
         "required": [
-          "device_mac"
+          "mac_address"
         ],
         "type": "object",
         "additionalProperties": false
+      }
+    },
+    {
+      "name": "unifi_update_teleport_settings",
+      "product": "network",
+      "category": "vpn_servers",
+      "permission_action": "update",
+      "read_only_hint": false,
+      "auth_method": "local_only",
+      "manager_attr": "vpn_manager",
+      "manager_method": "update_teleport_settings",
+      "input_schema": {
+        "properties": {
+          "subnet_cidr": {
+            "description": "New Teleport client range as a gateway address with prefix length, e.g. '10.201.0.1/24'",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subnet_cidr"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "unifi_update_threat_management_settings",
+      "product": "network",
+      "category": "system",
+      "permission_action": "update",
+      "read_only_hint": false,
+      "auth_method": "local_only",
+      "manager_attr": "system_manager",
+      "manager_method": "update_threat_management_settings",
+      "input_schema": {
+        "additionalProperties": false,
+        "description": "Model-derived MCP and API action input contract.",
+        "properties": {
+          "update_data": {
+            "additionalProperties": false,
+            "description": "Strict partial update; one settings endpoint per request, never null.",
+            "properties": {
+              "device_fingerprinting_enabled": {
+                "description": "Enable device fingerprinting when supported by this controller",
+                "title": "Device Fingerprinting Enabled",
+                "type": "boolean"
+              },
+              "enabled_categories": {
+                "description": "Full category code list; selects manual mode; validated against gateway catalog",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Enabled Categories",
+                "type": "array"
+              },
+              "ips_mode": {
+                "description": "IDS detection: ids; prevention: ips or ipsInline; off: disabled",
+                "title": "Ips Mode",
+                "type": "string"
+              },
+              "traffic_identification_enabled": {
+                "description": "Enable traffic identification; disabling can stop application-based rules matching",
+                "title": "Traffic Identification Enabled",
+                "type": "boolean"
+              }
+            },
+            "title": "ThreatManagementUpdate",
+            "type": "object"
+          }
+        },
+        "required": [
+          "update_data"
+        ],
+        "title": "ThreatManagementToolInput",
+        "type": "object"
       }
     },
     {
@@ -6448,6 +8823,7 @@
       "category": "traffic_routes",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "traffic_route_manager",
       "manager_method": "update_traffic_route",
       "input_schema": {
@@ -6471,6 +8847,10 @@
           "kill_switch_enabled": {
             "description": "Enable (true) or disable (false) the kill switch, which blocks traffic if the VPN goes down",
             "type": "boolean"
+          },
+          "network_id": {
+            "description": "Replace the target network or VPN. INTERNET routes require a verified WAN or VPN client network.",
+            "type": "string"
           },
           "next_hop": {
             "description": "Next-hop IP address (string) for static next-hop routes.",
@@ -6502,6 +8882,7 @@
       "category": "usergroups",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "usergroup_manager",
       "manager_method": "update_usergroup",
       "input_schema": {
@@ -6536,6 +8917,7 @@
       "category": "vpn_clients",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "vpn_manager",
       "manager_method": "update_vpn_client_state",
       "input_schema": {
@@ -6558,11 +8940,58 @@
       }
     },
     {
+      "name": "unifi_update_vpn_server_alternate_address",
+      "product": "network",
+      "category": "vpn_servers",
+      "permission_action": "update",
+      "read_only_hint": false,
+      "auth_method": "local_only",
+      "manager_attr": "vpn_manager",
+      "manager_method": "update_vpn_server_alternate_address",
+      "input_schema": {
+        "additionalProperties": false,
+        "description": "Complete tool schema used by both MCP registration and the API catalog.",
+        "properties": {
+          "server_id": {
+            "description": "VPN server networkconf _id from unifi_list_vpn_servers",
+            "title": "Server Id",
+            "type": "string"
+          },
+          "update_data": {
+            "additionalProperties": false,
+            "description": "Strict partial update; omitted fields are preserved, explicit null is invalid.",
+            "minProperties": 1,
+            "properties": {
+              "alternate_address": {
+                "description": "Hostname or IPv4 address, without port or URI",
+                "title": "Alternate Address",
+                "type": "string"
+              },
+              "alternate_address_enabled": {
+                "description": "Advertise the alternate address",
+                "title": "Alternate Address Enabled",
+                "type": "boolean"
+              }
+            },
+            "title": "VpnAlternateAddressUpdate",
+            "type": "object"
+          }
+        },
+        "required": [
+          "server_id",
+          "update_data"
+        ],
+        "title": "VpnAlternateAddressToolInput",
+        "type": "object"
+      }
+    },
+    {
       "name": "unifi_update_vpn_server_state",
       "product": "network",
       "category": "vpn_servers",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "vpn_manager",
       "manager_method": "update_vpn_server_state",
       "input_schema": {
@@ -6590,12 +9019,13 @@
       "category": "wlans",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "network_manager",
       "manager_method": "update_wlan",
       "input_schema": {
         "properties": {
           "update_data": {
-            "description": "Dictionary of fields to update. See tool description for all supported fields.",
+            "description": "Dict of WLAN fields to change (keys listed in the tool description), e.g. {'enabled': false}.",
             "type": "object"
           },
           "wlan_id": {
@@ -6617,6 +9047,7 @@
       "category": "devices",
       "permission_action": "update",
       "read_only_hint": false,
+      "auth_method": "local_only",
       "manager_attr": "device_manager",
       "manager_method": "upgrade_device",
       "input_schema": {
@@ -6641,9 +9072,24 @@
       "reason": "returns MCP resource and polling instructions; API SSE and event resources are the authoritative streaming surface"
     },
     {
+      "name": "protect_get_incident_evidence",
+      "product": "protect",
+      "reason": "bounded multi-read evidence collection is served by dedicated incident-evidence routes; the action dispatcher invokes a single manager method"
+    },
+    {
       "name": "protect_subscribe_events",
       "product": "protect",
       "reason": "returns MCP resource and polling instructions; API SSE and event resources are the authoritative streaming surface"
+    },
+    {
+      "name": "unifi_create_traffic_route",
+      "product": "network",
+      "reason": "requires controller-payload construction that the REST action dispatcher does not provide"
+    },
+    {
+      "name": "unifi_get_incident_evidence",
+      "product": "network",
+      "reason": "bounded multi-read evidence collection is served by dedicated incident-evidence routes; the action dispatcher invokes a single manager method"
     },
     {
       "name": "unifi_subscribe_events",

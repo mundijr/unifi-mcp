@@ -21,8 +21,42 @@ KNOWN_QUIRKS_BY_PRODUCT = {
 }
 
 
+# Products a console controller record may declare. InnerSpace is never probed:
+# it is session-only, and whether it is installed comes from the first read.
+CONTROLLER_PRODUCTS = ("network", "protect", "access", "innerspace")
+
+
 class ControllerNotFound(Exception):
     pass
+
+
+class InvalidControllerCredentials(ValueError):
+    """The merged product/credential configuration cannot authenticate."""
+
+
+def validate_controller_credentials(
+    product_kinds: list[str],
+    username: str,
+    password: str,
+    api_token: str | None,
+    *,
+    validate_product_kinds: bool = True,
+) -> None:
+    if validate_product_kinds and any(p not in CONTROLLER_PRODUCTS for p in product_kinds):
+        raise InvalidControllerCredentials("Controller products must be network, protect, access, or innerspace.")
+    if bool(username) != bool(password):
+        raise InvalidControllerCredentials(
+            "Provide both username and password, or omit both for API-key authentication."
+        )
+    has_session = bool(username and password)
+    if "protect" in product_kinds and not has_session:
+        raise InvalidControllerCredentials(
+            "Protect requires username and password for session bootstrap, even with an API token."
+        )
+    if "innerspace" in product_kinds and not has_session:
+        raise InvalidControllerCredentials("InnerSpace requires username and password; it does not use an API token.")
+    if not has_session and not (api_token and api_token.strip()):
+        raise InvalidControllerCredentials("Provide a complete username/password pair or an API token.")
 
 
 @dataclass(frozen=True)
@@ -56,6 +90,7 @@ async def create_controller(
     cipher: ColumnCipher,
     payload: CreateControllerPayload,
 ) -> Controller:
+    validate_controller_credentials(payload.product_kinds, payload.username, payload.password, payload.api_token)
     if payload.is_default:
         await _clear_default_flag(session)
     now = datetime.now(timezone.utc)
@@ -102,6 +137,22 @@ async def update_controller(
     api_token: str | None = None,
 ) -> Controller:
     row = await get_controller(session, controller_id)
+    creds_changed = any(v is not None for v in (username, password, api_token))
+    if creds_changed or product_kinds is not None:
+        existing = json.loads(cipher.decrypt(row.credentials_blob))
+        if username is not None:
+            existing["username"] = username
+        if password is not None:
+            existing["password"] = password
+        if api_token is not None:
+            existing["api_token"] = api_token
+        validate_controller_credentials(
+            product_kinds if product_kinds is not None else row.product_kinds.split(","),
+            existing.get("username") or "",
+            existing.get("password") or "",
+            existing.get("api_token"),
+            validate_product_kinds=product_kinds is not None,
+        )
     if name is not None:
         row.name = name
     if base_url is not None:
@@ -115,15 +166,7 @@ async def update_controller(
         row.is_default = True
     elif is_default is False:
         row.is_default = False
-    creds_changed = any(v is not None for v in (username, password, api_token))
     if creds_changed:
-        existing = json.loads(cipher.decrypt(row.credentials_blob))
-        if username is not None:
-            existing["username"] = username
-        if password is not None:
-            existing["password"] = password
-        if api_token is not None:
-            existing["api_token"] = api_token
         row.credentials_blob = cipher.encrypt(json.dumps(existing).encode("utf-8"))
     row.updated_at = datetime.now(timezone.utc)
     await session.flush()
@@ -153,8 +196,11 @@ async def probe_capabilities(controller: Controller) -> dict:
         "known_quirks": [],
         "probed_at": datetime.now(timezone.utc).isoformat(),
         "probe_error": None,
+        "not_probed": [],
     }
     declared = [p for p in controller.product_kinds.split(",") if p]
+    # Declared but never probed: InnerSpace is decided at its first read, with the session.
+    payload["not_probed"] = [p for p in declared if p == "innerspace"]
 
     timeout = aiohttp.ClientTimeout(total=5)
     connector = aiohttp.TCPConnector(ssl=controller.verify_tls)

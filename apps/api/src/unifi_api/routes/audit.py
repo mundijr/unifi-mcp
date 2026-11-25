@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -13,7 +12,7 @@ from sqlalchemy import select
 from unifi_api.auth.middleware import require_scope
 from unifi_api.auth.scopes import Scope
 from unifi_api.db.models import AuditLog
-from unifi_api.services.audit import add_audit_subscriber
+from unifi_api.services.audit import add_audit_subscriber, parse_ts_bound
 from unifi_api.services.audit_pruner import prune_audit
 from unifi_api.services.pagination import Cursor, InvalidCursor, paginate
 
@@ -26,6 +25,7 @@ def _row_to_dict(r: AuditLog) -> dict:
         "ts": r.ts.isoformat(),
         "key_id_prefix": r.key_id_prefix,
         "controller": r.controller,
+        "sitemanager_connection": r.sitemanager_connection,
         "target": r.target,
         "outcome": r.outcome,
         "error_kind": r.error_kind,
@@ -44,6 +44,7 @@ def _audit_key(r: AuditLog) -> tuple:
 async def list_audit(
     request: Request,
     controller: str | None = Query(None),
+    sitemanager_connection: str | None = Query(None),
     outcome: str | None = Query(None),
     since: str | None = Query(None),
     until: str | None = Query(None),
@@ -56,16 +57,18 @@ async def list_audit(
     stmt = select(AuditLog)
     if controller is not None:
         stmt = stmt.where(AuditLog.controller == controller)
+    if sitemanager_connection is not None:
+        stmt = stmt.where(AuditLog.sitemanager_connection == sitemanager_connection)
     if outcome is not None:
         stmt = stmt.where(AuditLog.outcome == outcome)
     if since is not None:
         try:
-            stmt = stmt.where(AuditLog.ts >= datetime.fromisoformat(since))
+            stmt = stmt.where(AuditLog.ts >= parse_ts_bound(since))
         except ValueError:
             raise HTTPException(status_code=400, detail="invalid 'since' timestamp")
     if until is not None:
         try:
-            stmt = stmt.where(AuditLog.ts <= datetime.fromisoformat(until))
+            stmt = stmt.where(AuditLog.ts <= parse_ts_bound(until))
         except ValueError:
             raise HTTPException(status_code=400, detail="invalid 'until' timestamp")
     if q is not None:
