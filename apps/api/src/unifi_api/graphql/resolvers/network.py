@@ -34,6 +34,7 @@ from unifi_core.mac import mac_equal
 
 from unifi_api.graphql.context import GraphQLContext
 from unifi_api.graphql.permissions import IsRead
+from unifi_api.graphql.scalars import BigInt
 from unifi_api.graphql.types.incident_evidence import IncidentEvidence
 from unifi_api.graphql.types.network.acl import AclRule
 from unifi_api.graphql.types.network.ap_group import ApGroup
@@ -67,6 +68,7 @@ from unifi_api.graphql.types.network.firewall import (
     LegacyFirewallRule,
 )
 from unifi_api.graphql.types.network.gateway_settings import GatewaySettings
+from unifi_api.graphql.types.network.ips_suppression import IpsSuppressions
 from unifi_api.graphql.types.network.mdns import MdnsSettings
 from unifi_api.graphql.types.network.nat import NatRule
 from unifi_api.graphql.types.network.network import Network
@@ -120,6 +122,14 @@ from unifi_api.services.incident_evidence import (
     network_site,
     presentation,
     require_product,
+)
+from unifi_api.services.traffic_flow_query import (
+    UNKNOWN_SOURCE_NAME,
+    InvalidTrafficFlowFilter,
+    TrafficFlowQueryRejected,
+    build_query,
+    is_rejection,
+    is_unknown_source_name,
 )
 
 # ---------------------------------------------------------------------------
@@ -1321,6 +1331,11 @@ async def _fetch_teleport_settings(ctx: GraphQLContext, controller: str, site: s
 async def _fetch_threat_management_settings(ctx: GraphQLContext, controller: str, site: str) -> Any:
     key = f"network/threat-management-settings/{controller}/{site}"
     return await _system_mgr_fetch(ctx, controller, site, key, "get_threat_management_settings")
+
+
+async def _fetch_ips_suppressions(ctx: GraphQLContext, controller: str, site: str) -> Any:
+    key = f"network/ips-suppressions/{controller}/{site}"
+    return await _system_mgr_fetch(ctx, controller, site, key, "list_ips_suppressions")
 
 
 async def _fetch_threat_posture(ctx: GraphQLContext, controller: str, site: str, period: str) -> Any:
@@ -3711,6 +3726,20 @@ class NetworkQuery:
 
     @strawberry.field(
         permission_classes=[IsRead],
+        description="List IPS signature suppressions and detection exclusions.",
+    )
+    async def ips_suppressions(
+        self,
+        info: Info,
+        controller: strawberry.ID,
+        site: str = "default",
+    ) -> IpsSuppressions:
+        ctx: GraphQLContext = info.context
+        raw = await _fetch_ips_suppressions(ctx, controller, site)
+        return IpsSuppressions.from_manager_output(raw, redact_sensitive=ctx.redact_sensitive_fields)
+
+    @strawberry.field(
+        permission_classes=[IsRead],
         description="Get CyberSecure threat posture for HOUR, DAY, WEEK, or MONTH using a Network session.",
     )
     async def threat_posture(
@@ -4030,7 +4059,11 @@ class NetworkQuery:
 
     @strawberry.field(
         permission_classes=[IsRead],
-        description="Query historical traffic flows (Insights > Flows), paginated.",
+        description=(
+            "Query historical traffic flows (Insights > Flows), paginated. Some controller versions serve "
+            "at most 5,000 per query (see truncated), and on those a broad query can omit medium/high-risk "
+            "and blocked flows that a single-value query returns: query those on their own."
+        ),
     )
     async def traffic_flows(
         self,
@@ -4038,34 +4071,67 @@ class NetworkQuery:
         controller: strawberry.ID,
         site: str = "default",
         within_hours: int = 24,
-        time_from: int | None = None,
-        time_to: int | None = None,
+        time_from: BigInt | None = None,
+        time_to: BigInt | None = None,
         search_text: str | None = None,
+        risk: list[str] | None = None,
+        action: list[str] | None = None,
+        direction: list[str] | None = None,
+        protocol: list[str] | None = None,
+        service: list[str] | None = None,
+        source_mac: list[str] | None = None,
+        source_ip: list[str] | None = None,
+        source_name: list[str] | None = None,
+        source_network_id: list[str] | None = None,
+        source_port: list[int] | None = None,
+        destination_domain: list[str] | None = None,
+        destination_ip: list[str] | None = None,
+        destination_port: list[int] | None = None,
+        destination_region: list[str] | None = None,
         page_size: int = 100,
         cursor: str | None = None,
     ) -> TrafficFlowPage:
-        from unifi_core.network.models.traffic_flows import TrafficFlowQuery
-
         ctx: GraphQLContext = info.context
         page = _decode_flow_cursor(cursor)
         if (time_from is None) != (time_to is None):
-            raise ValueError("provide both time_from and time_to, or use within_hours")
+            raise InvalidTrafficFlowFilter("provide both time_from and time_to, or use within_hours")
         if time_from is None:
             if within_hours < 1 or within_hours > 8760:
-                raise ValueError("within_hours must be between 1 and 8760")
+                raise InvalidTrafficFlowFilter("within_hours must be between 1 and 8760")
             now_ms = int(time.time() * 1000)
             time_from, time_to = now_ms - within_hours * 3600 * 1000, now_ms
-        query = TrafficFlowQuery(
+        query = build_query(
             time_from=time_from,
             time_to=time_to,
             page_number=page,
             page_size=max(1, min(page_size, 1000)),
             search_text=search_text,
+            risk=risk,
+            action=action,
+            direction=direction,
+            protocol=protocol,
+            service=service,
+            source_mac=source_mac,
+            source_ip=source_ip,
+            source_host=source_name,
+            source_network_id=source_network_id,
+            source_port=source_port,
+            destination_domain=destination_domain,
+            destination_ip=destination_ip,
+            destination_port=destination_port,
+            destination_region=destination_region,
         )
-        result = await _fetch_traffic_flows(ctx, controller, site, query)
+        try:
+            result = await _fetch_traffic_flows(ctx, controller, site, query)
+        except Exception as exc:
+            if is_unknown_source_name(exc):
+                raise InvalidTrafficFlowFilter(UNKNOWN_SOURCE_NAME) from None
+            if is_rejection(exc):
+                raise TrafficFlowQueryRejected() from None
+            raise
         items = [TrafficFlow.from_manager_output(f) for f in result.get("flows", [])]
         next_cursor = _encode_flow_cursor(page + 1) if result.get("has_next") else None
-        return TrafficFlowPage(items=items, next_cursor=next_cursor)
+        return TrafficFlowPage(items=items, next_cursor=next_cursor, truncated=bool(result.get("truncated")))
 
     @strawberry.field(
         permission_classes=[IsRead],

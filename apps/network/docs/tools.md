@@ -1,6 +1,6 @@
 # Tool Catalog
 
-The UniFi Network MCP server exposes 217 tools, all prefixed with `unifi_`. Read-only tools are always available. Mutating tools are controlled by the [permission system](permissions.md).
+The UniFi Network MCP server exposes 221 tools, all prefixed with `unifi_`. Read-only tools are always available. Mutating tools are controlled by the [permission system](permissions.md).
 
 Standard MCP clients should use `tools/list` for currently registered tools. For compact manifest-backed metadata in lazy workflows, call the `unifi_tool_index` compatibility meta-tool at runtime, or inspect `src/unifi_network_mcp/tools_manifest.json`. In `meta_only` mode, the index initially contains only meta-tools; executing a known domain tool lazily registers its module, so later index results can include those loaded tools.
 
@@ -111,13 +111,16 @@ This tool is read-only. Controller secrets (such as `utm_token`) and unverified 
 - `unifi_update_client_group` — Update an existing group
 - `unifi_delete_client_group` — Delete a group (requires delete permission)
 
-## MAC ACL Rules (5 tools)
+## MAC ACL Rules (6 tools)
 
 - `unifi_list_acl_rules` — List MAC ACL rules, optionally filtered by network/VLAN
 - `unifi_get_acl_rule_details` — Get rule details by ID
 - `unifi_create_acl_rule` — Create a Layer 2 access control rule
 - `unifi_update_acl_rule` — Update an existing rule
 - `unifi_delete_acl_rule` — Delete a rule (requires delete permission)
+- `unifi_set_acl_rule_order` — Reorder a network's rule chain
+
+Rule order is each rule's `acl_index`: lower numbers are evaluated first. To reorder a whole chain, pass every rule ID from `unifi_list_acl_rules`, in the new order, to `unifi_set_acl_rule_order`: it checks the IDs against a fresh read, previews first, applies only with `confirm=true` and reads the order back. To move one rule, change its `acl_index` with `unifi_update_acl_rule`; leave gaps between index values (10, 20, 30) so one rule can move without renumbering the rest.
 
 ## Traffic Routes (5 tools)
 
@@ -304,7 +307,7 @@ inspect its `mutation_applied` state and resource ID before retrying or cleaning
 ## System (12 tools)
 
 - `unifi_get_system_info` — Controller version, uptime, resource usage
-- `unifi_get_network_health` — Per-subsystem health (WAN, LAN, WLAN, VPN)
+- `unifi_get_network_health` — Per-subsystem health (WAN, WWW, LAN, WLAN, VPN), including WAN connectivity-monitor availability and latency
 - `unifi_get_site_settings` — Site identity, country, timezone, connectivity monitor and NTP servers
 - `unifi_get_mgmt_settings` — Device management settings (device SSH, debug tools, auto-upgrade); stored credentials reported as present/absent
 - `unifi_get_snmp_settings` — SNMP v1/v2c and SNMPv3 state (secrets redacted)
@@ -331,6 +334,32 @@ Set via `UNIFI_TOOL_REGISTRATION_MODE`. Lazy mode is recommended for LLM clients
 `DAY` (default), `WEEK`, or `MONTH`, plus gateway signature status. Missing values
 remain null. Signature and summary timestamps use Unix milliseconds. The typed
 settings read also exposes the controller's category selection preference.
+
+`unifi_list_ips_suppressions` lists signature suppressions and detection exclusions
+from the `ips_suppression` settings section (verified on Network 11.0):
+
+- `suppressions`: one entry per signature and target, with `signature_id`, `signature`,
+  `category`, `scope` (`global`, `source`, `destination`, `both`, or null if unknown),
+  `mode` and `target`. The raw `suppression_type` and `direction` are kept.
+- `exclusions`: addresses excluded from all detection, with the same scope and target fields.
+
+The controller records no creation time. A missing or unreadable section is an error,
+never an empty list.
+
+`unifi_create_ips_suppression` suppresses one signature (`signature_id`, with `gid`
+defaulting to 1) for all traffic (`scope: global`) or for one `target` in one direction
+(`source`, `destination`, `both`). A target is an IPv4 or IPv6 address or a CIDR subnet.
+The change merges into the signature's existing suppression, and one already in place
+changes nothing. A target for a signature suppressed for all traffic is refused. An
+optional `signature` name and `category` code are stored with a new suppression, and the
+controller refuses an unknown category.
+
+`unifi_delete_ips_suppression` removes a signature's whole suppression, or one `target`
+(optionally in one `scope`). Removing the last target removes the suppression.
+
+Both preview the signature's live entries before and after, apply with `confirm=true`,
+read the section back to verify, and need a Network session (an API key alone can read
+suppressions but not change them).
 
 `unifi_update_threat_management_settings` accepts partial `update_data`:
 

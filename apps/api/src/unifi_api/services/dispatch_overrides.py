@@ -68,6 +68,9 @@ DISPATCH_OVERRIDES: dict[str, tuple[str, str]] = {
     "unifi_update_nat_rule": ("nat_manager", "update_nat_rule_verified"),
     "unifi_delete_nat_rule": ("nat_manager", "delete_nat_rule_verified"),
     "unifi_toggle_nat_rule": ("nat_manager", "toggle_nat_rule_verified"),
+    # ACL ordering previews against the live chain, so the AST walker binds the
+    # read call; dispatch must point at the write.
+    "unifi_set_acl_rule_order": ("acl_manager", "set_acl_rule_order"),
     # =========================================================================
     # Network — lookup-then-act tools whose preview needs current state
     # =========================================================================
@@ -102,6 +105,8 @@ DISPATCH_OVERRIDES: dict[str, tuple[str, str]] = {
     "unifi_update_snmp_settings": ("system_manager", "update_settings"),
     "unifi_update_mdns_settings": ("system_manager", "update_mdns_settings"),
     "unifi_update_threat_management_settings": ("system_manager", "update_threat_management_settings"),
+    "unifi_create_ips_suppression": ("system_manager", "create_ips_suppression"),
+    "unifi_delete_ips_suppression": ("system_manager", "delete_ips_suppression"),
     # Auto-backup update pre-fetches get_autobackup_settings for the preview.
     "unifi_update_autobackup_settings": ("system_manager", "update_autobackup_settings"),
     # Firewall: tool layer pre-fetches list to find policy by id.
@@ -197,6 +202,26 @@ DISPATCH_OVERRIDES: dict[str, tuple[str, str]] = {
     "access_update_policy": ("policy_manager", "apply_update_policy"),
     "access_create_visitor": ("visitor_manager", "apply_create_visitor"),
     "access_delete_visitor": ("visitor_manager", "apply_delete_visitor"),
+    # =========================================================================
+    # InnerSpace — preview/execute split (preview_X + apply_X)
+    # =========================================================================
+    # The API preview is request-only, so only apply_X is ever dispatched. It
+    # runs in the controller's write turn, re-reads the project and reads back after one send.
+    "innerspace_create_walls": ("wall_manager", "apply_create_walls"),
+    "innerspace_update_walls": ("wall_manager", "apply_update_walls"),
+    "innerspace_remove_walls": ("wall_manager", "apply_remove_walls"),
+    "innerspace_create_wall_type": ("wall_type_manager", "apply_create_wall_type"),
+    "innerspace_update_wall_type": ("wall_type_manager", "apply_update_wall_type"),
+    "innerspace_create_attenuation_objects": ("attenuation_manager", "apply_create_attenuation_objects"),
+    "innerspace_update_attenuation_objects": ("attenuation_manager", "apply_update_attenuation_objects"),
+    "innerspace_remove_attenuation_objects": ("attenuation_manager", "apply_remove_attenuation_objects"),
+    "innerspace_create_attenuation_object_type": ("attenuation_manager", "apply_create_attenuation_object_type"),
+    "innerspace_update_attenuation_object_type": ("attenuation_manager", "apply_update_attenuation_object_type"),
+    "innerspace_rename_floor_plan": ("floor_plan_manager", "apply_rename_floor_plan"),
+    "innerspace_set_floor_attenuation": ("floor_plan_manager", "apply_set_floor_attenuation"),
+    "innerspace_reorder_floor_plans": ("floor_plan_manager", "apply_reorder_floor_plans"),
+    "innerspace_set_plan_scale": ("floor_plan_manager", "apply_set_plan_scale"),
+    "innerspace_set_project_unit": ("project_settings_manager", "apply_set_project_unit"),
 }
 
 
@@ -1091,6 +1116,35 @@ def _translate_threat_management_update(args: dict[str, Any]) -> tuple[tuple[Any
     return (), {"update_data": threat_management_to_controller_update(args["update_data"])}
 
 
+def _ips_suppression_request(model: Any, args: dict[str, Any], fields: tuple[str, ...]) -> Any:
+    """Build the core request; a refusal names the field and problem, never the rejected value."""
+    from pydantic import ValidationError
+
+    try:
+        return model(**{key: args[key] for key in fields if key in args})
+    except ValidationError as exc:
+        problems = []
+        for error in exc.errors():
+            where = ".".join(str(part) for part in error["loc"])
+            message = error["msg"].removeprefix("Value error, ")
+            problems.append(f"{where}: {message}" if where else message)
+        raise ValueError(f"Invalid IPS suppression arguments: {'; '.join(problems)}") from None
+
+
+def _translate_ips_suppression_create(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    from unifi_core.network.models.ips_suppression import IpsSuppressionCreate
+
+    fields = ("signature_id", "gid", "scope", "target", "signature", "category")
+    return (), {"request": _ips_suppression_request(IpsSuppressionCreate, args, fields)}
+
+
+def _translate_ips_suppression_delete(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    from unifi_core.network.models.ips_suppression import IpsSuppressionDelete
+
+    fields = ("signature_id", "gid", "target", "scope")
+    return (), {"request": _ips_suppression_request(IpsSuppressionDelete, args, fields)}
+
+
 def _translate_vpn_alternate_address(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
     from unifi_core.network.models.vpn import validate_alternate_address_update
 
@@ -1758,6 +1812,18 @@ def _innerspace_page_result(result: Any, args: dict[str, Any], _manager: Any) ->
     return page_with_limit(result, args.get("limit", DEFAULT_LIMIT))
 
 
+def _traffic_flows_result(result: Any, _args: dict[str, Any], _manager: Any) -> ShapedReadResult:
+    """A flow page with its paging fields (truncated among them) kept beside the rows."""
+    from unifi_api.graphql.types.network.traffic_flow import TrafficFlow
+
+    if not isinstance(result, dict):
+        return ShapedReadResult({"success": True}, "flows")
+    page = {key: value for key, value in result.items() if key != "flows"}
+    rows = [TrafficFlow.from_manager_output(flow).to_dict() for flow in result.get("flows") or []]
+    render_hints = {key: value for key, value in TrafficFlow.render_hint("list").items() if key != "kind"}
+    return ShapedReadResult({**page, "success": True, "flows": rows}, "flows", render_hints)
+
+
 UNSUPPORTED_ACTION_PARAMETERS: dict[str, frozenset[str]] = {}
 
 DirectResultAdapter = Callable[[dict[str, Any]], tuple[bool, Any]]
@@ -1767,7 +1833,16 @@ DISPATCH_DIRECT_RESULT_ADAPTERS: dict[str, DirectResultAdapter] = {
     "protect_get_snapshot": _snapshot_direct_result,
 }
 
+
+def _drive_disk_stats_result(result: Any, args: dict[str, Any], _manager: Any) -> dict[str, Any]:
+    """Disk stats without each disk's samples unless include_samples asks for them, as REST answers them."""
+    from unifi_api.services.drive import disk_stats_view
+
+    return disk_stats_view(result, include_samples=args.get("include_samples") is True)
+
+
 DISPATCH_RESULT_ADAPTERS: dict[str, ResultAdapter] = {
+    "drive_get_disk_stats": _drive_disk_stats_result,
     "innerspace_list_walls": _innerspace_page_result,
     "innerspace_list_placed_devices": _innerspace_page_result,
     "protect_get_snapshot": _snapshot_result,
@@ -1777,6 +1852,7 @@ DISPATCH_RESULT_ADAPTERS: dict[str, ResultAdapter] = {
     "protect_alarm_update_rule": _alarm_facade_result,
     "protect_alarm_delete_rule": _alarm_facade_result,
     "protect_delete_recording": _delete_recording_result,
+    "unifi_get_traffic_flows": _traffic_flows_result,
     "unifi_list_clients": _list_clients_result,
     "unifi_get_alerts": _alerts_result,
     "unifi_get_client_details": _client_details_result,
@@ -1794,8 +1870,8 @@ DISPATCH_RESULT_ADAPTERS: dict[str, ResultAdapter] = {
 
 def _translate_access_users(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
     out = dict(args)
-    limit = out.pop("limit", None)
-    out["page_size"] = limit if isinstance(limit, int) and limit > 0 else 25
+    limit = out.get("limit")
+    out["limit"] = limit if isinstance(limit, int) and limit > 0 else None
     return (), out
 
 
@@ -1849,7 +1925,54 @@ def _translate_sitemanager_query(args):
     return (), SiteManagerMetricsQueryInput.model_validate(args).model_dump(exclude_none=True)
 
 
+def _translate_drive_add_nfs(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """Validate the new client as the Drive MCP tool does, into the manager's connection input."""
+    from unifi_core.drive.models.services import NfsConnectionInput
+
+    connection = NfsConnectionInput(
+        client=args.get("client"),
+        shared_drives=args.get("shared_drives"),
+        async_writes=args.get("async_writes", False),
+    )
+    return (), {"connection": connection}
+
+
+def _translate_drive_update_nfs(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """Validate a replacement grant list as the Drive MCP tool does; omitted fields stay unset.
+
+    A grant passed without ``permission`` keeps the drive's current permission:
+    the manager reads that from the fields the caller set, which validation keeps.
+    """
+    from pydantic import TypeAdapter
+    from unifi_core.drive.models.services import NfsSharedDriveAccess
+
+    shared_drives = args.get("shared_drives")
+    grants = (
+        TypeAdapter(list[NfsSharedDriveAccess]).validate_python(shared_drives) if shared_drives is not None else None
+    )
+    return (), {"client": args.get("client"), "shared_drives": grants, "async_writes": args.get("async_writes")}
+
+
+def _translate_drive_list_logs(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """Validate the filters into the manager's log query, as the Drive MCP tool does."""
+    from unifi_core.drive.models.logs import DriveLogQuery
+
+    return (), {"query": DriveLogQuery(**args)}
+
+
+def _translate_drive_disk_stats(args: dict[str, Any]) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """The window goes to the manager; include_samples only shapes the result."""
+    return (), {"hours": args["hours"]} if "hours" in args else {}
+
+
 DISPATCH_ARG_TRANSLATORS: dict[str, ArgTranslatorSpec] = {
+    "drive_list_logs": _spec(_translate_drive_list_logs, "query"),
+    "drive_get_disk_stats": _spec(_translate_drive_disk_stats, "hours"),
+    # Drive NFS writes: the preview echoes the caller's request, not the validated models.
+    "drive_add_nfs_connection": _spec(_translate_drive_add_nfs, "connection", preserve_public_preview=True),
+    "drive_update_nfs_connection": _spec(
+        _translate_drive_update_nfs, "client", "shared_drives", "async_writes", preserve_public_preview=True
+    ),
     "sitemanager_list_hosts": _spec(_translate_sitemanager_page, "page_size", "next_token"),
     "sitemanager_list_sites": _spec(_translate_sitemanager_page, "page_size", "next_token"),
     "sitemanager_list_devices": _spec(
@@ -1973,7 +2096,7 @@ DISPATCH_ARG_TRANSLATORS: dict[str, ArgTranslatorSpec] = {
     "unifi_list_alarms": _spec(_translate_list_alarms, "archived"),
     # Access public names and pagination aliases.
     "access_create_credential": _spec(_translate_access_credential, "credential_type", "data"),
-    "access_list_users": _spec(_translate_access_users, "page_num", "page_size", "compact"),
+    "access_list_users": _spec(_translate_access_users, "limit", "compact"),
     # Protect wrapper-only aliases and response-shaping switches.
     "protect_alarm_create_rule": _spec(_translate_alarm_create, "fields"),
     "protect_alarm_update_rule": _spec(_translate_alarm_update, "rule_id", "fields"),
@@ -2155,6 +2278,8 @@ DISPATCH_ARG_TRANSLATORS: dict[str, ArgTranslatorSpec] = {
     "unifi_update_snmp_settings": _spec(_translate_snmp_update, "section", "settings_data"),
     "unifi_update_mdns_settings": _spec(_translate_mdns_update, "update_data"),
     "unifi_update_threat_management_settings": _spec(_translate_threat_management_update, "update_data"),
+    "unifi_create_ips_suppression": _spec(_translate_ips_suppression_create, "request"),
+    "unifi_delete_ips_suppression": _spec(_translate_ips_suppression_delete, "request"),
     "unifi_update_vpn_server_alternate_address": _spec(_translate_vpn_alternate_address, "server_id", "update_data"),
     "unifi_update_teleport_settings": _spec(_translate_teleport_update, "update_data"),
     "unifi_update_switch_stp": _spec(_translate_switch_stp, "device_mac", "config_data"),

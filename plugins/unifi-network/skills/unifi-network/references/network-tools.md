@@ -1,4 +1,4 @@
-# Network Server Tool Reference (217 tools)
+# Network Server Tool Reference (221 tools)
 
 Complete reference for `unifi_*` tools. All read tools are always available. Mutating tools require permissions (see main skill for details). Permission variables use the server's config keys (`CLIENT_GROUPS`, `FIREWALL_POLICIES`, `OON_POLICIES`), not the `permission_category` shorthand in `tools_manifest.json` (`client_group`, `firewall`, `oon_policy`); a denied tool's error names the exact variable to set.
 
@@ -357,7 +357,7 @@ Manage the controller's native Dynamic DNS provider entries (Settings → Intern
 ## MAC ACL Rules
 
 <!-- AUTO:tools:acl -->
-5 tools.
+6 tools.
 
 | Tool | Type | Description |
 |------|------|-------------|
@@ -365,11 +365,13 @@ Manage the controller's native Dynamic DNS provider entries (Settings → Intern
 | `unifi_list_acl_rules` | Read | List MAC ACL rules (Policy Engine) for Layer 2 access control. |
 | `unifi_create_acl_rule` | Mutate | Create a new MAC ACL rule for Layer 2 access control within a VLAN. |
 | `unifi_delete_acl_rule` | Mutate | Delete a MAC ACL rule. |
+| `unifi_set_acl_rule_order` | Mutate | Reorder the MAC ACL rule chain for one network. |
 | `unifi_update_acl_rule` | Mutate | Update an existing MAC ACL rule. |
 <!-- /AUTO:tools:acl -->
 
 **Tips:**
 - This is the only category with a delete tool — requires `UNIFI_POLICY_NETWORK_ACL_RULES_DELETE=true`
+- Order is `acl_index` (lower is evaluated first). To reorder a whole chain, pass every rule ID from `unifi_list_acl_rules` in the new order to `unifi_set_acl_rule_order`; it previews first. To move one rule, set its `acl_index` with `unifi_update_acl_rule`.
 
 ---
 
@@ -591,7 +593,7 @@ Manage the controller's native Dynamic DNS provider entries (Settings → Intern
 ## System
 
 <!-- AUTO:tools:system,config -->
-16 tools.
+19 tools.
 
 | Tool | Type | Description |
 |------|------|-------------|
@@ -605,8 +607,11 @@ Manage the controller's native Dynamic DNS provider entries (Settings → Intern
 | `unifi_get_threat_management_settings` | Read | Get site-wide threat management (IDS/IPS) and traffic identification settings. |
 | `unifi_get_threat_posture` | Read | Get CyberSecure threat posture for HOUR, DAY, WEEK, or MONTH, including allowlisted gateway signature status. |
 | `unifi_list_backups` | Read | List available backups on the controller. |
+| `unifi_list_ips_suppressions` | Read | List IPS signature suppressions (one entry per signature and target, with scope global, source, destination, or both) and detection exclu... |
 | `unifi_create_backup` | Mutate | Create a new backup of the controller configuration. |
+| `unifi_create_ips_suppression` | Mutate | Suppress an IPS signature for all traffic, or for one address or CIDR subnet in one direction, and verify persistence. |
 | `unifi_delete_backup` | Mutate | Delete a backup file from the controller. |
+| `unifi_delete_ips_suppression` | Mutate | Remove an IPS signature's suppression, or one of its targets, and verify persistence. |
 | `unifi_update_autobackup_settings` | Mutate | Update auto-backup settings. |
 | `unifi_update_mdns_settings` | Mutate | Update site-wide mDNS service mode, predefined services, or custom services. |
 | `unifi_update_snmp_settings` | Mutate | Update SNMP settings for the site: v1/v2c (enabled, community) and SNMPv3 (enabled_v3, username, x_password). |

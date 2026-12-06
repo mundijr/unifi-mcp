@@ -1,5 +1,7 @@
 # UniFi Drive MCP tools
 
+The Drive server has 22 domain tools: eighteen reads and four writes that preview first. The six shared meta-tools (`drive_tool_index`, `drive_execute`, `drive_batch`, `drive_batch_status`, `drive_batch_cancel`, `drive_load_tools`) are described in [MCP discovery and meta-tools](../../../docs/tool-index.md); permissions and policy gates are in [permissions.md](permissions.md).
+
 Every tool returns `{"success": true, "data": ...}` or `{"success": false, "error": "..."}`. Write tools return a preview (`"requires_confirmation": true`) unless called with `confirm=true`, or the server runs in bypass mode.
 
 Errors never contain the NAS address or credentials. A request that fails names its method, path and HTTP status, plus Drive's own error message when it sends one.
@@ -12,11 +14,15 @@ No parameters. Reads `GET /api/system` and keeps only: `name`, `hostname`, `mode
 
 ## Storage
 
-Both tools read `GET /proxy/drive/api/v2/storage`.
+`drive_list_storage_pools` and `drive_list_disks` read `GET /proxy/drive/api/v2/storage`; `drive_get_storage_usage` reads `GET /proxy/drive/api/v2/storage/usage`.
 
 ### `drive_list_storage_pools`
 
 No parameters. Each pool has `id`, `number`, `status` (for example `noDataProtectionYet` while a RAID 5 pool has a single disk), `prefer_level`, `capacity_bytes`, `used_bytes`, `used_percent`, `initializing_status` and `raid_groups`. Each RAID group has `current_level` and `config_level` (they differ until the pool has enough disks or while it migrates), `current_protection` and `expected_protection` (disk failures survived), `recommended_disk_size`, and Drive's `progress` and `estimate` for a rebuild or expansion.
+
+### `drive_get_storage_usage`
+
+No parameters. Each pool has `pool_id` (the `id` from `drive_list_storage_pools`), `capacity_bytes`, `used_bytes`, `available_bytes`, `used_percent`, and the used space split into `personal_drives_bytes`, `shared_drives_bytes` and `m365_bytes` (Microsoft 365 backups), plus `snapshots_bytes` when Drive reports it. `system_bytes` is the rest (system and other data), worked out the way the Drive web app does; it is left out for a pool with iSCSI or deduplicated data, which the web app counts differently.
 
 ### `drive_list_disks`
 
@@ -41,11 +47,51 @@ No parameters. Each drive has `id`, `name`, `status`, `storage_pool_id`, `quota_
 
 Drive's single-drive endpoint does not return the protection flags or member count.
 
+## Snapshots
+
+Both tools only read. No tool takes, locks, restores or deletes a snapshot.
+
+### `drive_get_snapshot_overview`
+
+No parameters. Reads `GET /proxy/drive/api/v1/systems/snapshot` and returns `shared_drives` and `personal_drives`. Each entry has `drive_type`, `shared_drive_id`, `shared_drive_name` and `shared_drive_status` for a shared drive or `user_id` for a personal drive's owner, then `configured` (whether snapshot settings were ever saved), `snapshot_limit`, `snapshot_count`, `locked_count`, `pending_deletion_count`, `coverage_bytes`, `last_snapshot_time`, `next_snapshot_time`, `paused`, `pause_reason` (such as `ErrSnapshotStorageLow`), `restoring`, `encryption_status` and `schedule`. The schedule has `enabled`, `frequency` (`daily`, `weekly` or `monthly`), `weekdays` (0 is Sunday) for a weekly schedule, `monthdays` (1 to 28, or `L` for the last day) for a monthly one, `interval_minutes`, `start_time` and `end_time` (`H:MM`, the NAS's local time). A drive whose snapshots were never set up is listed with `configured: false` and a limit of 0. Owner names are left out.
+
+### `drive_list_snapshots`
+
+| Parameter | Description |
+|-----------|-------------|
+| `shared_drive_name` | The shared drive's name, not its id, from `drive_list_shared_drives` or `drive_get_snapshot_overview` |
+
+Reads `GET /proxy/drive/api/v1/snapshots/shared/<name>`. Snapshots come newest first. Each has `id`, `name` (left out when Drive has none), `description` (Drive's label, such as `Scheduled Snapshot` for one the schedule took), `created_at` and `locked`. A drive with no snapshots returns an empty list.
+
+- Drive allows letters, digits, `_` and single dots in a shared drive name, and that is all this tool accepts. Any other name is refused before a request is sent.
+- Drive answers a name no shared drive has with 403. The tool then checks the shared drive list and reports the drive as not found; a 403 for a listed drive stays a permission error.
+
+
+## Users and groups
+
+Both tools only read. No tool invites, changes or removes a user or group. User IDs and group IDs are separate families, and neither is a shared drive ID.
+
+### `drive_list_users`
+
+No parameters. Reads `GET /proxy/drive/api/v1/users?type=detail`, which adds the status, roles and owner flag that the plain user list lacks. Each user has `id`, `username`, `full_name`, `email` (left out when unset), `status` (`active`, `deactivated` or `pending`), `access_level`, `roles`, `personal_drive_enabled`, `must_change_password`, `linked_to_ad`, `has_ui_account`, `created_at` and `last_login` (left out when the user never logged in). `access_level` is worked out as Drive's web app does it: `owner` for the console owner, `admin` for any account with a console role, `user` for everyone else. `roles` lists the role keys, such as `super_administrator`; a role without a key, such as a custom one, still makes the user an admin but is not listed. Avatar URLs, SSO identifiers and employee numbers are left out.
+
+### `drive_list_groups`
+
+No parameters. Reads `GET /proxy/drive/api/v2/groups`, the UniFi OS user groups that shared drive access can be granted to. Each group has `id` and `name`. A NAS with no user groups returns an empty list.
+
 ## File services
 
 ### `drive_get_file_services`
 
 No parameters. Returns `smb_enabled`, `nfs_enabled`, `time_machine_enabled`, `custom_domain` and `network_interfaces` (name, port type, link state and speed, address, MAC).
+
+### `drive_get_smb_advanced_settings`
+
+No parameters. Reads `GET /proxy/drive/api/v1/services/smb/advanced-settings` and returns `personal_drive_recycle_enabled`, the web app's SMB Trash for Personal Drives switch (files removed over SMB from a personal drive go to its Trash instead of being deleted), and `personal_drive_recycle_status`: `optimal`, or `migrateFirstFailed` / `migrateFailed` when one or more drives cannot move removed files to Trash yet. Shared drives set SMB Trash per drive, which this tool does not read.
+
+### `drive_get_rsync_settings`
+
+No parameters. Reads `GET /proxy/drive/api/v2/services/rsync/settings` and `GET /proxy/drive/api/v1/systems/info`, and returns `enabled`, `account_configured`, `account_username` and `ssh_enabled`. Rsync runs over SSH, so it does not work while `ssh_enabled` is false; the web app hides its rsync settings then. The account's password is never returned.
 
 ### `drive_set_file_service` (write)
 
@@ -107,3 +153,48 @@ Pass only the fields you want to change — current values are automatically pre
 | `confirm` | `true` removes |
 
 The client can no longer mount anything. No data on the shared drives is touched, and the other clients are kept.
+
+## Logs
+
+### `drive_list_logs`
+
+Reads the system log the Drive web app shows under System Log, newest first, from `GET /proxy/drive/api/v2/systems/logs`. A log entry holds an event name and the values to fill in, so the tool also reads `GET /proxy/drive/api/v2/systems/log-definitions` for each event's title and text.
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `limit` | `50` | Most entries per page, 1 to 500 |
+| `severities` | all | Any of `low`, `medium`, `high`, `very_high` |
+| `category` | all | A category such as `activity`, `storage` or `settings` |
+| `types` | all | Types such as `storagePool`, `drive`, `hotSpare`, `userAccess`, `fanMode` |
+| `keyword` | none | Only entries whose text matches it |
+| `scope` | `all` | `audit` for user and admin actions, `flow` for file activity |
+| `after`, `before` | none | ISO 8601 times with an offset, such as `2026-11-20T00:00:00Z` |
+| `cursor` | none | `next_cursor` from the previous page |
+
+Each entry has `time` (ISO 8601 with the NAS's UTC offset), `severity`, `category`, `type`, `event` (such as `DriveInserted`), `title` and `message`. `message` is the sentence the web app shows, so it names the users, client addresses, drives and pools involved. Entry ids and the ids behind the web app's detail panels are left out.
+
+`next_cursor` is set when there are more entries. Pass it back as `cursor` with the same filters: Drive ties a cursor to the filters it was returned with.
+
+A category is sent to Drive as its list of types, because Drive ignores a category filter. Drive answers an unknown category or type with an empty list, so the tool checks both against the firmware's own definitions first and returns an error listing the valid values instead.
+
+
+## Performance
+
+All three are reads. Drive reports throughput in KB/s.
+
+### `drive_get_network_throughput`
+
+No parameters. Reads `GET /proxy/drive/api/v2/systems/network-io` and returns `receive_kbps`, `transmit_kbps` and the `timestamp` Drive took the sample at. It is the live figure the dashboard's Network Throughput graph shows, not an average.
+
+### `drive_get_fan_profile`
+
+No parameters. Reads `GET /proxy/drive/api/v2/systems/fan-control` and returns `current_profile`, `current_label` and `available_profiles` (each a `profile` and a `label`). Drive's profile names map to the web app's labels: `cooling` is Cooling, `default` is Balanced and `quiet` is Quiet. Fan control aims at a disk temperature range; the profile sets how hard it works for it. There is no tool that changes the profile.
+
+### `drive_get_disk_stats`
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `hours` | `24` | How far back to read, 1 to 2160 (90 days) |
+| `include_samples` | `false` | Also return every bucket's values |
+
+Reads `GET /proxy/drive/api/v2/systems/disk-stats` with a window ending now. Buckets follow the dashboard's steps: 15 minutes under 7 days, 1 hour under 30 days, 6 hours beyond. Returns `window_start`, `window_end`, `interval_seconds`, `sample_count` and `disks`. Each disk has `slot_id` and `bay_type` (as `drive_list_disks` reports them), `type`, `samples_with_data`, `read_kbps_avg`/`_max`, `write_kbps_avg`/`_max`, `temperature_c_latest`/`_max`, `bad_sector_count_latest` and `bad_sector_count_increase`. With `include_samples`, `samples` holds one entry per bucket, oldest first; a bucket Drive has no data for carries only its `time`. `samples_with_data` counts the buckets Drive has data for, which can be far fewer than `sample_count` over a long window.

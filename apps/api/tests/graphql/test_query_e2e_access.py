@@ -158,7 +158,7 @@ def _stub_access_managers(
     fake_event_mgr.list_events = _stub_list_events
 
     fake_system_mgr = MagicMock()
-    fake_system_mgr.list_users = _stub_list_users
+    fake_system_mgr.list_all_users = _stub_list_users
 
     domain_mgrs = {
         ("access", "door_manager"): fake_door_mgr,
@@ -290,7 +290,7 @@ async def test_e2e_cross_resource_query(tmp_path: Path, monkeypatch) -> None:
     app, key, cid = await _bootstrap(tmp_path)
 
     fixture_doors = [{"id": "door1", "name": "Front Door"}]
-    fixture_users = [{"id": "user1", "name": "Alice"}]
+    fixture_users = [{"unique_id": "user1", "full_name": "Alice"}]
     fixture_visitors = [{"id": "vis1", "name": "Bob"}]
     _stub_access_managers(
         monkeypatch,

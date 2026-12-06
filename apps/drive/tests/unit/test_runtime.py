@@ -19,6 +19,17 @@ READ_TOOLS = {
     "drive_get_shared_drive",
     "drive_get_file_services",
     "drive_list_nfs_connections",
+    "drive_list_logs",
+    "drive_get_storage_usage",
+    "drive_get_smb_advanced_settings",
+    "drive_get_rsync_settings",
+    "drive_get_network_throughput",
+    "drive_get_fan_profile",
+    "drive_get_disk_stats",
+    "drive_get_snapshot_overview",
+    "drive_list_snapshots",
+    "drive_list_users",
+    "drive_list_groups",
 }
 WRITE_TOOLS = {
     "drive_set_file_service",

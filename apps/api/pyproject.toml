@@ -42,7 +42,20 @@ dependencies = [
     # Reading and setting the V2 firewall policy order requires Core 0.4.100.
     # Reading one firewall policy per update requires Core 0.4.101.
     # Manual IPv6 DNS servers on network updates, and InnerSpace reads, require Core 0.4.105.
-    "unifi-core[network,protect,access]>=0.4.107,<0.5",
+    # InnerSpace writes, and healing a login-blocked InnerSpace connection, require Core 0.4.108.
+    # UniFi Drive reads and writes, with writes bounded by the operation gate's
+    # budget and NFS client lists written with PATCH, require Core 0.4.109; the
+    # Drive application version and healing a login-paused Drive connection
+    # require Core 0.4.110. Drive needs no product extra: its client is aiohttp,
+    # a Core dependency.
+    # IPS signature suppression writes and the traffic-flow client-name filter's
+    # typed no-match error require Core 0.4.111; refusing a name that resolves to
+    # no MAC, rather than sending an empty filter, requires Core 0.4.112.
+    # An InnerSpace image_scale of None when a map's y scale differs from x requires Core 0.4.110.
+    # A traffic-flow page marked truncated only when its rows stop early (not by a lower-bound
+    # count with more pages after it) requires Core 0.4.113.
+    # Creating a static DNS record enabled when `enabled` is left out requires Core 0.4.114.
+    "unifi-core[network,protect,access]>=0.4.114,<0.5",
     # The API server is a deployable Network client too. Pin the authentication
     # transport exactly so a released API version has a reproducible login stack
     # even when installed from PyPI without the workspace uv.lock.

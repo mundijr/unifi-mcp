@@ -79,6 +79,7 @@ async def list_widgets():
         ("access", "unifi_access_mcp"),
         ("sitemanager", "unifi_sitemanager_mcp"),
         ("innerspace", "unifi_innerspace_mcp"),
+        ("drive", "unifi_drive_mcp"),
     ):
         empty_manifest = root / f"apps/{product}/src/{package}/tools_manifest.json"
         empty_manifest.parent.mkdir(parents=True)
@@ -101,6 +102,9 @@ def _build_access_managers():
     return {}
 
 def _build_innerspace_managers():
+    return {}
+
+def _build_drive_managers():
     return {}
 """.lstrip()
     )
@@ -411,7 +415,7 @@ def test_repository_catalog_is_complete_with_documented_exclusions() -> None:
 
     payload = json.loads(generator.render_catalog(REPO_ROOT))
 
-    assert len(payload["actions"]) == 314
+    assert len(payload["actions"]) == 355
     assert [item["name"] for item in payload["excluded"]] == [
         "access_subscribe_events",
         "protect_get_incident_evidence",
@@ -497,6 +501,7 @@ def test_makefile_generates_catalog_after_product_manifests_and_checks_drift() -
         "make -C apps/access manifest",
         "make -C apps/sitemanager manifest",
         "make -C apps/innerspace manifest",
+        "make -C apps/drive manifest",
         "scripts/generate_api_action_catalog.py",
         "make skill-references",
         "make server-manifests",
@@ -602,7 +607,7 @@ def test_account_optional_metric_interval_needs_explicit_default_translator(tmp_
 
     generator = _load_generator()
     _write_synthetic_repo(tmp_path)
-    for product in ("network", "protect", "access", "innerspace"):
+    for product in ("network", "protect", "access", "innerspace", "drive"):
         path, _ = _manifest(tmp_path, product)
         path.write_text(json.dumps({"tools": [], "module_map": {}}))
     _write_cloud_tool(tmp_path)
@@ -634,3 +639,17 @@ def test_all_nine_cloud_methods_are_generated():
         "sitemanager_get_sdwan_config": ("sdwan_manager", "get_config"),
         "sitemanager_get_sdwan_config_status": ("sdwan_manager", "get_config_status"),
     }
+
+
+def test_every_innerspace_catalog_category_is_a_policy_gate_category():
+    """The API applies UNIFI_POLICY_INNERSPACE_* gates to catalog categories as they are, so each must be a key
+    of the MCP server's category map, or a gate the server honours would not reach the API action."""
+    from unifi_innerspace_mcp.categories import INNERSPACE_CATEGORY_MAP
+
+    catalog = json.loads((REPO_ROOT / "apps/api/src/unifi_api/action_catalog.json").read_text())
+    categories = {entry["category"] for entry in catalog["actions"] if entry["product"] == "innerspace"}
+
+    assert categories
+    assert categories <= set(INNERSPACE_CATEGORY_MAP)
+    # The API reads UNIFI_POLICY_INNERSPACE_<category>_* by the catalog category itself, so the server must too.
+    assert all(INNERSPACE_CATEGORY_MAP[category] == category for category in categories)

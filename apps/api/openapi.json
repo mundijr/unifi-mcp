@@ -1031,7 +1031,8 @@
                 "network",
                 "protect",
                 "access",
-                "innerspace"
+                "innerspace",
+                "drive"
               ],
               "type": "string"
             },
@@ -1173,7 +1174,8 @@
                     "network",
                     "protect",
                     "access",
-                    "innerspace"
+                    "innerspace",
+                    "drive"
                   ],
                   "type": "string"
                 },
@@ -1733,6 +1735,31 @@
           "data"
         ],
         "title": "Detail[GatewaySettingsModel]",
+        "type": "object"
+      },
+      "Detail_IpsSuppressionsModel_": {
+        "additionalProperties": true,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/IpsSuppressionsModel"
+          },
+          "render_hint": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Render Hint"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "Detail[IpsSuppressionsModel]",
         "type": "object"
       },
       "Detail_MdnsSettingsModel_": {
@@ -3989,6 +4016,192 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "IpsExclusionModel": {
+        "additionalProperties": true,
+        "properties": {
+          "direction": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Raw controller direction.",
+            "title": "Direction"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Raw controller target kind, such as ip or subnet.",
+            "title": "Mode"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "source, destination, or both; null if unknown.",
+            "title": "Scope"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Excluded address, subnet, or network.",
+            "title": "Target"
+          }
+        },
+        "title": "IpsExclusionModel",
+        "type": "object"
+      },
+      "IpsSuppressionModel": {
+        "additionalProperties": true,
+        "properties": {
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Signature category.",
+            "title": "Category"
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Raw controller direction.",
+            "title": "Direction"
+          },
+          "gid": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Signature generator ID.",
+            "title": "Gid"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Raw controller target kind, such as ip or subnet.",
+            "title": "Mode"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "global, source, destination, or both; null if unknown.",
+            "title": "Scope"
+          },
+          "signature": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Signature name.",
+            "title": "Signature"
+          },
+          "signature_id": {
+            "description": "Signature ID.",
+            "title": "Signature Id",
+            "type": "integer"
+          },
+          "suppression_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Raw controller type, such as all or track.",
+            "title": "Suppression Type"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Suppressed address, subnet, or network.",
+            "title": "Target"
+          }
+        },
+        "title": "IpsSuppressionModel",
+        "type": "object"
+      },
+      "IpsSuppressionsModel": {
+        "additionalProperties": true,
+        "properties": {
+          "exclusions": {
+            "description": "Addresses excluded from all detection.",
+            "items": {
+              "$ref": "#/components/schemas/IpsExclusionModel"
+            },
+            "title": "Exclusions",
+            "type": "array"
+          },
+          "suppressions": {
+            "description": "One entry per signature and target.",
+            "items": {
+              "$ref": "#/components/schemas/IpsSuppressionModel"
+            },
+            "title": "Suppressions",
+            "type": "array"
+          }
+        },
+        "title": "IpsSuppressionsModel",
         "type": "object"
       },
       "KnownFaceModel": {
@@ -7555,46 +7768,6 @@
         "title": "Page[SmartDetectionModel]",
         "type": "object"
       },
-      "Page_TrafficFlowModel_": {
-        "additionalProperties": true,
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/TrafficFlowModel"
-            },
-            "title": "Items",
-            "type": "array"
-          },
-          "next_cursor": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Next Cursor"
-          },
-          "render_hint": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Render Hint"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "title": "Page[TrafficFlowModel]",
-        "type": "object"
-      },
       "Page_TrafficRouteModel_": {
         "additionalProperties": true,
         "properties": {
@@ -10537,6 +10710,18 @@
             ],
             "title": "Port"
           },
+          "region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Region (uppercase country code) the controller records for the address; null if none.",
+            "title": "Region"
+          },
           "zone_name": {
             "anyOf": [
               {
@@ -10668,6 +10853,13 @@
             ],
             "title": "Id"
           },
+          "policies": {
+            "items": {
+              "$ref": "#/components/schemas/TrafficFlowPolicyModel"
+            },
+            "title": "Policies",
+            "type": "array"
+          },
           "protocol": {
             "anyOf": [
               {
@@ -10717,6 +10909,117 @@
           }
         },
         "title": "TrafficFlowModel",
+        "type": "object"
+      },
+      "TrafficFlowPage": {
+        "additionalProperties": true,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TrafficFlowModel"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "render_hint": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Render Hint"
+          },
+          "truncated": {
+            "description": "True when the controller stopped before the window's last flow; narrow the window to read the rest.",
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items",
+          "truncated"
+        ],
+        "title": "TrafficFlowPage",
+        "type": "object"
+      },
+      "TrafficFlowPolicyModel": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "internal_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Policy subtype, such as SIGNATURE or CONNTRACK.",
+            "title": "Internal Type"
+          },
+          "ips_category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "IPS category; null unless the policy is an IPS match.",
+            "title": "Ips Category"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Policy type, such as FIREWALL or INTRUSION_PREVENTION.",
+            "title": "Type"
+          }
+        },
+        "title": "TrafficFlowPolicyModel",
         "type": "object"
       },
       "TrafficFlowStatisticsModel": {
@@ -17969,6 +18272,1386 @@
         ]
       }
     },
+    "/v1/sites/{site_id}/drive/disk-stats": {
+      "get": {
+        "description": "Each disk's temperature, read and write throughput (KB/s) and bad sector count over the last hours, summarized per disk. Buckets are 15 minutes under 7 days, 1 hour under 30 days, 6 hours beyond. Per-bucket samples only with include_samples; they are large over long windows. The path site_id is ignored. Read-only, through the NAS console session. These IDs are scoped to the UniFi Drive tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "get_drive_disk_stats_v1_sites__site_id__drive_disk_stats_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "How far back to read, in hours, 1 to 2160 (90 days)",
+            "in": "query",
+            "name": "hours",
+            "required": false,
+            "schema": {
+              "default": 24,
+              "description": "How far back to read, in hours, 1 to 2160 (90 days)",
+              "maximum": 2160,
+              "minimum": 1,
+              "title": "Hours",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Also return every bucket's values for each disk: about 12 KB per disk per day at 15-minute buckets, up to about 1 MB for a full NAS over a week or more",
+            "in": "query",
+            "name": "include_samples",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Also return every bucket's values for each disk: about 12 KB per disk per day at 15-minute buckets, up to about 1 MB for a full NAS over a week or more",
+              "title": "Include Samples",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Drive Disk Stats V1 Sites  Site Id  Drive Disk Stats Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Drive disk stats",
+        "tags": [
+          "drive/performance"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/drive/disks": {
+      "get": {
+        "description": "Drive bays and SSD cache slots with the disk in each, its pool membership and SMART health. Empty bays are left out unless include_empty is true. The path site_id is ignored. Read-only, through the NAS console session. These IDs are scoped to the UniFi Drive tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "list_drive_disks_v1_sites__site_id__drive_disks_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Also list empty bays and slots",
+            "in": "query",
+            "name": "include_empty",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Also list empty bays and slots",
+              "title": "Include Empty",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Include SSD cache slots",
+            "in": "query",
+            "name": "include_cache",
+            "required": false,
+            "schema": {
+              "default": true,
+              "description": "Include SSD cache slots",
+              "title": "Include Cache",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Drive Disks V1 Sites  Site Id  Drive Disks Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Drive disks",
+        "tags": [
+          "drive/storage"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/drive/fan-profile": {
+      "get": {
+        "description": "The NAS's fan mode and the modes it offers, with the names the Drive web app shows (Cooling, Balanced, Quiet). The path site_id is ignored. Read-only, through the NAS console session. These IDs are scoped to the UniFi Drive tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "get_drive_fan_profile_v1_sites__site_id__drive_fan_profile_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Drive Fan Profile V1 Sites  Site Id  Drive Fan Profile Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Drive fan profile",
+        "tags": [
+          "drive/performance"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/drive/file-services": {
+      "get": {
+        "description": "Whether SMB, NFS and Time Machine are enabled on the NAS, and the network interfaces clients connect to. The path site_id is ignored. Read-only, through the NAS console session. These IDs are scoped to the UniFi Drive tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "get_drive_file_services_v1_sites__site_id__drive_file_services_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Drive File Services V1 Sites  Site Id  Drive File Services Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Drive file services",
+        "tags": [
+          "drive/file-services"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/drive/groups": {
+      "get": {
+        "description": "The UniFi OS user groups that shared drive access can be granted to, with id and name. The path site_id is ignored. Read-only, through the NAS console session. These IDs are scoped to the UniFi Drive tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "list_drive_groups_v1_sites__site_id__drive_groups_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Drive Groups V1 Sites  Site Id  Drive Groups Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Drive user groups",
+        "tags": [
+          "drive/users"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/drive/logs": {
+      "get": {
+        "description": "The NAS's system log, newest first, as the Drive UI's System Log shows it: time, severity, category, type, event and message. Messages name the users, client addresses, drives and pools involved. One page per call; pass next_cursor back as cursor, with the same filters, for the next. An unknown category or type is a 422. The path site_id is ignored. Read-only, through the NAS console session. These IDs are scoped to the UniFi Drive tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "list_drive_logs_v1_sites__site_id__drive_logs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Most entries per page, 1 to 500",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "description": "Most entries per page, 1 to 500",
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only entries at these severities; repeat the parameter for more than one. Omit for all.",
+            "in": "query",
+            "name": "severities",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only entries at these severities; repeat the parameter for more than one. Omit for all.",
+              "items": {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "very_high"
+                ],
+                "type": "string"
+              },
+              "title": "Severities"
+            }
+          },
+          {
+            "description": "Only entries in this category: activity, storage or settings on current firmware",
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only entries in this category: activity, storage or settings on current firmware",
+              "title": "Category"
+            }
+          },
+          {
+            "description": "Only entries of these types, such as storagePool, drive, hotSpare, userAccess or fanMode; repeat the parameter for more than one",
+            "in": "query",
+            "name": "types",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only entries of these types, such as storagePool, drive, hotSpare, userAccess or fanMode; repeat the parameter for more than one",
+              "title": "Types"
+            }
+          },
+          {
+            "description": "Only entries whose text matches this keyword",
+            "in": "query",
+            "name": "keyword",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only entries whose text matches this keyword",
+              "title": "Keyword"
+            }
+          },
+          {
+            "description": "audit: user and admin actions; flow: file activity; all (default): everything",
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "audit: user and admin actions; flow: file activity; all (default): everything",
+              "enum": [
+                "all",
+                "audit",
+                "flow"
+              ],
+              "title": "Scope"
+            }
+          },
+          {
+            "description": "Only entries after this ISO 8601 time with offset, e.g. 2026-11-20T00:00:00Z",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only entries after this ISO 8601 time with offset, e.g. 2026-11-20T00:00:00Z",
+              "title": "After"
+            }
+          },
+          {
+            "description": "Only entries before this ISO 8601 time with offset",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only entries before this ISO 8601 time with offset",
+              "title": "Before"
+            }
+          },
+          {
+            "description": "next_cursor from the previous page",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "next_cursor from the previous page",
+              "title": "Cursor"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Drive Logs V1 Sites  Site Id  Drive Logs Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Drive system log entries",
+        "tags": [
+          "drive/logs"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/drive/network-throughput": {
+      "get": {
+        "description": "The NAS's network throughput right now: data received and sent, in KB/s. The path site_id is ignored. Read-only, through the NAS console session. These IDs are scoped to the UniFi Drive tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "get_drive_network_throughput_v1_sites__site_id__drive_network_throughput_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Drive Network Throughput V1 Sites  Site Id  Drive Network Throughput Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Drive network throughput",
+        "tags": [
+          "drive/performance"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/drive/nfs-connections": {
+      "get": {
+        "description": "NFS clients allowed to mount shared drives, with the shared drives each may mount and the export path to mount. The path site_id is ignored. Read-only, through the NAS console session. These IDs are scoped to the UniFi Drive tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "list_drive_nfs_connections_v1_sites__site_id__drive_nfs_connections_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Drive Nfs Connections V1 Sites  Site Id  Drive Nfs Connections Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Drive NFS connections",
+        "tags": [
+          "drive/file-services"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/drive/rsync-settings": {
+      "get": {
+        "description": "Whether the rsync service is on, whether a dedicated rsync account is set and its username (never its password), and whether SSH, which rsync needs, is on. The path site_id is ignored. Read-only, through the NAS console session. These IDs are scoped to the UniFi Drive tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "get_drive_rsync_settings_v1_sites__site_id__drive_rsync_settings_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Drive Rsync Settings V1 Sites  Site Id  Drive Rsync Settings Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Drive rsync settings",
+        "tags": [
+          "drive/file-services"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/drive/shared-drives": {
+      "get": {
+        "description": "Shared drives with their storage pool, usage, quota, status, encryption, snapshot and remote-backup flags. The path site_id is ignored. Read-only, through the NAS console session. These IDs are scoped to the UniFi Drive tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "list_drive_shared_drives_v1_sites__site_id__drive_shared_drives_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Drive Shared Drives V1 Sites  Site Id  Drive Shared Drives Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Drive shared drives",
+        "tags": [
+          "drive/shared-drives"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/drive/shared-drives/{drive_id}": {
+      "get": {
+        "description": "One shared drive by id. Drive omits the protection flags and member count that the list includes. The path site_id is ignored. Read-only, through the NAS console session. These IDs are scoped to the UniFi Drive tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "get_drive_shared_drive_v1_sites__site_id__drive_shared_drives__drive_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "drive_id",
+            "required": true,
+            "schema": {
+              "title": "Drive Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Drive Shared Drive V1 Sites  Site Id  Drive Shared Drives  Drive Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get a Drive shared drive",
+        "tags": [
+          "drive/shared-drives"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/drive/smb-advanced-settings": {
+      "get": {
+        "description": "Whether SMB Trash for personal drives is on (files removed over SMB go to Trash instead of being deleted) and whether every personal drive could move to it. The path site_id is ignored. Read-only, through the NAS console session. These IDs are scoped to the UniFi Drive tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "get_drive_smb_advanced_settings_v1_sites__site_id__drive_smb_advanced_settings_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Drive Smb Advanced Settings V1 Sites  Site Id  Drive Smb Advanced Settings Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Drive SMB advanced settings",
+        "tags": [
+          "drive/file-services"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/drive/snapshot-overview": {
+      "get": {
+        "description": "Every shared and personal drive's snapshot settings and state: snapshot limit and count, locked and pending-deletion counts, space held, last and next snapshot time, whether snapshots are paused and why, and the schedule. A drive whose snapshots were never set up is listed with configured false and a zero limit. The path site_id is ignored. Read-only, through the NAS console session. These IDs are scoped to the UniFi Drive tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "get_drive_snapshot_overview_v1_sites__site_id__drive_snapshot_overview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Drive Snapshot Overview V1 Sites  Site Id  Drive Snapshot Overview Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Drive snapshot overview",
+        "tags": [
+          "drive/snapshots"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/drive/snapshots/shared/{shared_drive_name}": {
+      "get": {
+        "description": "One shared drive's snapshots, newest first (id, name, Drive's label, creation time, locked), by the shared drive's name, not its id: the name the shared drive list or the snapshot overview reports. A name no shared drive has is a 404. The path site_id is ignored. Read-only, through the NAS console session. These IDs are scoped to the UniFi Drive tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "list_drive_snapshots_v1_sites__site_id__drive_snapshots_shared__shared_drive_name__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "shared_drive_name",
+            "required": true,
+            "schema": {
+              "title": "Shared Drive Name",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Drive Snapshots V1 Sites  Site Id  Drive Snapshots Shared  Shared Drive Name  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List a Drive shared drive's snapshots",
+        "tags": [
+          "drive/snapshots"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/drive/storage-pools": {
+      "get": {
+        "description": "Storage pools with capacity, usage and status, and each pool's RAID groups: the RAID level in effect versus the configured one, disk-failure protection, and rebuild or expansion progress. The path site_id is ignored. Read-only, through the NAS console session. These IDs are scoped to the UniFi Drive tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "list_drive_storage_pools_v1_sites__site_id__drive_storage_pools_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Drive Storage Pools V1 Sites  Site Id  Drive Storage Pools Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Drive storage pools",
+        "tags": [
+          "drive/storage"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/drive/storage-usage": {
+      "get": {
+        "description": "Each storage pool's capacity, used and free space, and what the used space is used by: personal drives, shared drives, Microsoft 365 backups, snapshots and the rest (system and other data). pool_id is the id the storage pool list reports. The path site_id is ignored. Read-only, through the NAS console session. These IDs are scoped to the UniFi Drive tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "get_drive_storage_usage_v1_sites__site_id__drive_storage_usage_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Drive Storage Usage V1 Sites  Site Id  Drive Storage Usage Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Drive storage usage",
+        "tags": [
+          "drive/storage"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/drive/system": {
+      "get": {
+        "description": "The NAS console's name, model, MAC, UniFi OS firmware and any available update, device state, uptime, CPU load and temperature, and memory. The path site_id is ignored. Read-only, through the NAS console session. These IDs are scoped to the UniFi Drive tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "get_drive_system_info_v1_sites__site_id__drive_system_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Drive System Info V1 Sites  Site Id  Drive System Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Drive system info",
+        "tags": [
+          "drive/system"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/drive/users": {
+      "get": {
+        "description": "The NAS's users with username, full name, email, status, access level (owner, admin or user), console roles, personal drive and Active Directory flags, and last login. The path site_id is ignored. Read-only, through the NAS console session. These IDs are scoped to the UniFi Drive tool family \u2014 do not pass them to other products' tools.",
+        "operationId": "list_drive_users_v1_sites__site_id__drive_users_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response List Drive Users V1 Sites  Site Id  Drive Users Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Drive users",
+        "tags": [
+          "drive/users"
+        ]
+      }
+    },
     "/v1/sites/{site_id}/dynamic-dns": {
       "get": {
         "operationId": "list_dynamic_dns_v1_sites__site_id__dynamic_dns_get",
@@ -20600,6 +22283,66 @@
         "summary": "Get Ips Events",
         "tags": [
           "network/observability"
+        ]
+      }
+    },
+    "/v1/sites/{site_id}/ips-suppressions": {
+      "get": {
+        "operationId": "list_ips_suppressions_v1_sites__site_id__ips_suppressions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "site_id",
+            "required": true,
+            "schema": {
+              "title": "Site Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Controller UUID; omit to use default",
+            "in": "query",
+            "name": "controller",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Controller UUID; omit to use default",
+              "title": "Controller"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Detail_IpsSuppressionsModel_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Ips Suppressions",
+        "tags": [
+          "network/ips_suppression"
         ]
       }
     },
@@ -25729,6 +27472,7 @@
     },
     "/v1/sites/{site_id}/traffic-flows": {
       "get": {
+        "description": "Some controller versions serve at most 5,000 flows per query (see truncated) and leave rarer records out of a broad one: a query with no risk or action filter, or several risk values, can omit medium/high-risk and blocked flows that a single-value query returns. On those versions, query risky and blocked flows on their own.",
         "operationId": "get_traffic_flows_v1_sites__site_id__traffic_flows_get",
         "parameters": [
           {
@@ -25801,6 +27545,304 @@
             }
           },
           {
+            "description": "Filter by risk (low/medium/high)",
+            "in": "query",
+            "name": "risk",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by risk (low/medium/high)",
+              "title": "Risk"
+            }
+          },
+          {
+            "description": "Filter by action (allowed/blocked)",
+            "in": "query",
+            "name": "action",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by action (allowed/blocked)",
+              "title": "Action"
+            }
+          },
+          {
+            "description": "Filter by direction",
+            "in": "query",
+            "name": "direction",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by direction",
+              "title": "Direction"
+            }
+          },
+          {
+            "description": "Filter by protocol",
+            "in": "query",
+            "name": "protocol",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by protocol",
+              "title": "Protocol"
+            }
+          },
+          {
+            "description": "Filter by service",
+            "in": "query",
+            "name": "service",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by service",
+              "title": "Service"
+            }
+          },
+          {
+            "description": "Filter by source MAC",
+            "in": "query",
+            "name": "source_mac",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by source MAC",
+              "title": "Source Mac"
+            }
+          },
+          {
+            "description": "Filter by source IP",
+            "in": "query",
+            "name": "source_ip",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by source IP",
+              "title": "Source Ip"
+            }
+          },
+          {
+            "description": "Filter by source client or host name, case-insensitive; a MAC also works",
+            "in": "query",
+            "name": "source_name",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by source client or host name, case-insensitive; a MAC also works",
+              "title": "Source Name"
+            }
+          },
+          {
+            "description": "Filter by source network ID",
+            "in": "query",
+            "name": "source_network_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by source network ID",
+              "title": "Source Network Id"
+            }
+          },
+          {
+            "description": "Filter by source port",
+            "in": "query",
+            "name": "source_port",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by source port",
+              "title": "Source Port"
+            }
+          },
+          {
+            "description": "Filter by destination domain",
+            "in": "query",
+            "name": "destination_domain",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by destination domain",
+              "title": "Destination Domain"
+            }
+          },
+          {
+            "description": "Filter by destination IP",
+            "in": "query",
+            "name": "destination_ip",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by destination IP",
+              "title": "Destination Ip"
+            }
+          },
+          {
+            "description": "Filter by destination port",
+            "in": "query",
+            "name": "destination_port",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by destination port",
+              "title": "Destination Port"
+            }
+          },
+          {
+            "description": "Filter by destination region, e.g. NL",
+            "in": "query",
+            "name": "destination_region",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by destination region, e.g. NL",
+              "title": "Destination Region"
+            }
+          },
+          {
             "in": "query",
             "name": "page_size",
             "required": false,
@@ -25852,7 +27894,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page_TrafficFlowModel_"
+                  "$ref": "#/components/schemas/TrafficFlowPage"
                 }
               }
             },

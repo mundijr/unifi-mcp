@@ -1,7 +1,7 @@
 # Changelog
 
 User-visible changes to the UniFi MCP plugins (`unifi-network`, `unifi-protect`,
-`unifi-access`, `unifi-sitemanager` and `unifi-intelligence`), newest first. Each plugin has its own
+`unifi-access`, `unifi-sitemanager`, `unifi-drive`, `unifi-innerspace` and `unifi-intelligence`), newest first. Each plugin has its own
 version. A release that only moves a plugin's server pin links to that server's
 release notes. Every server, the API, the relay and the worker publish their own
 notes on [GitHub Releases](https://github.com/sirkirby/unifi-mcp/releases).
@@ -10,6 +10,70 @@ Read the [plugin upgrade guide](docs/plugin-upgrade.md) before updating an
 existing install.
 
 <!-- New entries go below this line, newest first; the release writeback inserts here. -->
+
+## 2026-12-02 — unifi-innerspace 1.0.0
+
+- New plugin for the InnerSpace server: read floor plans, placed devices and walls on a UniFi console, read plan images as MCP resources, and edit a plan's layout with a preview before every change. It pins `unifi-innerspace-mcp` [0.2.1](https://github.com/sirkirby/unifi-mcp/releases/tag/innerspace/v0.2.1).
+- Setup takes the console login only: host, username and one password source, plus port, TLS and registration settings and the write gates. It refuses any API key and the shared `UNIFI_*` login keys, the setup skill pins the console certificate before a password is entered, and every write stays off until you allow it.
+
+## 2026-12-02 — unifi-network 1.17.3, unifi-protect 1.8.4, unifi-access 1.5.5, unifi-sitemanager 1.1.4, unifi-drive 1.1.2
+
+- Setup treats InnerSpace settings found in an older project settings file as another plugin's settings. They are never copied into this plugin's settings or offered for migration. Nothing else about setup changes.
+
+## 2026-12-02 — unifi-network 1.17.2
+
+- Pins `unifi-network-mcp` [0.53.2](https://github.com/sirkirby/unifi-mcp/releases/tag/network/v0.53.2).
+
+
+## 2026-11-29 — unifi-network 1.17.1
+
+- Pins `unifi-network-mcp` [0.53.1](https://github.com/sirkirby/unifi-mcp/releases/tag/network/v0.53.1).
+
+
+## 2026-11-28 — unifi-network 1.17.0
+
+- Pins `unifi-network-mcp` [0.53.0](https://github.com/sirkirby/unifi-mcp/releases/tag/network/v0.53.0).
+
+
+## 2026-11-28 — unifi-network 1.16.0
+
+- Pins `unifi-network-mcp` [0.52.0](https://github.com/sirkirby/unifi-mcp/releases/tag/network/v0.52.0).
+
+
+## 2026-11-28 — unifi-drive 1.1.1, unifi-network 1.15.1
+
+- The Drive skill counts its 22 tools and says how to use the new ones: page the system log with `next_cursor`, leave disk-stats samples off unless needed, identify scheduled snapshots by their label, and read a user's access level.
+- The network skill's ACL tip points to `unifi_set_acl_rule_order` for reordering a whole rule chain.
+
+## 2026-11-28 — unifi-network 1.15.0, unifi-drive 1.1.0
+
+- Pins `unifi-network-mcp` [0.51.0](https://github.com/sirkirby/unifi-mcp/releases/tag/network/v0.51.0) and `unifi-drive-mcp` [0.2.0](https://github.com/sirkirby/unifi-mcp/releases/tag/drive/v0.2.0).
+
+
+## 2026-11-28 — unifi-drive 1.0.1
+
+- Prepares the Drive tool reference for the log, performance, snapshot and user tools that the next Drive server release adds. Nothing changes in what the plugin does until that release moves its pin.
+
+## 2026-11-28 — unifi-network 1.14.8, unifi-access 1.5.4
+
+- Pins `unifi-network-mcp` [0.50.4](https://github.com/sirkirby/unifi-mcp/releases/tag/network/v0.50.4) and `unifi-access-mcp` [0.10.2](https://github.com/sirkirby/unifi-mcp/releases/tag/access/v0.10.2).
+
+
+## 2026-11-25 — unifi-network 1.14.7
+
+- The network skill's tool reference explains how to reorder MAC ACL rules: order is each rule's `acl_index` (lower is evaluated first), changed with `unifi_update_acl_rule`.
+
+
+## 2026-11-25 — unifi-drive 1.0.0
+
+- New plugin for the UniFi Drive server on a UniFi NAS: storage pools, RAID state, disk SMART health and shared drives, plus preview-first writes that turn SMB, NFS or Time Machine on or off and add, change or remove NFS clients. It pins `unifi-drive-mcp` [0.1.0](https://github.com/sirkirby/unifi-mcp/releases/tag/drive/v0.1.0).
+- Setup takes the NAS's own host, a local account on the NAS and one password source. It never reuses the gateway's host or shared console credentials, and every write stays off until you allow it.
+
+
+## 2026-11-25 — unifi-network 1.14.6, unifi-protect 1.8.3, unifi-access 1.5.3, unifi-sitemanager 1.1.3
+
+- Setup treats UniFi Drive settings found in an older project settings file as another plugin's settings. They are never copied into this plugin's settings or offered for migration. Nothing else about setup changes.
+
 
 ## 2026-11-24 — unifi-network 1.14.5, unifi-protect 1.8.2, unifi-access 1.5.2, unifi-sitemanager 1.1.2
 

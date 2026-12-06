@@ -388,3 +388,52 @@ skill or Write capability, and IDs are scoped to Site Manager. Cloud dependency
 or partial pages must appear as limitations, not an all-clear. Record sanitized
 client versions, OS, candidate commit, plugin version and server pin separately
 from fixture results. Do not mark any scenario tested from packaging checks.
+
+## Drive scenarios
+
+Status: **not yet measured** for any real client or OS. The bundle pins the
+first server release, `unifi-drive-mcp==0.1.0`, which is published. Run each
+scenario with Claude Code, Codex and OpenClaw in isolated profiles, against a
+UniFi NAS with a dedicated local account. Use the existing isolation procedure.
+
+| Scenario | Expected result |
+|---|---|
+| No host | MCP handshake completes in setup mode, offering only the setup-status tool. No request reaches any NAS; the Claude Code session-start notice names `unifi-drive-setup`. |
+| Host, account and one password source | Setup saves `UNIFI_DRIVE_HOST`, `UNIFI_DRIVE_USERNAME` and one password form (masked keychain option, stdin JSON, file or command). After reconnect the server still makes no request until the first call; `drive_get_system_info` then logs in and returns the console's name, model and firmware. Record only those. |
+| Wrong password | The server starts and lists its tools; the first read fails to log in and the setup skill points at the host, account or password source. |
+| Two forms | Raw+file, raw+command and file+command are each refused before publication. Previous settings and options remain byte-identical; no password appears in argv, output or logs. |
+| Shared console input | `UNIFI_HOST`, `UNIFI_USERNAME`, `UNIFI_PORT`, `UNIFI_PASSWORD` (any form), `UNIFI_SSL_FINGERPRINT`, any API key and `--migrate` are refused. Shared gateway settings in the launch environment never reach the NAS. |
+| Writes | With default options a write is refused by policy. With update allowed, `drive_set_file_service` previews first, warns that SMB off stops Time Machine, and applies only with `confirm=true`. Restore the original state afterwards. |
+| Bundled server | Codex and OpenClaw write only `~/.config/unifi-mcp/drive.env` (`%USERPROFILE%\.config\unifi-mcp\drive.env` on Windows). `UNIFI_SETTINGS_FILE` points there; no MCP client entry is created. A manual shadowing entry is refused. |
+| Warm-up | Codex starts the pinned package with no `UNIFI_` variables, settings file or credential, completes initialize, and closes it. |
+| Reconnect and upgrade | Claude reload/new session, Codex new session and OpenClaw new session/Gateway restart after initial setup keep the settings. For this first release, record initial install; measure upgrade once a prior Drive release exists. |
+
+Confirm that the main and setup skills are discovered, there is no support
+skill, and IDs are scoped to Drive. Record sanitized client versions, OS,
+candidate commit, plugin version and server pin separately from fixture
+results. Do not mark any scenario tested from packaging checks.
+
+## InnerSpace scenarios
+
+Status: **not yet measured** for any real client or OS. The bundle pins
+`unifi-innerspace-mcp==0.2.1`. Use a disposable
+console account and a project you may edit, and run each scenario with Claude
+Code, Codex and OpenClaw in isolated profiles.
+
+| Scenario | Expected result |
+|---|---|
+| No host | MCP handshake completes in setup mode. No console request occurs; guidance names the console login, never an API key. |
+| Certificate pin | The setup skill pins the console certificate before asking for a password source. With a pin set, a different certificate on the console port is refused. |
+| One password source | A masked raw password uses Claude's sensitive keychain option, or stdin JSON for the settings helper; a file or command provider is saved alone. Setup validates a provider without running the command or reading the file. After reconnect, `innerspace_get_status` and a floor plan read succeed; record status and counts only. |
+| Two forms | Raw+file, raw+command and file+command are each refused before publication. Previous settings and options remain byte-identical; no password or command argument appears in argv, output or logs. |
+| Refused input | Any API key, the shared `UNIFI_HOST`, `UNIFI_USERNAME` and `UNIFI_PASSWORD`, the global `UNIFI_POLICY_*` and permission keys, the MCP HTTP settings, the redaction switch and `--migrate` are refused. Each refusal names the key, except the API-key and `--migrate` refusals, which are fixed text. Category gates and the operation-gate budgets are refused in Claude Code and accepted for Codex and OpenClaw. No credential is copied or forwarded. |
+| Bundled server | Codex and OpenClaw write only `~/.config/unifi-mcp/innerspace.env` (`%USERPROFILE%\.config\unifi-mcp\innerspace.env` on Windows), readable by the user only. `UNIFI_SETTINGS_FILE` points there; no MCP client entry is created. A manual shadowing entry is refused. |
+| Warm-up | Codex starts the pinned package with no `UNIFI_` variables, settings file or credential, completes initialize, and closes it. It makes no console request. |
+| Writes off by default | A first Codex or OpenClaw setup that gives only the login saves the create, update and delete gates as `false` and the permission mode as `confirm`; a write is then refused by policy. Claude Code's options default the same way. |
+| Write preview | A write without `confirm` returns a preview and changes nothing; with `confirm=True` it reports `mutation_applied` from a fresh read-back. Use a disposable plan and restore it afterwards. |
+| Reconnect and upgrade | Claude reload/new session, Codex new session and OpenClaw new session/Gateway restart after initial setup keep the saved settings. Measure upgrade only once a prior InnerSpace release exists. |
+
+Confirm that the main and setup skills are discovered, there is no support
+skill, and IDs are scoped to InnerSpace. Record sanitized client versions, OS, console and
+InnerSpace versions, candidate commit, plugin version and server pin separately
+from fixture results. Do not mark any scenario tested from packaging checks.

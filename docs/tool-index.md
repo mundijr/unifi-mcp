@@ -35,6 +35,7 @@ Each app exposes the following lazy-loading meta-tools:
 | Access | `access_` | `access_tool_index`, `access_execute`, `access_batch`, `access_batch_status`, `access_batch_cancel`, `access_load_tools` in lazy mode |
 | Site Manager | `sitemanager_` | `sitemanager_tool_index`, `sitemanager_execute`, `sitemanager_batch`, `sitemanager_batch_status`, `sitemanager_batch_cancel`, `sitemanager_load_tools` in lazy mode |
 | InnerSpace | `innerspace_` | `innerspace_tool_index`, `innerspace_execute`, `innerspace_batch`, `innerspace_batch_status`, `innerspace_batch_cancel`, `innerspace_load_tools` in lazy mode |
+| Drive | `drive_` | `drive_tool_index`, `drive_execute`, `drive_batch`, `drive_batch_status`, `drive_batch_cancel`, `drive_load_tools` in lazy mode |
 
 These tools are not replacements for `tools/list`. They are UniFi-specific
 extensions for clients and models that need a compact, filterable catalog or
@@ -161,24 +162,45 @@ See [Site Manager permissions](../apps/sitemanager/docs/permissions.md#meta-tool
 
 ### InnerSpace differences
 
-The InnerSpace server has nine domain tools, all read-only, and it adjusts the
-shared model the same way Site Manager does:
+The InnerSpace server has 24 domain tools: nine reads and 15 writes. It adjusts the shared model this way:
 
-- In `lazy` mode it lists all nine domain tools directly. `innerspace_tool_index`
-  and `innerspace_batch_status` are marked read-only, while `innerspace_execute`,
-  `innerspace_batch`, `innerspace_batch_cancel` and `innerspace_load_tools` are not, so the read-only
-  guarantee covers the nine domain tools and not the meta-tools.
-- In `meta_only` mode the nine tools are reachable only through
+- In `lazy` mode it lists the nine read tools directly. The 15 write tools are
+  not listed directly; reach them through `innerspace_execute`, or list them
+  with `innerspace_load_tools`. `innerspace_tool_index` and
+  `innerspace_batch_status` are marked read-only, while `innerspace_execute`,
+  `innerspace_batch`, `innerspace_batch_cancel` and `innerspace_load_tools`
+  are not, so the read-only
+  annotation covers the nine read tools and not the meta-tools.
+- In `meta_only` mode the domain tools are reachable only through
   `innerspace_execute`, so a client that allows only read-only tools reaches
   none of them.
 - Without a host it starts in setup mode and registers only
   `innerspace_setup_status`, which explains what to set and makes no request.
-- Its categories are `status`, `project`, `floor_plans` and `devices`, for
-  `UNIFI_ENABLED_CATEGORIES` and the `category` filter of `innerspace_tool_index`.
+- Its categories are `status`, `project`, `floor_plans`, `devices`, `walls`,
+  `wall_types` and `attenuation`, for `UNIFI_ENABLED_CATEGORIES`, the
+  `category` filter of `innerspace_tool_index` and the
+  `UNIFI_POLICY_INNERSPACE_<CATEGORY>_<ACTION>` gates.
 - Its tool descriptions say that InnerSpace ids are scoped to the InnerSpace
   tool family and must not be passed to the other servers.
 
 See [InnerSpace permissions](../apps/innerspace/docs/permissions.md#meta-tools-and-read-only-clients).
+
+### Drive differences
+
+The Drive server has 22 domain tools: eighteen reads and four writes that preview
+before they change anything. It follows the shared model, with these points:
+
+- In `lazy` mode it lists only the meta-tools, like Network, Protect and
+  Access. The domain tools are reached through `drive_execute`, `drive_batch`
+  or `drive_load_tools`.
+- Without a host it starts in setup mode and registers only
+  `drive_setup_status`, which explains what to set and makes no request. With
+  a host it still makes no request at startup: the first tool call logs in.
+- Its tool modules are `system`, `storage`, `shared_drives`, `file_services`,
+  `nfs`, `logs`, `performance`, `snapshots` and `users`, for `UNIFI_ENABLED_CATEGORIES` and the `category` filter of
+  `drive_tool_index`.
+
+See [Drive permissions](../apps/drive/docs/permissions.md).
 
 Standard MCP-only clients remain supported in `eager` mode. In `lazy` and
 `meta_only` modes, `tools/list` is still correct: it reports the tools currently
@@ -221,6 +243,6 @@ When adopting new MCP spec features:
 - map future standard metadata surfaces to the generated manifest before adding
   new bespoke discovery APIs
 - keep OAuth and remote exposure concerns scoped to relay/cloud deployments;
-  the Network, Protect, Access and InnerSpace servers continue to target local
-  console access, and the Site Manager server targets only Ubiquiti's fixed
+  the Network, Protect, Access, InnerSpace and Drive servers continue to target
+  local console access, and the Site Manager server targets only Ubiquiti's fixed
   `api.ui.com` origin

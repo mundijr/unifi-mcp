@@ -5,6 +5,41 @@ lands. Install steps are in the [agent install guide](agent-install.md);
 prerequisites and verification status are in the
 [plugin support matrix](plugin-support.md).
 
+## unifi-innerspace 1.0.0
+
+The new `unifi-innerspace` bundle pins `unifi-innerspace-mcp==0.2.1` and
+supports the same Claude Code, Codex and OpenClaw bundle mechanisms. Real-client
+acceptance is not yet measured.
+
+Setup takes the console login: `UNIFI_INNERSPACE_HOST`,
+`UNIFI_INNERSPACE_USERNAME`, one of `UNIFI_INNERSPACE_PASSWORD`, `_PASSWORD_FILE`
+or `_PASSWORD_COMMAND`, the port, Verify SSL or a certificate fingerprint, and
+the tool registration mode. It also takes the write gates
+`UNIFI_POLICY_INNERSPACE_CREATE`, `_UPDATE` and `_DELETE` (off unless you opt
+in) and `UNIFI_INNERSPACE_TOOL_PERMISSION_MODE` (`confirm` by default, or
+`bypass`), plus, for Codex and OpenClaw, the category gates,
+`UNIFI_INNERSPACE_READ_ONLY`, `UNIFI_INNERSPACE_REQUIRE_PREVIEW_TOKEN`, the
+operation-gate budgets and the MCP content mode. A first Codex or OpenClaw
+setup saves the create, update and delete gates off and the mode as `confirm`
+unless you choose otherwise. API keys, the MCP HTTP settings, the redaction
+switch and the shared `UNIFI_*` login keys are refused. Codex and OpenClaw read
+`~/.config/unifi-mcp/innerspace.env` through the bundled `.mcp.codex.json`;
+Claude Code keeps a raw password in its keychain. There is no earlier InnerSpace
+setup to migrate: remove any `unifi-innerspace` server you registered by hand in
+the client editor, as the earlier README described, since Codex and OpenClaw
+setup refuses while that entry shadows the bundled server.
+
+## unifi-network 1.17.3, unifi-protect 1.8.4, unifi-access 1.5.5, unifi-sitemanager 1.1.4, unifi-drive 1.1.2
+
+These releases ship the shared setup helper with an InnerSpace mode. In these
+five plugins, InnerSpace settings (`UNIFI_INNERSPACE_*` and
+`UNIFI_POLICY_INNERSPACE_*`) found in a project's older
+`.claude/settings.local.json` are treated as another plugin's settings: they are
+never migrated into this plugin's options or reported as shared settings.
+Console credential validation, Site Manager and Drive handling and server
+pins are unchanged. Update these plugins using the ordinary client update steps;
+existing users need no setup rerun.
+
 ## Credentials follow the host (newer Network, Protect and Access server releases)
 
 Newer Network, Protect and Access server releases send the shared
@@ -37,6 +72,28 @@ plugin's host after the migration names the same console. It names the ones
 it leaves behind, without values. These releases do not move the server pin.
 `unifi-sitemanager` 1.0.4 ships the same setup helper; Site Manager setup is
 unchanged.
+
+## unifi-drive 1.0.0
+
+The new `unifi-drive` bundle pins `unifi-drive-mcp==0.1.0` and supports the
+same Claude Code, Codex and OpenClaw bundle mechanisms. Real-client acceptance
+is not yet measured.
+
+The NAS is its own UniFi OS console. Setup takes `UNIFI_DRIVE_HOST`,
+`UNIFI_DRIVE_USERNAME` (a local account on the NAS) and exactly one of
+`UNIFI_DRIVE_PASSWORD`, `_PASSWORD_FILE` or `_PASSWORD_COMMAND`. The gateway's
+shared `UNIFI_HOST`, `UNIFI_USERNAME`, `UNIFI_PASSWORD`, `UNIFI_PORT` and
+`UNIFI_SSL_FINGERPRINT` and any API key are refused and never migrated. Writes
+stay off until allowed and are previewed first. Codex and OpenClaw read
+`~/.config/unifi-mcp/drive.env` through the bundled `.mcp.codex.json`; setup
+creates no MCP client entry. There is no earlier Drive setup to migrate.
+
+The shared setup helper also ships in `unifi-network` 1.14.6, `unifi-protect`
+1.8.3, `unifi-access` 1.5.3 and `unifi-sitemanager` 1.1.3. Their setup and
+server pins are unchanged, except that Drive settings in a project's
+`.claude/settings.local.json` count as another plugin's settings during a
+legacy migration, not as shared console settings. Update them with the
+ordinary client update steps; existing users need no setup rerun.
 
 ## unifi-sitemanager 1.0.0
 

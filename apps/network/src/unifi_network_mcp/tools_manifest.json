@@ -1,5 +1,5 @@
 {
-  "count": 217,
+  "count": 221,
   "generated_by": "scripts/generate_tool_manifest.py",
   "module_map": {
     "unifi_adopt_device": "unifi_network_mcp.tools.devices",
@@ -19,6 +19,7 @@
     "unifi_create_firewall_group": "unifi_network_mcp.tools.firewall",
     "unifi_create_firewall_policy": "unifi_network_mcp.tools.firewall",
     "unifi_create_firewall_zone": "unifi_network_mcp.tools.firewall",
+    "unifi_create_ips_suppression": "unifi_network_mcp.tools.system",
     "unifi_create_nat_rule": "unifi_network_mcp.tools.nat",
     "unifi_create_network": "unifi_network_mcp.tools.network",
     "unifi_create_oon_policy": "unifi_network_mcp.tools.oon",
@@ -42,6 +43,7 @@
     "unifi_delete_firewall_group": "unifi_network_mcp.tools.firewall",
     "unifi_delete_firewall_policy": "unifi_network_mcp.tools.firewall",
     "unifi_delete_firewall_zone": "unifi_network_mcp.tools.firewall",
+    "unifi_delete_ips_suppression": "unifi_network_mcp.tools.system",
     "unifi_delete_nat_rule": "unifi_network_mcp.tools.nat",
     "unifi_delete_network": "unifi_network_mcp.tools.network",
     "unifi_delete_oon_policy": "unifi_network_mcp.tools.oon",
@@ -134,6 +136,7 @@
     "unifi_list_firewall_groups": "unifi_network_mcp.tools.firewall",
     "unifi_list_firewall_policies": "unifi_network_mcp.tools.firewall",
     "unifi_list_firewall_zones": "unifi_network_mcp.tools.firewall",
+    "unifi_list_ips_suppressions": "unifi_network_mcp.tools.system",
     "unifi_list_legacy_firewall_rules": "unifi_network_mcp.tools.firewall",
     "unifi_list_nat_rules": "unifi_network_mcp.tools.nat",
     "unifi_list_networks": "unifi_network_mcp.tools.network",
@@ -158,6 +161,7 @@
     "unifi_rename_device": "unifi_network_mcp.tools.devices",
     "unifi_reorder_firewall_policies": "unifi_network_mcp.tools.firewall",
     "unifi_revoke_voucher": "unifi_network_mcp.tools.hotspot",
+    "unifi_set_acl_rule_order": "unifi_network_mcp.tools.acl",
     "unifi_set_client_fixed_ap": "unifi_network_mcp.tools.clients",
     "unifi_set_client_ip_settings": "unifi_network_mcp.tools.clients",
     "unifi_set_device_ip_settings": "unifi_network_mcp.tools.devices",
@@ -2442,6 +2446,149 @@
         }
       },
       "title": "Create Firewall Zone"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "auth_method": "local_only",
+      "description": "Suppress an IPS signature for all traffic, or for one address or CIDR subnet in one direction, and verify persistence. Adds to the signature's existing suppression. Suppressing hides real detections and requires confirmation; the preview shows the signature's live before/after entries.",
+      "name": "unifi_create_ips_suppression",
+      "permission_action": "create",
+      "permission_category": "system",
+      "schema": {
+        "input": {
+          "properties": {
+            "category": {
+              "description": "IPS category code to store with a new suppression, such as emerging-webapps; the controller refuses an unknown code",
+              "type": "string"
+            },
+            "confirm": {
+              "description": "Apply when true; return a live preview when false",
+              "type": "boolean"
+            },
+            "gid": {
+              "description": "Signature generator ID; 1 for most signatures",
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "scope": {
+              "description": "global suppresses the signature for all traffic; the others only for target in that direction",
+              "enum": [
+                "global",
+                "source",
+                "destination",
+                "both"
+              ],
+              "type": "string"
+            },
+            "signature": {
+              "description": "Signature name to store with a new suppression",
+              "type": "string"
+            },
+            "signature_id": {
+              "description": "Signature ID, as an IPS event reports it",
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "target": {
+              "description": "IPv4 or IPv6 address, or a CIDR subnet such as 192.0.2.0/24; required unless scope is global",
+              "type": "string"
+            }
+          },
+          "required": [
+            "signature_id",
+            "scope"
+          ],
+          "type": "object"
+        },
+        "output": {
+          "additionalProperties": true,
+          "description": "Structured view of the existing UniFi MCP tool response contract.",
+          "properties": {
+            "data": {
+              "anyOf": [
+                {},
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Successful result payload.",
+              "title": "Data"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Actionable error message for handled failures.",
+              "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
+            },
+            "preview": {
+              "anyOf": [
+                {},
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Mutation preview payload returned before confirmation.",
+              "title": "Preview"
+            },
+            "requires_confirmation": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "True when a mutation preview requires caller confirmation.",
+              "title": "Requires Confirmation"
+            },
+            "success": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "True when the tool call succeeded; false for handled errors.",
+              "title": "Success"
+            }
+          },
+          "title": "UniFiToolResponse",
+          "type": "object"
+        }
+      },
+      "title": "Create IPS Suppression"
     },
     {
       "annotations": {
@@ -5620,6 +5767,139 @@
         }
       },
       "title": "Delete Firewall Zone"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "auth_method": "local_only",
+      "description": "Remove an IPS signature's suppression, or one of its targets, and verify persistence. Removing the last target removes the suppression. Requires confirmation; the preview shows the signature's live before/after entries.",
+      "name": "unifi_delete_ips_suppression",
+      "permission_action": "delete",
+      "permission_category": "system",
+      "schema": {
+        "input": {
+          "properties": {
+            "confirm": {
+              "description": "Apply when true; return a live preview when false",
+              "type": "boolean"
+            },
+            "gid": {
+              "description": "Signature generator ID; 1 for most signatures",
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "scope": {
+              "description": "With target: only the entry in this direction; omit for any direction",
+              "enum": [
+                "source",
+                "destination",
+                "both"
+              ],
+              "type": "string"
+            },
+            "signature_id": {
+              "description": "Signature ID of the suppression",
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "target": {
+              "description": "IPv4 or IPv6 address, or a CIDR subnet such as 192.0.2.0/24 to stop suppressing; omit to remove the signature's whole suppression",
+              "type": "string"
+            }
+          },
+          "required": [
+            "signature_id"
+          ],
+          "type": "object"
+        },
+        "output": {
+          "additionalProperties": true,
+          "description": "Structured view of the existing UniFi MCP tool response contract.",
+          "properties": {
+            "data": {
+              "anyOf": [
+                {},
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Successful result payload.",
+              "title": "Data"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Actionable error message for handled failures.",
+              "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
+            },
+            "preview": {
+              "anyOf": [
+                {},
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Mutation preview payload returned before confirmation.",
+              "title": "Preview"
+            },
+            "requires_confirmation": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "True when a mutation preview requires caller confirmation.",
+              "title": "Requires Confirmation"
+            },
+            "success": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "True when the tool call succeeded; false for handled errors.",
+              "title": "Success"
+            }
+          },
+          "title": "UniFiToolResponse",
+          "type": "object"
+        }
+      },
+      "title": "Delete IPS Suppression"
     },
     {
       "annotations": {
@@ -10422,7 +10702,7 @@
         "readOnlyHint": true
       },
       "auth_method": "local_only",
-      "description": "Returns per-subsystem health for WAN, WWW, LAN, WLAN, and VPN: status, device counts (gateways/switches/APs, adopted, disconnected, pending), active user counts, and WAN/WWW details (WAN IP, ISP, latency, drops, last speed test). Use to check WAN connectivity or find which segment is degraded. Fields the controller does not report are omitted; a limited admin role may get no VPN details. For controller-level info (version, uptime), use unifi_get_system_info.",
+      "description": "Returns per-subsystem health for WAN, WWW, LAN, WLAN, and VPN: status, device counts (gateways/switches/APs, adopted, disconnected, pending), active user counts, and WAN/WWW details (WAN IP, ISP, latency, drops, last speed test, per-WAN connectivity-monitor availability and latency). Use to check WAN connectivity or find which segment is degraded. Fields the controller does not report are omitted; a limited admin role may get no VPN details. For controller-level info (version, uptime), use unifi_get_system_info.",
       "name": "unifi_get_network_health",
       "schema": {
         "input": {
@@ -12917,7 +13197,7 @@
         "readOnlyHint": true
       },
       "auth_method": "local_only",
-      "description": "Query historical UniFi Traffic Flows (Insights > Flows). Returns completed flow records \u2014 source/destination (incl. ports and resolved destination domains), service, risk, action, bytes, and timestamps \u2014 for a time window, with server-side filtering and pagination. Supply both time_from and time_to (epoch ms) for an explicit window, or use within_hours. Read-only; one page per call (use page/total_page_count to paginate).",
+      "description": "Query historical UniFi Traffic Flows (Insights > Flows). Returns completed flow records \u2014 source/destination (incl. ports and resolved destination domains), service, risk, action, bytes, and timestamps \u2014 for a time window, with server-side filtering and pagination. Supply both time_from and time_to (epoch ms) for an explicit window, or use within_hours. Read-only; one page per call (use page/total_page_count to paginate). truncated=true means the pages end before the window's last flow, so narrow the window. Some controller versions stop at 5,000 flows per query and leave medium/high-risk and blocked flows out of a broad query (no risk or action filter, or several risk values): query those with a single value.",
       "name": "unifi_get_traffic_flows",
       "schema": {
         "input": {
@@ -15784,6 +16064,105 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
+      "auth_method": "either",
+      "description": "List IPS signature suppressions (one entry per signature and target, with scope global, source, destination, or both) and detection exclusions. Use to explain missing IPS events or audit stale suppressions. The controller records no creation time.",
+      "name": "unifi_list_ips_suppressions",
+      "schema": {
+        "input": {
+          "properties": {},
+          "type": "object"
+        },
+        "output": {
+          "additionalProperties": true,
+          "description": "Structured view of the existing UniFi MCP tool response contract.",
+          "properties": {
+            "data": {
+              "anyOf": [
+                {},
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Successful result payload.",
+              "title": "Data"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Actionable error message for handled failures.",
+              "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
+            },
+            "preview": {
+              "anyOf": [
+                {},
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Mutation preview payload returned before confirmation.",
+              "title": "Preview"
+            },
+            "requires_confirmation": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "True when a mutation preview requires caller confirmation.",
+              "title": "Requires Confirmation"
+            },
+            "success": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "True when the tool call succeeded; false for handled errors.",
+              "title": "Success"
+            }
+          },
+          "title": "UniFiToolResponse",
+          "type": "object"
+        }
+      },
+      "title": "List IPS Suppressions"
+    },
+    {
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
       "auth_method": "local_only",
       "description": "List legacy pre-zone-based firewall rules from the UniFi controller. Use this on sites that still use the legacy firewall engine and return no V2 zone-based firewall policies. Returns ruleset, rule_index, action (lowercase accept/drop/reject), source and destination addresses, ports, networks and firewall groups, protocol, connection-state matching, logging, and enabled state.",
       "name": "unifi_list_legacy_firewall_rules",
@@ -18436,6 +18815,125 @@
         }
       },
       "title": "Revoke Voucher"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "auth_method": "local_only",
+      "description": "Reorder the MAC ACL rule chain for one network. Pass every rule ID from unifi_list_acl_rules for that network, in the new order. The IDs are checked against a fresh read before the write, and the saved order is read back afterwards. Requires confirmation.",
+      "name": "unifi_set_acl_rule_order",
+      "permission_action": "update",
+      "permission_category": "acl_rules",
+      "schema": {
+        "input": {
+          "properties": {
+            "confirm": {
+              "description": "When true, applies the reorder. When false (default), returns a preview",
+              "type": "boolean"
+            },
+            "network_id": {
+              "description": "Network/VLAN ID whose rule chain is reordered (from unifi_list_networks)",
+              "type": "string"
+            },
+            "ordered_rule_ids": {
+              "description": "Every current ACL rule ID for that network, in the new order (first match first), from unifi_list_acl_rules",
+              "type": "array"
+            }
+          },
+          "required": [
+            "network_id",
+            "ordered_rule_ids"
+          ],
+          "type": "object"
+        },
+        "output": {
+          "additionalProperties": true,
+          "description": "Structured view of the existing UniFi MCP tool response contract.",
+          "properties": {
+            "data": {
+              "anyOf": [
+                {},
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Successful result payload.",
+              "title": "Data"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Actionable error message for handled failures.",
+              "title": "Error"
+            },
+            "mutation_applied": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a confirmed write: true when it took effect, false when it did not, null when the outcome is unknown and the change may be live.",
+              "title": "Mutation Applied"
+            },
+            "preview": {
+              "anyOf": [
+                {},
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Mutation preview payload returned before confirmation.",
+              "title": "Preview"
+            },
+            "requires_confirmation": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "True when a mutation preview requires caller confirmation.",
+              "title": "Requires Confirmation"
+            },
+            "success": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "True when the tool call succeeded; false for handled errors.",
+              "title": "Success"
+            }
+          },
+          "title": "UniFiToolResponse",
+          "type": "object"
+        }
+      },
+      "title": "Set ACL Rule Order"
     },
     {
       "annotations": {

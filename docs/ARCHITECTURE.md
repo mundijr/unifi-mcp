@@ -9,7 +9,8 @@ unifi-mcp/
     protect/              # UniFi Protect MCP server
     access/               # UniFi Access MCP server
     sitemanager/          # UniFi Site Manager MCP server (Ubiquiti cloud, read-only)
-    innerspace/           # UniFi InnerSpace MCP server (console login, read-only)
+    innerspace/           # UniFi InnerSpace MCP server (console login, layout reads and writes)
+    drive/                # UniFi Drive MCP server (NAS login, preview-first writes)
     api/                  # REST + GraphQL API server
     worker/               # Cloudflare Worker gateway + npm CLI
   packages/
@@ -46,8 +47,9 @@ Low-level UniFi controller connectivity. No MCP dependency.
 | `formatting.py` | Standard tool response formatting |
 | `config.py` | Logging setup and YAML config loading |
 | `innerspace/` | InnerSpace client, managers and models; reads and layout writes under `/proxy/innerspace/` with the console session only, lengths in the project unit; the session client is `innerspace/managers/connection_manager.py`, the shared write layer (app check, no replay, read-back) is `innerspace/managers/_writes.py`, and plan-frame conversion for writes is `innerspace/frames.py` |
+| `drive/` | UniFi Drive client, managers and models for a UniFi NAS; the session client (local login, no redirects, write budget) is `drive/managers/connection_manager.py`, and file service and NFS client writes are `drive/managers/file_service_manager.py` |
 
-Used by: `apps/network`, `apps/protect`, `apps/access`, `apps/sitemanager`, `apps/innerspace`, `apps/api`.
+Used by: `apps/network`, `apps/protect`, `apps/access`, `apps/sitemanager`, `apps/innerspace`, `apps/drive`, `apps/api`.
 
 ### unifi-mcp-shared
 
@@ -69,11 +71,11 @@ per connection, so one process can serve clients at either migration state.
 | `setup_required.py` | Setup mode: serve MCP before a controller host is configured |
 | `support_bundle.py` | Sanitized support bundle assembly |
 
-Used by: `apps/network`, `apps/protect`, `apps/access`, `apps/sitemanager`, `apps/innerspace`.
+Used by: `apps/network`, `apps/protect`, `apps/access`, `apps/sitemanager`, `apps/innerspace`, `apps/drive`.
 
 ### apps/network
 
-The UniFi Network MCP server. 217 tools covering firewall, clients, devices, networks, VPNs, routing, stats, Traffic Flows, and more.
+The UniFi Network MCP server. 221 tools covering firewall, clients, devices, networks, VPNs, routing, stats, Traffic Flows, and more.
 
 - `src/unifi_network_mcp/` -- server code
   - `main.py` -- entry point, tool registration, transport dispatch
@@ -134,20 +136,35 @@ Unlike the console servers, it has no controller: every request goes to the fixe
 
 ### apps/innerspace
 
-The UniFi InnerSpace MCP server. 9 read-only domain tools over the InnerSpace application on a UniFi OS console: its status, the project, floor plans, walls, placed devices, access points, switches, unplaced inventory and a plan's image metadata, plus the six shared meta-tools. It has no writes, no policy gates in this version, no events, and no support-bundle tool. It registers two MCP resource templates for a plan's image, `innerspace://plans/{plan_id}/image` (PNG) and `innerspace://plans/{plan_id}/image.jpg` (JPEG).
+The UniFi InnerSpace MCP server. 24 domain tools over the InnerSpace application on a UniFi OS console, plus the six shared meta-tools. Nine read: its status, the project, floor plans, walls, placed devices, access points, switches, unplaced inventory and a plan's image metadata. Fifteen write, each previewing first and applying on `confirm=true`: walls, wall types, attenuation objects and their types, a plan's title, floor attenuation and scale, the plan order, and the project unit. The writes carry policy gates (`UNIFI_POLICY_INNERSPACE_<CATEGORY>_<ACTION>`) and honour `UNIFI_INNERSPACE_READ_ONLY`. It has no events and no support-bundle tool. It registers two MCP resources, one per plan image type: `innerspace://plans/{plan_id}/image` (PNG) and `innerspace://plans/{plan_id}/image.jpg` (JPEG).
 
 - `src/unifi_innerspace_mcp/` -- server code
   - `main.py` -- entry point, tool registration, transport dispatch
   - `runtime.py` -- singleton factories for the managers
   - domain logic lives in `packages/unifi-core/src/unifi_core/innerspace/managers/`, released in `unifi-core` before the app
-  - `tools/` -- tool wrappers in four category modules (`status`, `project`, `floor_plans`, `devices`); the managers live in `unifi_core.innerspace`
+  - `tools/` -- tool wrappers in seven category modules (`status`, `project`, `floor_plans`, `devices`, `walls`, `wall_types`, `attenuation`); the managers live in `unifi_core.innerspace`
   - `arguments.py` -- shared argument types, kept outside `tools/` so importing them registers no tool
   - `resources/` -- the plan image resources (one per image type) and their URI templates
   - `config/config.yaml` -- console connection and runtime settings; no `api_key`
 - `tests/` -- unit tests with a fake or loopback console; they never contact a real one
 - `Dockerfile` -- container build
 
-It reads through a console login session (`unifi_core.innerspace.managers.connection_manager`), never an API key, and never reads `UNIFI_API_KEY`. The session client does not follow redirects or use proxy environment variables, and builds its error text from fixed strings. Positions come back in the project's unit, in the plan's own frame; each plan carries its scale, image scale and offset so a position can be placed on the image. Its IDs belong to their own tool family. It connects in the background after answering the client, and whether InnerSpace is installed and running is decided at the first read from the console's system endpoint, not probed at startup. Without a host it registers only `innerspace_setup_status`. HTTP is opt-in on port 3005, and the Cloud Relay does not reach it unless an operator adds it. The read-only guarantee covers the nine domain tools; the meta-tools are not counted as read-only tools.
+It reads through a console login session (`unifi_core.innerspace.managers.connection_manager`), never an API key, and never reads `UNIFI_API_KEY`. The session client does not follow redirects or use proxy environment variables, and builds its error text from fixed strings. Positions come back in the project's unit, in the plan's own frame; each plan carries its scale, image scale and offset so a position can be placed on the image. Its IDs belong to their own tool family. It connects in the background after answering the client, and whether InnerSpace is installed and running is decided at the first read from the console's system endpoint, not probed at startup. Without a host it registers only `innerspace_setup_status`. HTTP is opt-in on port 3005, and the Cloud Relay does not reach it unless an operator adds it. The read-only annotation covers the nine read tools; the meta-tools are not counted as read-only tools. Writes go through the shared write layer in `unifi_core.innerspace.managers._writes`: one `apply_*` per operation re-reads, sends one request without replay and reads back, so `success` follows the read-back; they are refused while InnerSpace is not installed or not running, by read-only mode and the policy gates, and when a shape they change moved or is gone, never by version or site layout. Lazy mode lists only the read tools directly; the writes are reached through `innerspace_execute`.
+
+### apps/drive
+
+The UniFi Drive MCP server. 22 domain tools over the UniFi Drive application on a UniFi NAS (UNAS): eighteen reads (system information, storage pools and RAID groups, per-pool storage usage, disks with SMART counters, shared drives, file services, NFS clients, the system log, SMB advanced settings, rsync settings, network throughput, fan mode, per-disk activity history, snapshot settings, shared drive snapshots, users, user groups) and four preview-first writes (`drive_set_file_service`, `drive_add_nfs_connection`, `drive_update_nfs_connection`, `drive_remove_nfs_connection`), plus the six shared meta-tools. No tool erases a disk or deletes a pool or shared drive. It has no events and no support-bundle tool.
+
+- `src/unifi_drive_mcp/` -- server code
+  - `main.py` -- entry point, tool registration, transport dispatch
+  - `runtime.py` -- singleton factories for the managers and the NAS operation gate
+  - domain logic lives in `packages/unifi-core/src/unifi_core/drive/managers/`, released in `unifi-core` before the app
+  - `tools/` -- tool wrappers in nine category modules (`system`, `storage`, `shared_drives`, `file_services`, `nfs`, `logs`, `performance`, `snapshots`, `users`)
+  - `config/config.yaml` -- NAS connection and runtime settings; no `api_key`
+- `tests/` -- unit tests with fake managers; they never contact a NAS
+- `Dockerfile` -- container build
+
+A UNAS is its own UniFi OS console, so the server reads its host, port and login from `UNIFI_DRIVE_*` only, never from the shared `UNIFI_*` variables that name the gateway. The session client (`unifi_core.drive.managers.connection_manager`) logs in with a local account at the first tool call, not at startup, does not follow redirects or use proxy environment variables, and builds its error text from fixed strings. Confirmed writes run one at a time through the operation gate and are bounded by its write budget; NFS writes replace Drive's whole client list, so each re-reads the list and stops if it changed. Without a host it registers only `drive_setup_status`. HTTP is opt-in on port 3004, and the Cloud Relay does not reach it unless an operator adds it.
 
 ### apps/api
 
@@ -162,7 +179,9 @@ The API app and the MCP apps independently consume the manager layer from `unifi
 
 The API also serves the nine Site Manager reads. The cloud account is one account-level connection, separate from controller records: an administrator adds it, its key is stored encrypted in the API database, and a separate factory builds the Site Manager managers from it. It never reads the MCP server's environment or imports the MCP app. See [Site Manager cloud connection](../apps/api/README.md#site-manager-cloud-connection).
 
-It serves the nine InnerSpace reads for a controller that declares the `innerspace` product, through the same `unifi-core` managers: REST routes, a GraphQL `innerspace` namespace and catalog actions share one error mapping with fixed text. A stored controller needs a username and password for InnerSpace, and its API token is never passed to the InnerSpace connection. No API surface returns plan image bytes. See [InnerSpace console product](../apps/api/README.md#innerspace-console-product).
+It serves the nine InnerSpace reads and the 15 InnerSpace write actions for a controller that declares the `innerspace` product, through the same `unifi-core` managers: REST routes, a GraphQL `innerspace` namespace and catalog actions share one error mapping with fixed text. Writes are catalog actions only (no REST write route, no GraphQL mutation); a confirmed action calls the manager's `apply_*` method, the same one the MCP tool calls on confirm. A stored controller needs a username and password for InnerSpace, and its API token is never passed to the InnerSpace connection. No API surface returns plan image bytes. See [InnerSpace console product](../apps/api/README.md#innerspace-console-product).
+
+It serves every Drive read (eighteen) and the four Drive writes for a NAS controller that declares the `drive` product, through the same `unifi-core` managers: REST routes, a GraphQL `drive` namespace and catalog actions for the reads, and preview-first catalog actions for the writes. A write's API preview is request-only; a confirmed write plans from fresh NAS state, applies and reads back in one manager call, and reports `mutation_applied` false (not sent) or null (sent, no answer) on failure. The Drive connection logs in on its first request, and its API token, if any, is never used. See [UniFi Drive console product](../apps/api/README.md#unifi-drive-console-product).
 
 ### packages/unifi-mcp-relay
 
@@ -178,7 +197,7 @@ A standalone Relay sidecar that acts as a pure MCP HTTP client and forwarder. It
 - `tests/` -- unit and integration tests (mock WebSocket worker)
 - `Dockerfile` -- container build
 
-The Relay does not import or depend on the individual MCP server app packages (`apps/network`, `apps/protect`, `apps/access`, `apps/sitemanager`, or `apps/innerspace`). It uses shared MCP protocol and metadata utilities from `unifi-mcp-shared`, and declares a `unifi-core` floor for controller credential redaction without importing it. It forwards every tool call, including the incident evidence tools; the worker provides `unifi_location_timeline`. The Relay-to-local-server leg is MCP over HTTP. The API server is not involved.
+The Relay does not import or depend on the individual MCP server app packages (`apps/network`, `apps/protect`, `apps/access`, `apps/sitemanager`, `apps/innerspace`, or `apps/drive`). It uses shared MCP protocol and metadata utilities from `unifi-mcp-shared`, and declares a `unifi-core` floor for controller credential redaction without importing it. It forwards every tool call, including the incident evidence tools; the worker provides `unifi_location_timeline`. The Relay-to-local-server leg is MCP over HTTP. The API server is not involved.
 
 ### apps/worker
 
@@ -237,7 +256,7 @@ Rules:
 
 ## Adding a New Server
 
-To add a new UniFi application server, follow the pattern established by `apps/protect/` and `apps/access/` for a console product, `apps/sitemanager/` for a cloud API, or `apps/innerspace/` for a console application read through a login session with no API key:
+To add a new UniFi application server, follow the pattern established by `apps/protect/` and `apps/access/` for a console product, `apps/sitemanager/` for a cloud API, `apps/innerspace/` for a console application read through a login session with no API key, or `apps/drive/` for a separate console with its own login and preview-first writes:
 
 1. **Create app directory:** `apps/<appname>/`
 2. **Create `pyproject.toml`** depending on `unifi-core` and `unifi-mcp-shared`
@@ -265,7 +284,7 @@ To add a new UniFi application server, follow the pattern established by `apps/p
 10. **Use one lowercase token for the app name** (as in `sitemanager`). Scripts derive the directory, Python module, env prefix and plugin name from it, and a hyphen or underscore breaks several of them.
 11. **Commit a placeholder `tools_manifest.json` before the first `make manifest`:** the wheel force-includes it, so the package cannot be installed to generate it otherwise.
 
-`apps/sitemanager/` is the reference for a server with no controller: an API key as its only credential, no startup connection, and no support bundle. `apps/innerspace/` is the reference for a read-only console application that uses the console login session only: category modules with `Annotated` argument types outside `tools/`, a background connection, and setup mode without a host.
+`apps/sitemanager/` is the reference for a server with no controller: an API key as its only credential, no startup connection, and no support bundle. `apps/innerspace/` is the reference for a console application that uses the console login session only: category modules with `Annotated` argument types outside `tools/`, a background connection, setup mode without a host, and write tools that wrap a core `preview_*`/`apply_*` pair.
 
 ## Shared Patterns
 

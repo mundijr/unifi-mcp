@@ -13,6 +13,7 @@ from typing import Any, Dict, Protocol
 from aiounifi.models.api import ApiRequestV2
 
 from unifi_core.exceptions import UniFiAuthError
+from unifi_core.mac import canonical_mac, looks_like_mac
 from unifi_core.network.managers.connection_manager import ConnectionManager
 from unifi_core.network.models.traffic_flows import (
     DPI_NAMES_API_KEY_REQUIRED,
@@ -28,14 +29,46 @@ logger = logging.getLogger(__name__)
 
 _FLOWS_CACHE_TTL = 45  # seconds; short-lived, matching the 60s alerts-cache precedent
 
+# Network 11.0.104 serves at most this many rows for one query: the page after the
+# last one comes back empty with has_next false and or_more false, and the count
+# reads 5,000 or over (5,126 in measurement). Network 11.1.56 serves every row of a
+# larger window, so on a page with more after it only a count just at the cap marks
+# it, and a last page marks it when its rows end before the count.
+#
+# A response with or_more set counts only a lower bound. Network 11.1.58 sets it for
+# a window above 10,000 flows and raises the count as the pages advance, yet serves
+# every row: the last page carries the exact count with or_more false. So a lower
+# bound marks only a last page, where no page is left to hold the rest.
+_RESULT_LIMIT = 5000
+_RESULT_LIMIT_MARGIN = 100
+
 # Periods accepted by /traffic-flow-latest-statistics (the UI's 1h/1D/1W/1M).
 _STATISTICS_PERIODS = ("HOUR", "DAY", "WEEK", "MONTH")
+
+
+class UnknownSourceHost(ValueError):
+    """A ``source_host`` filter name that matched no host in filter data or the client list.
+
+    A ``ValueError``, so callers that already catch one keep working. ``name`` is
+    the caller's own value; a surface that answers with fixed text names only
+    the filter.
+    """
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"source_host {name!r} matched no host in traffic-flow filter data or the client list")
+        self.name = name
 
 
 class DpiCatalogProvider(Protocol):
     """Narrow dependency used for read-only traffic-flow DPI annotation."""
 
     async def get_full_dpi_catalog(self) -> Dict[str, list[dict[str, Any]]]: ...
+
+
+class ClientListProvider(Protocol):
+    """Narrow dependency used to resolve names the flow filter-data omits."""
+
+    async def get_clients(self, include_offline: bool = False) -> list[Any]: ...
 
 
 def validate_statistics_period(period: str) -> str:
@@ -85,9 +118,15 @@ _ALL_ARRAY_FIELDS = _FILTER_FIELDS + (
 class TrafficFlowManager:
     """Reads completed traffic flows from the controller's private v2 API."""
 
-    def __init__(self, connection_manager: ConnectionManager, dpi_manager: DpiCatalogProvider | None = None):
+    def __init__(
+        self,
+        connection_manager: ConnectionManager,
+        dpi_manager: DpiCatalogProvider | None = None,
+        client_manager: ClientListProvider | None = None,
+    ):
         self._connection = connection_manager
         self._dpi_manager = dpi_manager
+        self._client_manager = client_manager
 
     def _build_body(self, query: TrafficFlowQuery) -> Dict[str, Any]:
         if query.time_from is None or query.time_to is None:
@@ -105,6 +144,102 @@ class TrafficFlowManager:
         body["skip_count"] = False
         return body
 
+    async def _get_flow_filter_data(self) -> Dict[str, Any]:
+        """Fetch /traffic-flows/filter-data, cached with the flows TTL.
+
+        The response lists the host objects that source_host/destination_host
+        filter elements must carry; Network 11 rejects plain strings there.
+        """
+        cache_key = f"traffic_flow_filter_data_{self._connection.site}"
+        cached = self._connection.get_cached(cache_key, timeout=_FLOWS_CACHE_TTL)
+        if cached is not None:
+            return cached
+
+        api_request = ApiRequestV2(method="get", path="/traffic-flows/filter-data")
+        response = await self._connection.request(api_request)
+
+        if isinstance(response, list):
+            response = response[0] if response else {}
+        if not isinstance(response, dict):
+            response = {}
+
+        self._connection._update_cache(cache_key, response, timeout=_FLOWS_CACHE_TTL)
+        return response
+
+    @staticmethod
+    def _client_raw(client: Any) -> Dict[str, Any]:
+        """Raw payload of a client-list entry, whether dict or model object."""
+        if isinstance(client, dict):
+            return client
+        raw = getattr(client, "raw", None)
+        return raw if isinstance(raw, dict) else {}
+
+    async def _resolve_source_hosts(self, names: list[str]) -> list[Dict[str, Any]]:
+        """Resolve source host/client names to minimal {"mac": ...} objects.
+
+        Filter-data hosts are tried first; names it omits fall back to the
+        client list including offline clients. A MAC-shaped entry passes
+        through directly, covering devices that only carry a generated
+        display name. The controller accepts a bare {"mac": ...} element,
+        which keeps the POST body minimal.
+        """
+        resolved: list[Dict[str, Any]] = []
+        seen: set[str] = set()
+
+        def add(mac: Any) -> bool:
+            """Add a usable MAC; False when the record carries none."""
+            canonical = canonical_mac(mac)
+            if canonical is None:
+                return False
+            if canonical not in seen:
+                seen.add(canonical)
+                resolved.append({"mac": canonical})
+            return True
+
+        hosts: list[Any] | None = None
+        clients: list[Any] | None = None
+        for name in names:
+            if looks_like_mac(name):
+                add(name)
+                continue
+            if hosts is None:
+                # Lazy: filter-data is only needed once a real name shows up,
+                # and the fetch is cached across names and queries.
+                filter_data = await self._get_flow_filter_data()
+                source = filter_data.get("source")
+                hosts = (source.get("hosts") or []) if isinstance(source, dict) else []
+            folded = name.casefold()
+            matches = [
+                host
+                for host in hosts
+                if isinstance(host, dict)
+                and folded
+                in {
+                    str(host.get("client_name") or "").casefold(),
+                    str(host.get("host_name") or "").casefold(),
+                }
+            ]
+            # A name resolves only to a usable MAC: matching records without one fall through to the
+            # client list, then fail, because an empty host filter would match every client's flows.
+            if any([add(host.get("mac")) for host in matches]):
+                continue
+            if self._client_manager is not None:
+                if clients is None:
+                    clients = await self._client_manager.get_clients(include_offline=True)
+                client_matches = [
+                    client
+                    for client in clients
+                    if folded
+                    in {
+                        str(self._client_raw(client).get("name") or "").casefold(),
+                        str(self._client_raw(client).get("hostname") or "").casefold(),
+                    }
+                ]
+                if any([add(self._client_raw(client).get("mac")) for client in client_matches]):
+                    continue
+            raise UnknownSourceHost(name)
+        return resolved
+
     async def get_traffic_flows(self, query: TrafficFlowQuery) -> Dict[str, Any]:
         """POST the query and return the full pagination envelope.
 
@@ -112,6 +247,8 @@ class TrafficFlowManager:
         Errors propagate to the caller; the tool layer logs and maps them.
         """
         body = self._build_body(query)
+        if query.source_host:
+            body["source_host"] = await self._resolve_source_hosts(query.source_host)
         cache_key = "traffic_flows_" + json.dumps(body, sort_keys=True) + f"_{self._connection.site}"
         cached = self._connection.get_cached(cache_key, timeout=_FLOWS_CACHE_TTL)
         if cached is not None:
@@ -131,13 +268,28 @@ class TrafficFlowManager:
 
         raw_flows = response.get("data") or []
         flows = [traffic_flow_from_controller(f).model_dump(exclude_none=True) for f in raw_flows]
+        total = response.get("total_element_count", len(flows))
+        or_more = response.get("or_more", False)
+        page_number = response.get("page_number", query.page_number)
+        has_next = response.get("has_next", False)
+        counted = isinstance(total, int)
         result = {
             "flows": flows,
-            "page_number": response.get("page_number", query.page_number),
-            "total_element_count": response.get("total_element_count", len(flows)),
+            "page_number": page_number,
+            "total_element_count": total,
             "total_page_count": response.get("total_page_count", 1),
-            "has_next": response.get("has_next", False),
-            "or_more": response.get("or_more", False),
+            "has_next": has_next,
+            "or_more": or_more,
+            # True when the pages may end before the window's last flow: narrow the
+            # window to read the rest.
+            "truncated": (bool(or_more) and not has_next)
+            or (counted and _RESULT_LIMIT <= total < _RESULT_LIMIT + _RESULT_LIMIT_MARGIN)
+            or (
+                counted
+                and not has_next
+                and isinstance(page_number, int)
+                and page_number * query.page_size + len(raw_flows) < total
+            ),
         }
         self._connection._update_cache(cache_key, result, timeout=_FLOWS_CACHE_TTL)
         return result

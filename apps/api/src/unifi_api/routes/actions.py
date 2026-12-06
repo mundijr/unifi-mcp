@@ -7,6 +7,7 @@ from functools import lru_cache
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+from unifi_core.drive.managers.connection_manager import DriveWriteNotSent, DriveWriteOutcomeUnknown
 from unifi_core.operation_gate import ControllerBusyError, WriteRequestTimeout
 from unifi_core.redaction import collect_secret_values, redact_sensitive_fields, scrub_secret_values
 
@@ -98,7 +99,8 @@ def _shape_shared_read_result(
         if sort_field and sort_field not in selected:
             hint.pop("sort_default", None)
 
-    if isinstance(data, list):
+    if isinstance(data, list) and data:
+        # No rows show which fields exist, so an empty page keeps the full hint.
         item_fields = [set(item) for item in data if isinstance(item, dict)]
         available = set().union(*item_fields) if item_fields else set()
         guaranteed = set.intersection(*item_fields) if item_fields else set()
@@ -276,6 +278,16 @@ async def post_action(request: Request, tool_name: str, body: ActionIn) -> dict:
             error_kind="read_only_mode",
         )
         raise HTTPException(status_code=403, detail=str(e))
+    except actions_svc.PolicyGateDenied as e:
+        await _write_audit_row(
+            sm,
+            key_id_prefix=key_prefix,
+            controller=body.controller,
+            target=tool_name,
+            outcome="denied",
+            error_kind="policy_gate",
+        )
+        raise HTTPException(status_code=403, detail=str(e))
     except ControllerBusyError as e:
         await _write_audit_row(
             sm,
@@ -305,6 +317,24 @@ async def post_action(request: Request, tool_name: str, body: ActionIn) -> dict:
             "success": False,
             "error": f"Failed to execute action: {e}",
             "mutation_applied": None if e.request_sent else False,
+        }
+    except (DriveWriteNotSent, DriveWriteOutcomeUnknown) as e:
+        not_sent = isinstance(e, DriveWriteNotSent)
+        await _write_audit_row(
+            sm,
+            key_id_prefix=key_prefix,
+            controller=body.controller,
+            target=tool_name,
+            outcome="error",
+            error_kind="write_not_sent" if not_sent else "write_outcome_unknown",
+        )
+        # Drive's text is fixed: method, request path and the outcome, never the NAS
+        # address or the request body. Not sent, nothing changed; sent and never
+        # answered, the change may be live, so it is never reported as a success.
+        return {
+            "success": False,
+            "error": f"Failed to execute action: {e}",
+            "mutation_applied": False if not_sent else None,
         }
     except actions_svc.CapabilityMismatch:
         await _write_audit_row(
